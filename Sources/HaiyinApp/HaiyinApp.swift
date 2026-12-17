@@ -1,0 +1,150 @@
+import HaiyinCore
+import SwiftUI
+import UserNotifications
+
+@main
+struct HaiyinApp: App {
+  @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+  @State private var desk = Haiyin.shared
+  @State private var collab = Collab.shared
+  @State private var chats = ChatThreadsModel.shared
+
+  var body: some Scene {
+    Window("海印", id: "main") {
+      MainView()
+        .environment(desk)
+        .modifier(Themed())
+        .frame(minWidth: 960, minHeight: 620)
+    }
+    .windowStyle(.hiddenTitleBar)
+    .defaultSize(width: 1260, height: 800)
+    .commands {
+      CommandGroup(replacing: .newItem) {}
+      CommandGroup(replacing: .appInfo) {
+        Button("关于海印") { AboutPanel.show() }
+      }
+      // ⌘, 不再弹独立设置窗，而是在主窗口里切到「设置」页（对齐 ChatGPT 桌面版）
+      CommandGroup(replacing: .appSettings) {
+        Button("设置…") { desk.openSettingsTab(desk.settingsTab == .accounts ? .presets : desk.settingsTab) }
+          .keyboardShortcut(",", modifiers: [.command])
+      }
+      CommandMenu("导航") {
+        // 顺序与快捷键对齐左侧栏：会话 → 全景 → 技能 → 工作区，再是账号与模型源
+        Button("会话") { desk.pane = .collab }.keyboardShortcut("1", modifiers: [.command])
+        Button("全景") { desk.pane = .assistant }.keyboardShortcut("2", modifiers: [.command])
+        Button("技能") { desk.pane = .desk; desk.workbenchTab = .actions }.keyboardShortcut("3", modifiers: [.command])
+        Button("工作区") { desk.pane = .projects }.keyboardShortcut("4", modifiers: [.command])
+        Button("账号与模型源") { desk.pane = .accounts }.keyboardShortcut("5", modifiers: [.command])
+        Divider()
+        Button("重新载入配置") { desk.reload() }.keyboardShortcut("r", modifiers: [.command, .shift])
+        Button("打开配置文件夹") { Terminal.open(HaiyinPaths.configDir) }
+        Divider()
+        Button("清除已结束的任务") { desk.clearFinished() }
+      }
+      CommandGroup(after: .toolbar) {
+        ThemePicker().pickerStyle(.inline)
+        Divider()
+      }
+    }
+
+    // 悬浮拖拽区：总在最前面，拖文件进来就弹出选动作的面板
+    Window("拖拽区", id: "drop") {
+      DropPanel()
+        .environment(desk)
+        .modifier(Themed())
+    }
+    .windowStyle(.plain)
+    .windowLevel(.floating)
+    .windowResizability(.contentSize)
+    .windowBackgroundDragBehavior(.enabled)
+    .defaultPosition(.topTrailing)
+    .defaultLaunchBehavior(.suppressed)
+
+    MenuBarExtra {
+      MenuPanel()
+        .environment(desk)
+        .environment(collab)
+        .modifier(Themed())
+    } label: {
+      let working = collab.rows.contains { $0.state == .working }
+      let hasAsks = !chats.pendingAsks.isEmpty
+      Image(nsImage: MenuBarIcon.image(filled: working, badge: hasAsks))
+    }
+    .menuBarExtraStyle(.window)
+  }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+  private var menuBarSyncTask: Task<Void, Never>?
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    Theme.apply(Theme.current)
+    if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
+    InboxPicker.shared.restore()
+    // 启动时自动软链海印命令行与自带技能（隔离预览/测试时不碰真实目录）
+    let env = ProcessInfo.processInfo.environment
+    if NSClassFromString("XCTestCase") == nil,
+       env["HAIYIN_PREVIEW_CMD_FILE"] == nil {
+      _ = CLILink.ensure()
+      _ = SkillLinks.syncBundledSkills()
+      Haiyin.shared.reload()
+      startMenuBarBackgroundSync()
+    }
+    PermissionModel.shared.refresh()
+  }
+
+  /// 主窗口关闭时也维持菜单栏图标状态刷新（只读本地文件与进程，零联网）
+  private func startMenuBarBackgroundSync() {
+    menuBarSyncTask?.cancel()
+    menuBarSyncTask = Task { @MainActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(8))
+        if Task.isCancelled { break }
+        let mainVisible = NSApp.windows.contains {
+          $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.titled) && $0.frame.width >= 600
+        }
+        if !mainVisible {
+          await Collab.shared.refresh()
+          await ChatThreadsModel.shared.refresh(force: false)
+        }
+      }
+    }
+  }
+
+  /// 文件拖到 Dock 图标上、或者 open -a 海印 文件
+  func application(_ application: NSApplication, open urls: [URL]) {
+    let files = urls.filter(\.isFileURL).filter { !InboxPicker.shared.accept($0) }
+    if !files.isEmpty { Haiyin.shared.receive(files.map(\.path)) }
+  }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    Haiyin.shared.confirmQuit() ? .terminateNow : .terminateCancel
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !flag { Haiyin.shared.showMain() }
+    return true
+  }
+
+  // 前台时也弹通知横幅
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                              withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    completionHandler([.banner, .sound])
+  }
+
+  // 点通知：跳到那个任务
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                              withCompletionHandler completionHandler: @escaping () -> Void) {
+    let idString = response.notification.request.content.userInfo["task"] as? String
+    DispatchQueue.main.async {
+      if let s = idString, let id = UUID(uuidString: s) {
+        Haiyin.shared.openQueue(selecting: id)
+      } else {
+        Haiyin.shared.showMain()
+      }
+    }
+    completionHandler()
+  }
+}

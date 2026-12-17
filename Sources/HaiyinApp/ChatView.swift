@@ -1,0 +1,1775 @@
+import AppKit
+import HaiyinCore
+import SwiftUI
+
+// 协作详情的「对话」：把会话文件（agy transcript / Claude / Codex 的 jsonl）画成与群聊统一视觉的聊天界面。
+// 特点：柔和画布底色、居中 ~800pt 阅读列、用户发言靠右气泡、AI 回复左对齐圆角卡片（T20 角色配色头像 + 工具角标 + 名字 + 身份标签 + 时间戳）、
+// Markdown 按块折叠、可展开工具调用、内嵌缩略图与底部克制只读状态栏。
+
+struct ChatView: View {
+  var row: AgentRow
+  var items: [TimelineItem]
+  /// 正在读取会话记录（切会话时）：中间显示大菊花
+  var loading: Bool = false
+  var hasEarlier: Bool
+  var loadEarlier: () async -> Void
+  @State private var loadingEarlier = false
+  @State private var firstMessage = CGRect.zero
+  @State private var firstRow = CGRect.zero
+  @State private var viewportHeight: CGFloat = 0
+  @State private var containerWidth: CGFloat = 0
+  @State private var scrollPin = ChatScrollPinState()
+  @State private var atTop = false
+  @State private var settleTask: Task<Void, Never>?
+  var onPreview: ((PreviewTarget) -> Void)? = nil
+  @State private var configStore = ConfigStore.shared
+
+  // 首批不足一屏时没有滚动空间，等首次置底稳定后再补到可以滚动或已经到头。
+  private var earlierRequest: Int? {
+    guard scrollPin.initialSettled, atTop, hasEarlier, !loading else { return nil }
+    return scrollPin.pinnedToBottom ? items.first?.id : Int.max
+  }
+
+  private var baseDirs: [String] {
+    var dirs: [String] = []
+    if let f = row.session?.folder { dirs.append(f) }
+    if !row.path.isEmpty { dirs.append(row.path) }
+    return dirs
+  }
+
+  private var multiCollab: Bool { configStore.config.multiAgentCollab }
+
+  private var memberVisual: MemberVisual {
+    MemberVisual.forAgentRow(row, multiCollab: multiCollab)
+  }
+
+  private var roleLabel: String? {
+    MemberVisual.roleLabel(MemberVisual.collabRole(for: row, multiCollab: multiCollab))
+  }
+
+  private var readingWidth: CGFloat {
+    ChatLayout.readingWidth(for: containerWidth)
+  }
+
+  /// 居中时间分隔：第一条有时间的消息、或与上一条带时间消息间隔 ≥ 5 分钟时显示
+  private func timeSeparator(at index: Int) -> String? {
+    guard let cur = items[index].date else { return nil }
+    if index > 0 {
+      for prevIdx in stride(from: index - 1, through: 0, by: -1) {
+        if let prev = items[prevIdx].date {
+          return cur.timeIntervalSince(prev) >= 300 ? ChatTime.long(cur) : nil
+        }
+      }
+    }
+    return ChatTime.long(cur)
+  }
+
+  /// 首次加载完成后，等 LazyVStack / 富文本 / 缩略图高度稳定再放开「顶部自动补更早历史」
+  private func bumpSettleTimer(proxy: ScrollViewProxy) {
+    settleTask?.cancel()
+    settleTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(280))
+      guard !Task.isCancelled else { return }
+      if scrollPin.pinnedToBottom,
+         let m = scrollPin.lastMetrics,
+         m.canScroll && m.distanceFromBottom > 4 {
+        proxy.scrollTo("end", anchor: .bottom)
+        try? await Task.sleep(for: .milliseconds(200))
+        guard !Task.isCancelled else { return }
+      }
+      scrollPin.initialSettled = true
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Group {
+        if loading && items.isEmpty {
+          VStack(spacing: 14) {
+            ProgressView().controlSize(.large)
+            Text("正在读取会话…")
+              .font(.system(size: 13))
+              .foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if items.isEmpty {
+          ContentUnavailableView(row.session == nil ? "没找到这个会话的记录文件" : "会话里还没有内容",
+                                 systemImage: "bubble.left.and.bubble.right")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          // 数据就绪后再挂载 ScrollView，使 defaultScrollAnchor(.bottom, for: .initialOffset) 在首帧直接生效
+          ScrollViewReader { proxy in
+            ScrollView {
+              LazyVStack(alignment: .leading, spacing: 14) {
+                ZStack {
+                  if loadingEarlier {
+                    ProgressView().controlSize(.small)
+                  } else if !hasEarlier {
+                    Text("已经是最早的记录").font(.caption).foregroundStyle(.secondary)
+                  }
+                }
+                .frame(height: 20).frame(maxWidth: .infinity)
+
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                  VStack(alignment: .leading, spacing: 14) {
+                    if item.role != .tools && item.role != .thinking, let stamp = timeSeparator(at: idx) {
+                      TimeSeparator(text: stamp)
+                    }
+                    ChatMessage(
+                      item: item,
+                      row: row,
+                      visual: memberVisual,
+                      roleLabel: roleLabel,
+                      baseDirs: baseDirs,
+                      readingWidth: readingWidth,
+                      onPreview: onPreview
+                    )
+                    .onGeometryChange(for: CGRect.self) { geometry in
+                      idx == 0 ? geometry.frame(in: .scrollView) : .zero
+                    } action: { frame in
+                      if idx == 0 { firstMessage = frame }
+                    }
+                  }
+                  .id(item.id)
+                  .onGeometryChange(for: CGRect.self) { geometry in
+                    idx == 0 ? geometry.frame(in: .scrollView) : .zero
+                  } action: { frame in
+                    if idx == 0 { firstRow = frame }
+                  }
+                }
+                // 底部留白直接做进底锚点，确保 scrollTo("end", anchor: .bottom) 后精确贴齐内容底边
+                Color.clear.frame(height: 14).id("end")
+              }
+              .frame(maxWidth: ChatLayout.readingMaxWidth, alignment: .leading)
+              .padding(.horizontal, ChatLayout.readingHorizontalMargin)
+              .padding(.top, 16)
+              .frame(maxWidth: .infinity)
+            }
+            .environment(\.openURL, OpenURLAction { url in
+              if let onPreview, let target = PreviewTarget.from(url: url, baseDirs: baseDirs) {
+                onPreview(target)
+                return .handled
+              }
+              return .systemAction
+            })
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .onScrollPhaseChange { _, newPhase in
+              let userDriven = newPhase == .interacting || newPhase == .tracking || newPhase == .decelerating
+              scrollPin.updateScrollPhase(isUserDriven: userDriven)
+              if !scrollPin.pinnedToBottom {
+                settleTask?.cancel()
+              }
+            }
+            .onScrollGeometryChange(for: ScrollViewportMetrics.self) { geometry in
+              ScrollViewportMetrics(
+                minY: geometry.visibleRect.minY,
+                maxY: geometry.visibleRect.maxY,
+                contentHeight: geometry.contentSize.height,
+                viewportHeight: geometry.visibleRect.height
+              )
+            } action: { _, metrics in
+              viewportHeight = metrics.viewportHeight
+              atTop = metrics.isNearTop
+              if scrollPin.updateGeometry(metrics, suppressAutoScroll: loadingEarlier) == .scrollToBottom {
+                proxy.scrollTo("end", anchor: .bottom)
+                if !scrollPin.initialSettled {
+                  bumpSettleTimer(proxy: proxy)
+                }
+              }
+            }
+            .task {
+              proxy.scrollTo("end", anchor: .bottom)
+              bumpSettleTimer(proxy: proxy)
+            }
+            .onDisappear {
+              settleTask?.cancel()
+            }
+            .task(id: earlierRequest) {
+              guard earlierRequest != nil else { return }
+              loadingEarlier = true
+              defer { loadingEarlier = false }
+              await loadEarlier()
+            }
+            .onChange(of: items.first?.id) { old, new in
+              guard let old, let new, new < old, atTop else { return }
+              if scrollPin.pinnedToBottom {
+                proxy.scrollTo("end", anchor: .bottom)
+                return
+              }
+              // 补齐历史后，第一条消息前的时间分隔可能消失。按原消息的实际位置留位。
+              guard let index = items.firstIndex(where: { $0.id == old }) else { return }
+              let frame = timeSeparator(at: index) == nil ? firstMessage : firstRow
+              let space = viewportHeight - frame.height
+              let anchor = UnitPoint(x: 0, y: abs(space) > 1 ? frame.minY / space : 0)
+              DispatchQueue.main.async { proxy.scrollTo(old, anchor: anchor) }
+            }
+            .onChange(of: items.last) { old, new in
+              guard new != nil,
+                    scrollPin.shouldScrollOnTailChange(isFirstContent: old == nil, loadingEarlier: loadingEarlier) else { return }
+              proxy.scrollTo("end", anchor: .bottom)
+            }
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(DS.canvas)
+
+      StatusFooterBar(row: row)
+        .frame(maxWidth: ChatLayout.readingMaxWidth)
+        .padding(.horizontal, ChatLayout.readingHorizontalMargin)
+        .padding(.bottom, 12)
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity)
+        .background(DS.canvas)
+    }
+    .background(DS.canvas)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+  }
+}
+
+private struct ChatMessage: View {
+  var item: TimelineItem
+  var row: AgentRow
+  var visual: MemberVisual
+  var roleLabel: String?
+  var baseDirs: [String]
+  var readingWidth: CGFloat
+  var onPreview: ((PreviewTarget) -> Void)?
+  @State private var expanded = false
+  @State private var toolsExpanded = false
+  @State private var replyHintExpanded = false
+
+  var body: some View {
+    switch item.role {
+    case .user:
+      // 用户发言：靠右对齐气泡，最大宽度占阅读列的 85%
+      VStack(alignment: .trailing, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
+          if !item.text.isEmpty {
+            if let delivered = DeliveredMessageFormat.parse(item.text) {
+              if let label = delivered.label {
+                Text(label)
+                  .font(.system(size: 11))
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              }
+              if !delivered.body.isEmpty {
+                content(delivered.body, fillWidth: false)
+              }
+              if let hint = delivered.replyHint {
+                replyHintSection(hint)
+              }
+            } else {
+              content(item.text, fillWidth: false)
+            }
+          }
+          if !item.docs.isEmpty {
+            inlineDocs(item.docs)
+          }
+          if !item.images.isEmpty {
+            inlineImages(item.images)
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+          RoundedRectangle(cornerRadius: ChatLayout.userBubbleCornerRadius, style: .continuous)
+            .fill(DS.userBubble)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: ChatLayout.userBubbleCornerRadius, style: .continuous)
+            .strokeBorder(DS.border, lineWidth: 0.75)
+        )
+        .frame(maxWidth: ChatLayout.userBubbleMaxWidth(for: readingWidth), alignment: .trailing)
+        .contextMenu { copyMenu }
+
+        if let d = item.date {
+          Text(ChatTime.clock(d))
+            .font(.system(size: 10.5).monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .padding(.trailing, 4)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .trailing)
+
+    case .reply:
+      // AI 回复：左侧 T20 角色头像 + 工具角标，上方名字/身份/时间，下方撑满阅读列的圆角卡片
+      HStack(alignment: .top, spacing: 10) {
+        MemberAvatar(visual: visual, size: 32)
+          .padding(.top, 1)
+
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(MemberLabel.text(row.title, project: row.project))
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+            if let roleLabel {
+              RoleTag(label: roleLabel, tint: visual.tint)
+            }
+            if let d = item.date {
+              Text(ChatTime.clock(d))
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.tertiary)
+            }
+          }
+
+          VStack(alignment: .leading, spacing: 8) {
+            if !item.text.isEmpty {
+              content(item.text, fillWidth: true)
+            }
+            if !item.docs.isEmpty {
+              inlineDocs(item.docs)
+            }
+            if !item.images.isEmpty {
+              inlineImages(item.images)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .chatMessageCard()
+          .contextMenu { copyMenu }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+    case .thinking:
+      ThinkingBlockView(
+        item: item,
+        baseDirs: baseDirs,
+        onPreview: onPreview,
+        isLive: row.state == .working && item.isLatestThinking
+      )
+      .padding(.leading, 42)
+
+    case .tools:
+      ToolStepsView(
+        item: item,
+        baseDirs: baseDirs,
+        onPreview: onPreview,
+        isLive: row.state == .working && item.isLatestTools
+      )
+      .padding(.leading, 42)
+    }
+  }
+
+  @ViewBuilder private var copyMenu: some View {
+    if !item.text.isEmpty {
+      Button {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(item.text, forType: .string)
+      } label: {
+        Label("复制本条内容", systemImage: "doc.on.doc")
+      }
+    }
+  }
+
+  @ViewBuilder private func inlineDocs(_ paths: [String]) -> some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        ForEach(paths, id: \.self) { p in
+          DocChip(path: p) {
+            if let onPreview {
+              onPreview(.markdown(p))
+            } else {
+              MarkRead.open(p)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func inlineImages(_ paths: [String]) -> some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(paths, id: \.self) { p in
+          Thumb(path: p, height: 96) {
+            if let onPreview {
+              onPreview(.image(p))
+            } else {
+              Terminal.open(p)
+            }
+          }
+          .frame(maxWidth: 160)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func replyHintSection(_ hint: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Button {
+        withAnimation(.easeInOut(duration: 0.16)) { replyHintExpanded.toggle() }
+      } label: {
+        HStack(spacing: 3) {
+          Text("回复说明")
+          Image(systemName: replyHintExpanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 8.5, weight: .semibold))
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.tertiary)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+
+      if replyHintExpanded {
+        Text(hint)
+          .font(.system(size: 11, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  @ViewBuilder private func content(_ text: String, fillWidth: Bool) -> some View {
+    let isLong = ChatMarkdown.needsFold(text)
+    VStack(alignment: .leading, spacing: 7) {
+      ChatMarkdown(
+        text: text,
+        baseDirs: baseDirs,
+        onPreview: onPreview,
+        fontSize: ChatLayout.messageFontSize,
+        folded: isLong && !expanded,
+        fillWidth: fillWidth
+      )
+      .textSelection(.enabled)
+
+      if isLong {
+        Button {
+          withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
+        } label: {
+          HStack(spacing: 3) {
+            Text(expanded ? "收起" : "展开全文（\(text.count) 字）")
+            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+              .font(.system(size: 9, weight: .semibold))
+          }
+          .font(.caption.weight(.medium))
+          .foregroundStyle(Color.accentColor)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+  }
+}
+
+/// 思考过程排版增强器：给推理模型输出的纯文本自动补齐代码块围栏、小节标题与文件名/路径/API 标识符着色，提升人类阅读体验（纯函数、不丢内容）
+enum ThinkingFormatter {
+  private static let fileTokenRegex = try! NSRegularExpression(
+    pattern: #"(?<![A-Za-z0-9_/`.-])([A-Za-z0-9_-]+\.(?:json|js|mjs|cjs|ts|tsx|jsx|html|htm|css|scss|md|swift|py|rs|go|sh|zsh|toml|yaml|yml|xml|sql|db|txt|env))(?![A-Za-z0-9_/`.-])"#
+  )
+  private static let pathTokenRegex = try! NSRegularExpression(
+    pattern: #"(?<![A-Za-z0-9_`:])((?:~/|\{[A-Za-z0-9_]+\}/|/(?:Users|tmp|var|etc|v\d)/)[A-Za-z0-9_./{}-]+)"#
+  )
+  private static let dottedCodeRegex = try! NSRegularExpression(
+    pattern: #"(?<![A-Za-z0-9_/`.-])([a-z][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}(?:\(\))?)(?![A-Za-z0-9_/`.-])"#
+  )
+  private static let sectionHeaderRegex = try! NSRegularExpression(
+    pattern: #"^([A-Za-z0-9_\u4e00-\u9fa5][A-Za-z0-9_\s./()\-,\u4e00-\u9fa5]{1,56}):$"#
+  )
+
+  static func beautify(_ raw: String) -> String {
+    let lines = raw.components(separatedBy: "\n")
+    var out: [String] = []
+    var inFence = false
+    var i = 0
+
+    while i < lines.count {
+      let line = lines[i]
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+      if trimmed.hasPrefix("```") {
+        inFence.toggle()
+        out.append(line)
+        i += 1
+        continue
+      }
+      if inFence {
+        out.append(line)
+        i += 1
+        continue
+      }
+
+      // 1. 识别未加围栏的裸代码块（常见于推理模型直接贴出的 JS/HTML/CSS/Swift 片段）
+      if let lang = detectUnfencedCodeStart(trimmed),
+         let blockEnd = scanUnfencedCodeBlock(lines: lines, start: i) {
+        out.append("```\(lang)")
+        for j in i...blockEnd { out.append(lines[j]) }
+        out.append("```")
+        i = blockEnd + 1
+        continue
+      }
+
+      // 2. 独立小节引导行（如 "Plan:", "Text extraction:", "manifest.json (MV3, side panel):"）
+      let prevBlank = i == 0 || lines[i - 1].trimmingCharacters(in: .whitespaces).isEmpty
+      if prevBlank, !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix("- "), !trimmed.hasPrefix("* "),
+         !trimmed.contains("http://"), !trimmed.contains("https://") {
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        if sectionHeaderRegex.firstMatch(in: trimmed, range: range) != nil,
+           trimmed.split(separator: " ").count <= 7 {
+          out.append("#### " + highlightInlineTokens(trimmed))
+          i += 1
+          continue
+        }
+      }
+
+      // 3. 普通段落 / 列表项：对未包裹反引号的文件名、路径、多段 API 标识做行内代码着色
+      out.append(highlightInlineTokens(line))
+      i += 1
+    }
+
+    return out.joined(separator: "\n")
+  }
+
+  private static func detectUnfencedCodeStart(_ trimmed: String) -> String? {
+    if trimmed.hasPrefix("async function ") || trimmed.hasPrefix("function ")
+        || (trimmed.hasPrefix("const ") && (trimmed.contains("=>") || trimmed.hasSuffix("{")))
+        || (trimmed.hasPrefix("export ") && trimmed.contains("{")) {
+      return "js"
+    }
+    if trimmed.hasPrefix("<!DOCTYPE") || trimmed.hasPrefix("<html") || trimmed.hasPrefix("<style") || trimmed.hasPrefix("<script") {
+      return "html"
+    }
+    if (trimmed.hasPrefix("body {") || trimmed.hasPrefix(":root {") || trimmed.hasPrefix("@media ")) && trimmed.hasSuffix("{") {
+      return "css"
+    }
+    if (trimmed.hasPrefix("func ") || trimmed.hasPrefix("struct ") || trimmed.hasPrefix("enum ")) && trimmed.hasSuffix("{") {
+      return "swift"
+    }
+    return nil
+  }
+
+  private static func scanUnfencedCodeBlock(lines: [String], start: Int) -> Int? {
+    var depth = braceDelta(lines[start])
+    var end = start
+    var j = start + 1
+    let limit = min(lines.count, start + 80)
+    while j < limit {
+      let raw = lines[j]
+      let t = raw.trimmingCharacters(in: .whitespaces)
+      if depth <= 0 && t.isEmpty { break }
+      depth += braceDelta(raw)
+      end = j
+      if depth <= 0 && (t == "}" || t == "};" || t == "});" || t.hasPrefix("</")) {
+        break
+      }
+      j += 1
+    }
+    return end > start ? end : nil
+  }
+
+  private static func braceDelta(_ line: String) -> Int {
+    var delta = 0
+    for ch in line {
+      if ch == "{" { delta += 1 }
+      else if ch == "}" { delta -= 1 }
+    }
+    return delta
+  }
+
+  /// 仅在反引号之外高亮文件名、路径与多段点号标识符
+  private static func highlightInlineTokens(_ line: String) -> String {
+    guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { return line }
+    let segments = line.split(separator: "`", omittingEmptySubsequences: false)
+    var rebuilt = ""
+    for (idx, seg) in segments.enumerated() {
+      if idx > 0 { rebuilt.append("`") }
+      if idx % 2 == 1 {
+        // 已在反引号内部，原样保留
+        rebuilt.append(contentsOf: seg)
+      } else {
+        var s = String(seg)
+        s = wrapMatches(in: s, regex: pathTokenRegex)
+        s = wrapMatchesOutsideBackticks(in: s, regex: dottedCodeRegex)
+        s = wrapMatchesOutsideBackticks(in: s, regex: fileTokenRegex)
+        rebuilt.append(s)
+      }
+    }
+    return rebuilt
+  }
+
+  private static func wrapMatchesOutsideBackticks(in text: String, regex: NSRegularExpression) -> String {
+    let segs = text.split(separator: "`", omittingEmptySubsequences: false)
+    var out = ""
+    for (idx, seg) in segs.enumerated() {
+      if idx > 0 { out.append("`") }
+      if idx % 2 == 1 {
+        out.append(contentsOf: seg)
+      } else {
+        out.append(wrapMatches(in: String(seg), regex: regex))
+      }
+    }
+    return out
+  }
+
+  private static func wrapMatches(in text: String, regex: NSRegularExpression) -> String {
+    let ns = text as NSString
+    let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+    guard !matches.isEmpty else { return text }
+    var out = text
+    for m in matches.reversed() {
+      guard m.numberOfRanges > 1, let r = Range(m.range(at: 1), in: out) else { continue }
+      let token = String(out[r])
+      if token.contains("://") { continue }
+      out.replaceSubrange(r, with: "`\(token)`")
+    }
+    return out
+  }
+}
+
+/// 思考过程专属卡片：清爽亮底 + 左侧彩色引导条 + 排版与语法高亮，方便人类快速扫读
+private struct ThinkingBlockView: View {
+  var item: TimelineItem
+  var baseDirs: [String]
+  var onPreview: ((PreviewTarget) -> Void)?
+  var isLive: Bool
+
+  @State private var userExpanded: Bool?
+  @State private var fullExpanded = false
+
+  /// 最新一段默认展开，历史思考默认收起成清爽摘要条，点击即展开
+  private var isExpanded: Bool {
+    userExpanded ?? item.isLatestThinking
+  }
+
+  private var charCountLabel: String {
+    let n = item.text.count
+    if n < 1_000 { return "\(n) 字" }
+    return String(format: "%.1fk 字", Double(n) / 1_000.0)
+  }
+
+  private var previewLine: String {
+    for raw in item.text.split(whereSeparator: \.isNewline) {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        return trimmed.count > 90 ? String(trimmed.prefix(90)) + "…" : trimmed
+      }
+    }
+    return ""
+  }
+
+  private var accentColor: Color {
+    .indigo
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      // 顶栏：淡彩清爽条，点击整行折叠/展开
+      HStack(spacing: 7) {
+        if isLive {
+          ProgressView()
+            .controlSize(.mini)
+            .scaleEffect(0.72)
+            .frame(width: 13, height: 13)
+        } else {
+          Image(systemName: "sparkles")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(accentColor)
+            .frame(width: 13, height: 13)
+        }
+
+        Text(isLive ? "正在思考" : "思考过程")
+          .font(.system(size: 11.5, weight: .semibold))
+          .foregroundStyle(accentColor)
+
+        Text(charCountLabel)
+          .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+          .foregroundStyle(accentColor.opacity(0.85))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 1.5)
+          .background(accentColor.opacity(0.1), in: Capsule())
+
+        if let d = item.date {
+          Text(ChatTime.clock(d))
+            .font(.system(size: 10.5).monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+
+        if !isExpanded && !previewLine.isEmpty {
+          Text(previewLine)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+
+        Spacer(minLength: 6)
+
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(item.text, forType: .string)
+        } label: {
+          Image(systemName: "doc.on.doc")
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .padding(3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("复制思考内容")
+
+        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+          .font(.system(size: 9.5, weight: .semibold))
+          .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .background(accentColor.opacity(0.06))
+      .contentShape(Rectangle())
+      .onTapGesture {
+        withAnimation(.easeInOut(duration: 0.16)) {
+          userExpanded = !isExpanded
+        }
+      }
+
+      if isExpanded {
+        Rectangle()
+          .fill(accentColor.opacity(0.14))
+          .frame(height: 0.5)
+
+        let formatted = ThinkingFormatter.beautify(item.text)
+        let isLong = ChatMarkdown.needsFold(formatted)
+        VStack(alignment: .leading, spacing: 8) {
+          ChatMarkdown(
+            text: formatted,
+            baseDirs: baseDirs,
+            onPreview: onPreview,
+            fontSize: ChatLayout.messageFontSize,
+            folded: isLong && !fullExpanded,
+            fillWidth: true
+          )
+          .textSelection(.enabled)
+
+          if isLong {
+            Button {
+              withAnimation(.easeInOut(duration: 0.16)) { fullExpanded.toggle() }
+            } label: {
+              HStack(spacing: 3) {
+                Text(fullExpanded ? "收起长文" : "展开全部思考（\(charCountLabel)）")
+                Image(systemName: fullExpanded ? "chevron.up" : "chevron.down")
+                  .font(.system(size: 9, weight: .semibold))
+              }
+              .font(.caption.weight(.medium))
+              .foregroundStyle(accentColor)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .fill(DS.surface)
+    )
+    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .strokeBorder(accentColor.opacity(0.22), lineWidth: 0.85)
+    )
+  }
+}
+
+/// ChatMarkdown 的进程内解析缓存（T26）：按正文原文做键，NSCache 自带线程安全和内存紧张时自动清理，
+/// 后台线程预解析、主线程重绘共用同一份结果。正文变了键就变，不会取到旧结果。
+private final class ChatMarkdownCache: @unchecked Sendable {
+  private final class BlocksBox { let value: [ChatMarkdown.Block]; init(_ v: [ChatMarkdown.Block]) { value = v } }
+  private final class InlineBox { let value: AttributedString; init(_ v: AttributedString) { value = v } }
+  private let blockCache: NSCache<NSString, BlocksBox> = {
+    let c = NSCache<NSString, BlocksBox>()
+    c.countLimit = 600
+    return c
+  }()
+  private let inlineCache: NSCache<NSString, InlineBox> = {
+    let c = NSCache<NSString, InlineBox>()
+    c.countLimit = 4000
+    return c
+  }()
+
+  func blocks(_ text: String) -> [ChatMarkdown.Block]? { blockCache.object(forKey: text as NSString)?.value }
+  func setBlocks(_ blocks: [ChatMarkdown.Block], for text: String) {
+    blockCache.setObject(BlocksBox(blocks), forKey: text as NSString)
+  }
+  func inline(_ text: String, bold: Bool) -> AttributedString? {
+    inlineCache.object(forKey: ((bold ? "1|" : "0|") + text) as NSString)?.value
+  }
+  func setInline(_ value: AttributedString, for text: String, bold: Bool) {
+    inlineCache.setObject(InlineBox(value), forKey: ((bold ? "1|" : "0|") + text) as NSString)
+  }
+}
+
+private let markdownCache = ChatMarkdownCache()
+
+/// 够聊天用的 Markdown：标题、列表、引用、代码块、表格按块画；行内只认 `代码`、**粗体**、~~删除线~~、[链接](地址) 和裸网址
+/// （T19⑥ / T15：单个 _ * ~ 一律原样显示，路径和文件名如 `~/.haiyin`、`_ollama` 不会被当成斜体或删除线）。
+/// 含链接的块用原生 NSTextView（LinkRichText），实现「鼠标放到 .md / .png 链接上立刻变小手指针 + 普通字仍可选中复制」。
+struct ChatMarkdown: View {
+  var text: String
+  var baseDirs: [String] = []
+  var onPreview: ((PreviewTarget) -> Void)? = nil
+  /// 正文字号（群聊气泡里略小一点）
+  var fontSize: CGFloat = 14.5
+  var folded = false
+  /// 是否撑满父容器宽度（AI 回复卡片 / 群聊卡片传 true；用户气泡传 false 保持短文本紧凑）
+  var fillWidth = false
+  @Environment(\.colorScheme) private var colorScheme
+
+  private nonisolated static let foldThresholdChars = 2000
+  private nonisolated static let foldThresholdLines = 80
+  nonisolated static let previewChars = 1400
+  nonisolated static let previewLines = 24
+  nonisolated static let codeFoldThresholdLines = 25
+  nonisolated static let codeFoldPreviewLines = 12
+
+  nonisolated static func needsFold(_ text: String) -> Bool {
+    text.count > foldThresholdChars || text.lazy.filter(\.isNewline).prefix(foldThresholdLines).count == foldThresholdLines
+  }
+
+  /// 计算代码块行数（空文本按 0 行计）
+  nonisolated static func codeLineCount(_ code: String) -> Int {
+    guard !code.isEmpty else { return 0 }
+    return code.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+  }
+
+  /// 代码块超过 25 行时默认折叠
+  nonisolated static func needsCodeFold(_ code: String) -> Bool {
+    codeLineCount(code) > codeFoldThresholdLines
+  }
+
+  /// 折叠状态下展示的代码前 12 行
+  nonisolated static func foldedCodePreview(_ code: String) -> String {
+    let lines = code.split(separator: "\n", maxSplits: codeFoldPreviewLines, omittingEmptySubsequences: false)
+    return lines.prefix(codeFoldPreviewLines).joined(separator: "\n")
+  }
+
+  /// 正文行距：约 1.45 倍视觉行高（SwiftUI 与 NSTextView 共用）
+  nonisolated static func bodyLineSpacing(for fontSize: CGFloat) -> CGFloat {
+    max(5, (fontSize * 0.43).rounded())
+  }
+
+  fileprivate enum Block: Hashable {
+    case heading(Int, String), bullet(Int, String), numbered(Int, String, String), quote(String), code(String, String), para(String), rule
+    case table([String], [[String]])
+
+    var isListItem: Bool {
+      switch self {
+      case .bullet, .numbered: true
+      default: false
+      }
+    }
+
+    var isHeading: Bool {
+      if case .heading = self { return true }
+      return false
+    }
+
+    var size: (lines: Int, characters: Int) {
+      switch self {
+      case .heading(_, let text), .bullet(_, let text), .numbered(_, _, let text):
+        return (1, text.count)
+      case .quote(let text), .para(let text):
+        return (text.filter(\.isNewline).count + 1, text.count)
+      case .code(_, let text):
+        return (text.filter(\.isNewline).count + 3, text.count)
+      case .table(let header, let rows):
+        let characters = (header + rows.flatMap { $0 }).reduce(0) { $0 + $1.count }
+        return (rows.count + 2, characters)
+      case .rule:
+        return (1, 3)
+      }
+    }
+  }
+
+  /// 带缓存的块解析（T26）：同一段正文只解析一次，界面每次重绘直接取结果，不在主线程反复解析长文
+  private nonisolated static func parseBlocks(_ text: String) -> [Block] {
+    if let hit = markdownCache.blocks(text) { return hit }
+    let parsed = parseBlocksUncached(text)
+    markdownCache.setBlocks(parsed, for: text)
+    return parsed
+  }
+
+  private nonisolated static func parseBlocksUncached(_ text: String) -> [Block] {
+    var out: [Block] = []
+    var para: [String] = []
+    var code: [String]?
+    var codeLang = ""
+    func flush() {
+      if !para.isEmpty { out.append(.para(para.joined(separator: "\n"))); para = [] }
+    }
+    let lines = text
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+      .components(separatedBy: "\n")
+    var i = 0
+    while i < lines.count {
+      let raw = lines[i]
+      let line = raw.trimmingCharacters(in: .whitespaces)
+      i += 1
+      if line.hasPrefix("```") || line.hasPrefix("~~~") {
+        if let c = code {
+          out.append(.code(codeLang, c.joined(separator: "\n")))
+          code = nil
+          codeLang = ""
+        } else {
+          flush()
+          code = []
+          codeLang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        continue
+      }
+      if code != nil { code!.append(raw); continue }
+      if line.isEmpty { flush(); continue }
+      // 表格：| 表头 | 下一行是 |---|---|
+      if line.hasPrefix("|"), i < lines.count, Self.isTableSeparator(lines[i]) {
+        flush()
+        let header = Self.tableCells(line)
+        var rows: [[String]] = []
+        i += 1
+        while i < lines.count {
+          let l = lines[i].trimmingCharacters(in: .whitespaces)
+          guard l.hasPrefix("|") else { break }
+          rows.append(Self.tableCells(l))
+          i += 1
+        }
+        out.append(.table(header, rows))
+        continue
+      }
+      if line == "---" || line == "***" || line == "___" { flush(); out.append(.rule); continue }
+      if let m = line.firstMatch(of: #/^(#{1,6})\s+(.*)$/#) { flush(); out.append(.heading(m.1.count, String(m.2))); continue }
+      if let m = line.firstMatch(of: #/^[-*+]\s+(.*)$/#) {
+        flush()
+        let spaces = raw.prefix(while: { $0 == " " || $0 == "\t" }).reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
+        out.append(.bullet(spaces / 2, String(m.1)))
+        continue
+      }
+      if let m = line.firstMatch(of: #/^(\d+)[.)]\s+(.*)$/#) {
+        flush()
+        let spaces = raw.prefix(while: { $0 == " " || $0 == "\t" }).reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
+        out.append(.numbered(spaces / 2, String(m.1), String(m.2)))
+        continue
+      }
+      if line.hasPrefix(">") {
+        flush()
+        var quoteLines = [String(line.dropFirst()).trimmingCharacters(in: .whitespaces)]
+        while i < lines.count {
+          let next = lines[i].trimmingCharacters(in: .whitespaces)
+          guard next.hasPrefix(">") else { break }
+          quoteLines.append(String(next.dropFirst()).trimmingCharacters(in: .whitespaces))
+          i += 1
+        }
+        out.append(.quote(quoteLines.joined(separator: "\n")))
+        continue
+      }
+      para.append(raw)
+    }
+    if let c = code { out.append(.code(codeLang, c.joined(separator: "\n"))) }
+    flush()
+    return out
+  }
+
+  /// 左栏只显示第一行有效文字，先解析完整正文，再按显示字符截短。
+  nonisolated static func plainPreview(_ text: String) -> String {
+    for block in parseBlocks(text) {
+      let plain: String
+      switch block {
+      case .heading(_, let title):
+        let content = title.replacingOccurrences(of: #"\s+#+\s*$"#, with: "", options: .regularExpression)
+        plain = String(inlineAttributed(content).characters)
+      case .bullet(_, let item), .numbered(_, _, let item):
+        let content = item.replacingOccurrences(of: #"^\[[ xX]\]\s+"#, with: "", options: .regularExpression)
+        plain = String(inlineAttributed(content).characters)
+      case .quote(let content), .para(let content):
+        plain = String(inlineAttributed(content).characters)
+      case .code(_, let code):
+        plain = code
+      case .table(let header, _):
+        plain = header.map { String(inlineAttributed($0).characters) }.joined(separator: " ")
+      case .rule:
+        continue
+      }
+      if let line = plain.split(whereSeparator: \.isNewline)
+        .lazy.map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) {
+        return line.count > 120 ? String(line.prefix(120)) + "…" : line
+      }
+    }
+    return ""
+  }
+
+  /// 先按正文解析出完整的块，再选折叠内容。
+  /// 首块太长时，代码和表格取完整的行，段落在行内样式解析后限制显示行数。
+  private var visibleBlocks: [Block] {
+    let parsed = Self.parseBlocks(text)
+    guard folded, let first = parsed.first else { return parsed }
+    var lines = 0
+    var characters = 0
+    var preview: [Block] = []
+    for block in parsed {
+      let size = block.size
+      guard lines + size.lines <= Self.previewLines, characters + size.characters <= Self.previewChars else { break }
+      preview.append(block)
+      lines += size.lines
+      characters += size.characters
+    }
+    if !preview.isEmpty { return preview }
+    switch first {
+    case .code(let language, let code):
+      let lines = code.split(separator: "\n", maxSplits: Self.previewLines - 2, omittingEmptySubsequences: false)
+      return [.code(language, lines.prefix(Self.previewLines - 2).joined(separator: "\n"))]
+    case .table(let header, let rows):
+      return [.table(header, Array(rows.prefix(Self.previewLines - 2)))]
+    default:
+      return [first]
+    }
+  }
+
+  private nonisolated static func isTableSeparator(_ raw: String) -> Bool {
+    let l = raw.trimmingCharacters(in: .whitespaces)
+    guard l.contains("-"), l.contains("|") || l.hasPrefix("-") || l.hasPrefix(":") else { return false }
+    return l.allSatisfy { $0 == "|" || $0 == "-" || $0 == ":" || $0 == " " }
+  }
+
+  private nonisolated static func tableCells(_ line: String) -> [String] {
+    var l = line.trimmingCharacters(in: .whitespaces)
+    if l.hasPrefix("|") { l.removeFirst() }
+    if l.hasSuffix("|") && !l.hasSuffix("\\|") { l.removeLast() }
+    // 认 \| 转义（单元格里要写竖线时）
+    let placeholder = "\u{1F}"
+    return l.replacingOccurrences(of: "\\|", with: placeholder)
+      .components(separatedBy: "|")
+      .map { $0.replacingOccurrences(of: placeholder, with: "|").trimmingCharacters(in: .whitespaces) }
+  }
+
+  private func blockTopSpacing(at index: Int, in blocks: [Block]) -> CGFloat {
+    guard index > 0 else { return 0 }
+    let current = blocks[index]
+    let previous = blocks[index - 1]
+    if current.isHeading { return 10 }
+    if previous.isHeading { return 4 }
+    if current.isListItem && previous.isListItem { return 3 }
+    return 8
+  }
+
+  var body: some View {
+    let blocks = visibleBlocks
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+        blockView(block)
+          .padding(.top, blockTopSpacing(at: index, in: blocks))
+      }
+    }
+    .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+    .font(.system(size: fontSize))
+    .foregroundStyle(Color(nsColor: DS.markdownBody))
+    .lineSpacing(Self.bodyLineSpacing(for: fontSize))
+    .tint(Color.accentColor)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
+  @ViewBuilder private func blockView(_ block: Block) -> some View {
+    switch block {
+    case .heading(let level, let s):
+      let increment: CGFloat = [6, 3.5, 1.5, 0.5, 0, 0][max(0, min(5, level - 1))]
+      VStack(alignment: .leading, spacing: 4) {
+        inline(s, fontSize: fontSize + increment, bold: true)
+          .accessibilityAddTraits(.isHeader)
+        if level <= 2 {
+          Rectangle()
+            .fill(DS.divider)
+            .frame(height: 1)
+        }
+      }
+      .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+    case .bullet(let indent, let s):
+      listItem(indent > 0 ? "◦" : "•", text: s, indent: indent)
+    case .numbered(let indent, let n, let s):
+      listItem(n + ".", text: s, indent: indent)
+    case .quote(let s):
+      inline(s, secondary: true)
+        .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+        .padding(.vertical, 7)
+        .padding(.leading, 13)
+        .padding(.trailing, 10)
+        .background(
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(DS.quoteBg)
+        )
+        .overlay(alignment: .leading) {
+          UnevenRoundedRectangle(
+            topLeadingRadius: 6,
+            bottomLeadingRadius: 6,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 0,
+            style: .continuous
+          )
+          .fill(Color.accentColor.opacity(0.45))
+          .frame(width: 3)
+        }
+    case .code(let lang, let s):
+      ChatCodeBlock(lang: lang, code: s, fontSize: max(11.5, fontSize - 1.5))
+    case .para(let s):
+      inline(s)
+    case .rule:
+      Rectangle().fill(DS.divider).frame(height: 1).padding(.vertical, 4)
+    case .table(let header, let rows):
+      table(header: header, rows: rows)
+    }
+  }
+
+  private func listItem(_ marker: String, text: String, indent: Int) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 7) {
+      Text(marker)
+        .monospacedDigit()
+        .fixedSize()
+        .foregroundStyle(Color(nsColor: DS.markdownSecondary))
+      inline(text)
+    }
+    .padding(.leading, CGFloat(indent) * 16)
+  }
+
+  private func table(header: [String], rows: [[String]]) -> some View {
+    let cols = max(header.count, rows.map(\.count).max() ?? 0)
+    return ScrollView(.horizontal, showsIndicators: true) {
+      Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+        GridRow {
+          ForEach(0..<cols, id: \.self) { c in
+            tableCell(c < header.count ? header[c] : "", bold: true)
+          }
+        }
+        .background(DS.tableHeaderBg)
+        ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+          Divider().gridCellUnsizedAxes(.horizontal)
+          GridRow {
+            ForEach(0..<cols, id: \.self) { c in
+              tableCell(c < row.count ? row[c] : "", bold: false)
+            }
+          }
+          .background(rowIdx % 2 == 1 ? DS.tableStripeBg : Color.clear)
+        }
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+    }
+  }
+
+  private func tableCell(_ s: String, bold: Bool) -> some View {
+    let cellSize = max(11.5, fontSize - 1)
+    let styled = styledInlineAttributed(Self.inlineAttributed(s, bold: bold), fontSize: cellSize, baseBold: bold)
+    return Text(styled)
+      .font(.system(size: cellSize, weight: bold ? .semibold : .regular))
+      .foregroundStyle(Color(nsColor: bold ? DS.markdownStrong : DS.markdownBody))
+      .tint(Color.accentColor)
+      .textSelection(.enabled)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 6)
+      .frame(maxWidth: 360, alignment: .leading)
+  }
+
+  /// 给 SwiftUI Text 渲染的 AttributedString 统一套用字号与字重（中文粗体用 semibold、行内代码等宽小 1pt）
+  private func styledInlineAttributed(_ parsed: AttributedString, fontSize: CGFloat, baseBold: Bool) -> AttributedString {
+    var out = parsed
+    let codeSize = max(10, fontSize - 1)
+    for run in out.runs {
+      guard let intent = run.inlinePresentationIntent else { continue }
+      let isStrong = intent.contains(.stronglyEmphasized) || baseBold
+      if intent.contains(.code) {
+        out[run.range].font = .system(size: codeSize, weight: isStrong ? .semibold : .regular, design: .monospaced)
+        out[run.range].foregroundColor = Color(nsColor: DS.inlineCodeText)
+        out[run.range].backgroundColor = Color(nsColor: DS.inlineCodeBg)
+        var rest = intent
+        rest.remove(.code)
+        rest.remove(.stronglyEmphasized)
+        out[run.range].inlinePresentationIntent = rest.isEmpty ? nil : rest
+      } else if isStrong {
+        out[run.range].font = .system(size: fontSize, weight: .semibold)
+        var rest = intent
+        rest.remove(.stronglyEmphasized)
+        out[run.range].inlinePresentationIntent = rest.isEmpty ? nil : rest
+      }
+    }
+    return out
+  }
+
+  /// 含链接或行内代码的块用原生 NSTextView（LinkRichText）：链接悬停变小手、行内代码绘制圆角浅底，普通文字照常可选复制
+  @ViewBuilder
+  private func inline(_ s: String, fontSize size: CGFloat? = nil, bold: Bool = false, secondary: Bool = false) -> some View {
+    let parsed = Self.inlineAttributed(s)
+    let maxLines = folded ? Self.previewLines : nil
+    let size = size ?? fontSize
+    let textColor = bold ? DS.markdownStrong : (secondary ? DS.markdownSecondary : DS.markdownBody)
+    let needsRichText = parsed.runs.contains {
+      $0.link != nil || ($0.inlinePresentationIntent?.contains(.code) ?? false)
+    }
+    if needsRichText {
+      LinkRichText(
+        attributed: parsed,
+        fontSize: size,
+        bold: bold,
+        textColor: textColor,
+        colorScheme: colorScheme,
+        baseDirs: baseDirs,
+        onPreview: onPreview,
+        maxLines: maxLines
+      )
+      // NSTextView 没有 SwiftUI 的首行基线，用文字排版的基线对齐列表标记。
+      .alignmentGuide(.firstTextBaseline) { _ in
+        NSLayoutManager().defaultBaselineOffset(for: .systemFont(ofSize: size, weight: bold ? .semibold : .regular))
+      }
+    } else {
+      Text(styledInlineAttributed(parsed, fontSize: size, baseBold: bold))
+        .font(.system(size: size, weight: bold ? .semibold : .regular))
+        .foregroundStyle(Color(nsColor: textColor))
+        .lineLimit(maxLines)
+        .textSelection(.enabled)
+    }
+  }
+
+  /// 行内 Markdown → AttributedString。只认：`代码`、**粗体**、~~删除线~~、[文字](链接)、http(s) 裸网址、反斜杠转义。
+  /// 单个 _ * ~ 原样保留（不做斜体），这样路径、文件名、变量名都能原样显示。
+  /// 带缓存的行内解析（T26）：重绘时同一句话不再逐字重扫
+  nonisolated static func inlineAttributed(_ s: String, bold baseBold: Bool = false) -> AttributedString {
+    if let hit = markdownCache.inline(s, bold: baseBold) { return hit }
+    let parsed = inlineAttributedUncached(s, bold: baseBold)
+    markdownCache.setInline(parsed, for: s, bold: baseBold)
+    return parsed
+  }
+
+  private nonisolated static func inlineAttributedUncached(_ s: String, bold baseBold: Bool) -> AttributedString {
+    var out = AttributedString()
+    var buf = ""
+    var bold = false
+    var strike = false
+    let chars = Array(s)
+    var i = 0
+
+    func intent(code: Bool = false) -> InlinePresentationIntent {
+      var it: InlinePresentationIntent = []
+      if bold || baseBold { it.insert(.stronglyEmphasized) }
+      if strike { it.insert(.strikethrough) }
+      if code { it.insert(.code) }
+      return it
+    }
+    func flush() {
+      guard !buf.isEmpty else { return }
+      var a = AttributedString(buf)
+      let it = intent()
+      if !it.isEmpty { a.inlinePresentationIntent = it }
+      if it.contains(.stronglyEmphasized) { a.foregroundColor = Color(nsColor: DS.markdownStrong) }
+      out += a
+      buf = ""
+    }
+    func hasClosing(_ marker: [Character], from start: Int) -> Bool {
+      guard start < chars.count, !chars[start].isWhitespace else { return false }
+      var j = start + 1
+      while j + marker.count <= chars.count {
+        if Array(chars[j..<(j + marker.count)]) == marker, !chars[j - 1].isWhitespace { return true }
+        j += 1
+      }
+      return false
+    }
+    func makeURL(_ raw: String) -> URL? {
+      let t = raw.trimmingCharacters(in: .whitespaces)
+      guard !t.isEmpty else { return nil }
+      if let u = URL(string: t) { return u }
+      if let enc = t.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) { return URL(string: enc) }
+      return nil
+    }
+    let escapable: Set<Character> = ["\\", "`", "*", "_", "~", "[", "]", "(", ")", "#", "|", "<", ">"]
+    let urlStops: Set<Character> = ["）", "，", "。", "、", "；", "：", "」", "』", "》", "】", ")", "]", ">", "\"", "'", "`", "|"]
+
+    while i < chars.count {
+      let c = chars[i]
+      // 反斜杠转义
+      if c == "\\", i + 1 < chars.count, escapable.contains(chars[i + 1]) {
+        buf.append(chars[i + 1]); i += 2; continue
+      }
+      // 行内代码：`...` 或 ``...``
+      if c == "`" {
+        var n = 0
+        while i + n < chars.count && chars[i + n] == "`" { n += 1 }
+        let fence = Array(repeating: Character("`"), count: n)
+        var j = i + n
+        var found = -1
+        while j + n <= chars.count {
+          if Array(chars[j..<(j + n)]) == fence && (j + n == chars.count || chars[j + n] != "`") { found = j; break }
+          j += 1
+        }
+        if found > i + n {
+          flush()
+          var codeText = String(chars[(i + n)..<found])
+          if codeText.count > 2, codeText.hasPrefix(" "), codeText.hasSuffix(" ") {
+            codeText = String(codeText.dropFirst().dropLast())
+          }
+          var a = AttributedString(codeText)
+          a.inlinePresentationIntent = intent(code: true)
+          a.foregroundColor = Color(nsColor: DS.inlineCodeText)
+          a.backgroundColor = Color(nsColor: DS.inlineCodeBg)
+          out += a
+          i = found + n
+          continue
+        }
+        buf.append(contentsOf: String(fence)); i += n; continue
+      }
+      // **粗体**
+      if c == "*", i + 1 < chars.count, chars[i + 1] == "*" {
+        if bold { flush(); bold = false; i += 2; continue }
+        if hasClosing(["*", "*"], from: i + 2) { flush(); bold = true; i += 2; continue }
+      }
+      // ~~删除线~~
+      if c == "~", i + 1 < chars.count, chars[i + 1] == "~" {
+        if strike { flush(); strike = false; i += 2; continue }
+        if hasClosing(["~", "~"], from: i + 2) { flush(); strike = true; i += 2; continue }
+      }
+      // [文字](链接)
+      if c == "[" {
+        if let close = chars[(i + 1)...].firstIndex(of: "]"), close + 1 < chars.count, chars[close + 1] == "(",
+           let paren = chars[(close + 2)...].firstIndex(of: ")"), close > i + 1 {
+          let label = String(chars[(i + 1)..<close])
+          let target = String(chars[(close + 2)..<paren])
+          if let url = makeURL(target) {
+            flush()
+            var a = AttributedString(label)
+            a.link = url
+            let it = intent()
+            if !it.isEmpty { a.inlinePresentationIntent = it }
+            out += a
+            i = paren + 1
+            continue
+          }
+        }
+      }
+      // 裸网址
+      if c == "h", (i == 0 || !(chars[i - 1].isLetter || chars[i - 1].isNumber)) {
+        let rest = String(chars[i..<min(chars.count, i + 8)])
+        if rest.hasPrefix("https://") || rest.hasPrefix("http://") {
+          var j = i
+          while j < chars.count && !chars[j].isWhitespace && !urlStops.contains(chars[j]) { j += 1 }
+          while j > i, [".", ",", "!", "?", ";", ":"].contains(chars[j - 1]) { j -= 1 }
+          let raw = String(chars[i..<j])
+          if let url = makeURL(raw), raw.count > 8 {
+            flush()
+            var a = AttributedString(raw)
+            a.link = url
+            out += a
+            i = j
+            continue
+          }
+        }
+      }
+      buf.append(c)
+      i += 1
+    }
+    flush()
+    return out
+  }
+}
+
+private extension NSAttributedString.Key {
+  static let inlineCodeBackground = NSAttributedString.Key("HaiyinInlineCodeBackground")
+}
+
+/// 原生只读 NSTextView 封装：链接悬停精确显示小手指针（NSCursor.pointingHand）、行内代码圆角浅底，普通文字仍可自由划选
+private struct LinkRichText: NSViewRepresentable {
+  var attributed: AttributedString
+  var fontSize: CGFloat
+  var bold: Bool
+  var textColor: NSColor
+  var colorScheme: ColorScheme
+  var baseDirs: [String]
+  var onPreview: ((PreviewTarget) -> Void)?
+  var maxLines: Int?
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
+  func makeNSView(context: Context) -> LinkNSTextView {
+    let tv = LinkNSTextView()
+    tv.isEditable = false
+    tv.isSelectable = true
+    tv.drawsBackground = false
+    tv.isVerticallyResizable = false
+    tv.isHorizontallyResizable = false
+    tv.textContainerInset = .zero
+    tv.textContainer?.lineFragmentPadding = 3
+    tv.textContainer?.widthTracksTextView = false
+    tv.linkTextAttributes = [
+      .foregroundColor: NSColor.controlAccentColor,
+      .cursor: NSCursor.pointingHand,
+      .underlineStyle: 0,
+    ]
+    tv.delegate = context.coordinator
+    return tv
+  }
+
+  func updateNSView(_ tv: LinkNSTextView, context: Context) {
+    context.coordinator.baseDirs = baseDirs
+    context.coordinator.onPreview = onPreview
+    tv.textContainer?.maximumNumberOfLines = maxLines ?? 0
+    tv.textContainer?.lineBreakMode = maxLines == nil ? .byWordWrapping : .byTruncatingTail
+    let ns = buildNSAttributed()
+    if tv.attributedString() != ns {
+      tv.textStorage?.setAttributedString(ns)
+      tv.window?.invalidateCursorRects(for: tv)
+    }
+    tv.needsDisplay = true
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: LinkNSTextView, context: Context) -> CGSize? {
+    guard let tc = tv.textContainer, let lm = tv.layoutManager else { return nil }
+    let fallbackWidth = ChatLayout.readingMaxWidth
+    let proposedWidth = proposal.width ?? fallbackWidth
+    let maxW = proposedWidth.isFinite ? max(1, proposedWidth) : fallbackWidth
+    tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude)
+    lm.ensureLayout(for: tc)
+    let rect = lm.usedRect(for: tc)
+    return CGSize(width: min(maxW, ceil(rect.width) + 4), height: max(ceil(rect.height), fontSize + 4))
+  }
+
+  private func buildNSAttributed() -> NSAttributedString {
+    let baseFont = NSFont.systemFont(ofSize: fontSize, weight: bold ? .semibold : .regular)
+    let strongFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+    let codeSize = max(10, fontSize - 1)
+    let para = NSMutableParagraphStyle()
+    para.lineSpacing = ChatMarkdown.bodyLineSpacing(for: fontSize)
+
+    let out = NSMutableAttributedString()
+    for run in attributed.runs {
+      let piece = String(attributed[run.range].characters)
+      var attrs: [NSAttributedString.Key: Any] = [
+        .font: baseFont,
+        .foregroundColor: textColor,
+        .paragraphStyle: para,
+      ]
+      if let intent = run.inlinePresentationIntent {
+        let isStrong = intent.contains(.stronglyEmphasized) || bold
+        if intent.contains(.strikethrough) {
+          attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if intent.contains(.code) {
+          attrs[.font] = NSFont.monospacedSystemFont(ofSize: codeSize, weight: isStrong ? .semibold : .regular)
+          attrs[.foregroundColor] = DS.inlineCodeText
+          attrs[.inlineCodeBackground] = DS.inlineCodeBg
+        } else {
+          if isStrong {
+            attrs[.foregroundColor] = DS.markdownStrong
+            attrs[.font] = strongFont
+          }
+          if intent.contains(.emphasized) {
+            let current = (attrs[.font] as? NSFont) ?? baseFont
+            let desc = current.fontDescriptor.withSymbolicTraits(.italic)
+            attrs[.font] = NSFont(descriptor: desc, size: fontSize) ?? current
+          }
+        }
+      }
+      if let link = run.link {
+        attrs[.link] = link
+        attrs[.foregroundColor] = NSColor.controlAccentColor
+        attrs[.cursor] = NSCursor.pointingHand
+        attrs[.underlineStyle] = 0
+      }
+      out.append(NSAttributedString(string: piece, attributes: attrs))
+    }
+    return out
+  }
+
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    var baseDirs: [String] = []
+    var onPreview: ((PreviewTarget) -> Void)?
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+      let url: URL? = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+      guard let url else { return false }
+      if let onPreview, let target = PreviewTarget.from(url: url, baseDirs: baseDirs) {
+        onPreview(target)
+        return true
+      }
+      if url.isFileURL {
+        let resolved = HistoryPaths.resolve(url.path)
+        NSWorkspace.shared.open(URL(fileURLWithPath: resolved))
+      } else {
+        NSWorkspace.shared.open(url)
+      }
+      return true
+    }
+  }
+}
+
+/// 确保 NSTextView 在悬停链接上精准切出小手光标，并在文字底层绘制行内代码的圆角浅底
+private final class LinkNSTextView: NSTextView {
+  override func draw(_ dirtyRect: NSRect) {
+    drawInlineCodePills()
+    super.draw(dirtyRect)
+  }
+
+  private func drawInlineCodePills() {
+    guard let ts = textStorage, let lm = layoutManager, let tc = textContainer, ts.length > 0 else { return }
+    let origin = textContainerOrigin
+    NSGraphicsContext.saveGraphicsState()
+    ts.enumerateAttribute(.inlineCodeBackground, in: NSRange(location: 0, length: ts.length), options: []) { val, range, _ in
+      guard let color = val as? NSColor else { return }
+      let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      guard glyphRange.length > 0 else { return }
+      let font = ts.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+      let capHeight = font.map { ceil($0.ascender - $0.descender) + 3 }
+      color.setFill()
+      lm.enumerateEnclosingRects(
+        forGlyphRange: glyphRange,
+        withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+        in: tc
+      ) { rect, _ in
+        let h = capHeight.map { min(rect.height, $0) } ?? rect.height
+        let pill = NSRect(
+          x: rect.minX + origin.x - 2.5,
+          y: rect.minY + origin.y + 0.5,
+          width: rect.width + 5,
+          height: max(12, h)
+        )
+        NSBezierPath(roundedRect: pill, xRadius: 4, yRadius: 4).fill()
+      }
+    }
+    NSGraphicsContext.restoreGraphicsState()
+  }
+
+  override func resetCursorRects() {
+    super.resetCursorRects()
+    guard let ts = textStorage, let lm = layoutManager, let tc = textContainer else { return }
+    ts.enumerateAttribute(.link, in: NSRange(location: 0, length: ts.length)) { val, range, _ in
+      guard val != nil else { return }
+      let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      lm.enumerateEnclosingRects(forGlyphRange: glyphRange, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: tc) { rect, _ in
+        self.addCursorRect(rect, cursor: .pointingHand)
+      }
+    }
+  }
+}
+
+/// 消息中提取出来的 Markdown 文档快捷预览芯片（悬停变小手，点开右侧 MarkRead 预览）
+private struct DocChip: View {
+  var path: String
+  var onTap: () -> Void
+  @State private var hover = false
+
+  var body: some View {
+    Button(action: onTap) {
+      HStack(spacing: 5) {
+        Image(systemName: "doc.richtext")
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(Color.accentColor)
+        Text(URL(fileURLWithPath: path).lastPathComponent)
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+        Image(systemName: "sidebar.right")
+          .font(.system(size: 10))
+          .foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 9)
+      .padding(.vertical, 5)
+      .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hover ? DS.selectedFill : DS.subtleFill))
+      .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(hover ? DS.borderStrong : DS.border, lineWidth: 0.75))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { on in
+      hover = on
+      if on { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+    }
+    .help("点击在右侧 MarkRead 预览：" + Paths.pretty(path))
+  }
+}
+
+private struct ChatCodeBlock: View {
+  var lang: String
+  var code: String
+  var fontSize: CGFloat = 13
+  @State private var copied = false
+  @State private var expanded = false
+  @State private var copyHover = false
+
+  private var totalLines: Int { ChatMarkdown.codeLineCount(code) }
+  private var canFold: Bool { ChatMarkdown.needsCodeFold(code) }
+  private var displayedCode: String {
+    (canFold && !expanded) ? ChatMarkdown.foldedCodePreview(code) : code
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 8) {
+        Spacer(minLength: 0)
+        if !lang.isEmpty {
+          Text(lang)
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(Color(nsColor: DS.markdownSecondary))
+        }
+        copyButton
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
+      .background(DS.codeHeaderBg)
+      .overlay(alignment: .bottom) { Rectangle().fill(DS.divider).frame(height: 1) }
+
+      ScrollView(.horizontal, showsIndicators: false) {
+        Text(CodeHighlighter.highlight(displayedCode, language: lang))
+          .font(.system(size: fontSize, design: .monospaced))
+          .lineSpacing(3.5)
+          .textSelection(.enabled)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
+      if canFold {
+        Button {
+          withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
+        } label: {
+          HStack(spacing: 4) {
+            Text(expanded ? "收起代码" : "展开全部 \(totalLines) 行")
+            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+              .font(.system(size: 9, weight: .semibold))
+          }
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(Color.accentColor)
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 6)
+          .background(DS.codeHeaderBg.opacity(0.65))
+          .overlay(alignment: .top) { Rectangle().fill(DS.divider).frame(height: 1) }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(DS.codeBg)
+    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+  }
+
+  private var copyButton: some View {
+    Button {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(code, forType: .string)
+      copied = true
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+    } label: {
+      HStack(spacing: 3) {
+        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+          .font(.system(size: 10.5))
+        Text(copied ? "已复制" : "复制")
+          .font(.system(size: 11, weight: .medium))
+      }
+      .foregroundStyle(copied ? Color.accentColor : Color(nsColor: DS.markdownSecondary))
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+          .fill(copyHover ? DS.hoverFill : Color.clear)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { copyHover = $0 }
+    .help("复制代码")
+  }
+}
+
+/// 底部只读状态栏：克制悬浮条，清楚表明当前状态并提供「去 iTerm / 去 iTerm 批准」入口
+private struct StatusFooterBar: View {
+  var row: AgentRow
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 12) {
+      indicator
+
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(title)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(row.state == .idle || row.state == .missing || row.state == .unknown ? .secondary : row.state.color)
+          if row.delivered {
+            Text("已交付")
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(.green)
+              .padding(.horizontal, 5.5)
+              .padding(.vertical, 1)
+              .background(Capsule().fill(Color.green.opacity(0.13)))
+          }
+        }
+        if let l = detailLine, !l.isEmpty {
+          Text(l)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+        }
+      }
+
+      Spacer(minLength: 8)
+
+      Button { if let id = row.paneSessionId { Terminal.focus(session: id) } } label: {
+        HStack(spacing: 5) {
+          Image(systemName: "terminal")
+            .font(.system(size: 11, weight: .semibold))
+          Text(row.state == .waiting ? "去 iTerm 批准" : (row.state == .error ? "去 iTerm 处理" : "去 iTerm"))
+          Image(systemName: "arrow.up.right")
+            .font(.system(size: 10, weight: .semibold))
+        }
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(row.paneSessionId == nil ? DS.subtleFill : (row.state == .error ? DS.stateErrorSolid : (row.state == .waiting ? AgentState.waiting.color : Color.accentColor))))
+        .foregroundStyle(row.paneSessionId == nil ? Color.secondary : Color.white)
+      }
+      .buttonStyle(.plain)
+      .disabled(row.paneSessionId == nil)
+      .help("切到 iTerm 里的这个分屏去回复或批准（本界面只读）")
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(DS.elevated))
+    .overlay(
+      RoundedRectangle(cornerRadius: 13, style: .continuous)
+        .strokeBorder(row.state == .error || row.state == .waiting || row.state == .done ? row.state.color.opacity(row.state == .error ? 0.55 : 0.45) : DS.borderStrong, lineWidth: 1)
+    )
+    .shadow(color: DS.shadow, radius: 8, y: 2)
+  }
+
+  private var detailLine: String? {
+    if row.state == .missing { return nil }
+    if row.state == .error {
+      return "请切到 iTerm 查看报错，切换账号或重新发消息后自动恢复"
+    }
+    if row.state == .waiting, let wd = row.waitingDetail, !wd.isEmpty { return wd }
+    if row.unrecognized { return row.unrecognizedHint }
+    return row.lastLine
+  }
+
+  private var title: String {
+    switch row.state {
+    case .working: "working"
+    case .waiting: "waiting · 等待批准"
+    case .error:
+      if let ed = row.errorDetail, !ed.isEmpty {
+        "error · \(ed)"
+      } else {
+        "error · 会话报错"
+      }
+    case .done: "done"
+    case .idle: row.unrecognized ? "未接入" : "idle · 只读视图"
+    case .unknown: "unknown"
+    case .missing: "off · 未打开 iTerm 分屏"
+    }
+  }
+
+  @ViewBuilder private var indicator: some View {
+    if row.state == .working {
+      ProgressView().controlSize(.small)
+    } else {
+      Image(systemName: row.state.icon)
+        .font(.system(size: 14))
+        .foregroundStyle(row.state == .idle || row.state == .missing || row.state == .unknown ? .secondary : row.state.color)
+    }
+  }
+}

@@ -1,0 +1,2840 @@
+import AccountCore
+import AppKit
+import HaiyinCore
+import SwiftUI
+
+enum SettingsSection: String, CaseIterable, Identifiable {
+  case presets
+  case rules
+  case accounts
+  case workspaces
+  case packs
+  case shot
+  case permissions
+  case general
+
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .presets: "角色预设"
+    case .rules: "守则文件"
+    case .accounts: "账号与模型源"
+    case .workspaces: "工作区"
+    case .packs: "技能"
+    case .shot: "海印截图"
+    case .permissions: "权限"
+    case .general: "通用"
+    }
+  }
+  var icon: String {
+    switch self {
+    case .presets: "square.stack.3d.up"
+    case .rules: "doc.text"
+    case .accounts: "person.badge.key"
+    case .workspaces: "folder"
+    case .packs: "puzzlepiece.extension"
+    case .shot: "camera.viewfinder"
+    case .permissions: "checkmark.shield"
+    case .general: "slider.horizontal.3"
+    }
+  }
+}
+
+/// 设置视图：既可作为独立设置窗口（⌘,），也可无缝嵌入主窗口右侧直接浏览编辑。
+struct SettingsView: View {
+  var embedded: Bool = false
+  @State private var desk = Haiyin.shared
+  @State private var section: SettingsSection = {
+    if let raw = UserDefaults.standard.string(forKey: "openSettingsTab"),
+       let s = SettingsSection(rawValue: raw) {
+      return s
+    }
+    return .presets
+  }()
+  @State private var targetRuleDoc: RuleDoc = .brain
+
+  private var visibleSections: [SettingsSection] {
+    embedded ? SettingsSection.allCases.filter { $0 != .accounts } : SettingsSection.allCases
+  }
+
+  var body: some View {
+    HStack(spacing: 0) {
+      sidebar
+      Rectangle().fill(DS.divider).frame(width: 1)
+      Group {
+        switch section {
+        case .presets:
+          PresetsSettingsPane(onOpenRuleFile: { doc in
+            targetRuleDoc = doc
+            withAnimation(.easeInOut(duration: 0.14)) { section = .rules }
+          })
+        case .rules:
+          RuleFilesSettingsPane(selected: $targetRuleDoc)
+        case .accounts:
+          AccountsSettingsPane()
+        case .workspaces:
+          WorkspacesSettingsPane()
+        case .packs:
+          PacksSettingsPane()
+        case .shot:
+          ShotSettingsPane()
+        case .permissions:
+          PermissionsPane()
+        case .general:
+          GeneralSettingsPane()
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(DS.canvas)
+    }
+    .frame(minWidth: embedded ? 600 : 940, minHeight: embedded ? 480 : 620)
+    .modifier(SettingsFrameModifier(embedded: embedded))
+    .background(DS.canvas)
+    .onAppear {
+      if embedded {
+        section = desk.settingsTab == .accounts ? .presets : desk.settingsTab
+      }
+    }
+    .onChange(of: desk.settingsTab) { _, next in
+      if embedded && next != .accounts {
+        section = next
+      }
+    }
+  }
+
+  private var sidebar: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if embedded {
+        Text("偏好与配置")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 10)
+          .padding(.bottom, 6)
+      }
+      ForEach(visibleSections) { item in
+        let active = section == item
+        Button {
+          withAnimation(.easeInOut(duration: 0.14)) {
+            section = item
+            if embedded { desk.settingsTab = item }
+          }
+        } label: {
+          HStack(spacing: 9) {
+            Image(systemName: item.icon)
+              .font(.system(size: 13, weight: active ? .semibold : .regular))
+              .foregroundStyle(active ? Color.green : .secondary)
+              .frame(width: 18)
+            Text(item.title)
+              .font(.system(size: 13, weight: active ? .semibold : .regular))
+              .foregroundStyle(active ? .primary : .secondary)
+            Spacer()
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 8)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(active ? Color.green.opacity(0.13) : Color.clear)
+          )
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+      Spacer()
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 16)
+    .frame(width: 168)
+    .background(DS.listBg)
+  }
+}
+
+private struct SettingsFrameModifier: ViewModifier {
+  var embedded: Bool
+  func body(content: Content) -> some View {
+    if embedded {
+      content.frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      content.frame(width: 1080, height: 710)
+    }
+  }
+}
+
+// MARK: - 一、角色预设（延续双栏卡片，支持自由勾选任意守则 .md 与通用模板库）
+
+private struct PresetsSettingsPane: View {
+  var onOpenRuleFile: (RuleDoc) -> Void
+
+  @State private var store = PresetStore.shared
+  @State private var ruleStore = RuleStore.shared
+  @State private var configStore = ConfigStore.shared
+  @State private var selectedId: String?
+  @State private var searchText = ""
+  @State private var previewTool = "claude"
+  @State private var importHint: String?
+  @State private var showCommand = false
+
+  private var filtered: [LaunchPreset] {
+    let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !q.isEmpty else { return store.presets }
+    return store.presets.filter {
+      $0.name.lowercased().contains(q)
+      || $0.summary.lowercased().contains(q)
+      || $0.prompt.lowercased().contains(q)
+    }
+  }
+
+  private var current: LaunchPreset? {
+    if let id = selectedId, let hit = store.presets.first(where: { $0.id == id }) { return hit }
+    return store.presets.first
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("角色预设")
+          .font(.system(size: 22, weight: .bold))
+        Text("管理新开 AI 会话时按需附带的精简提示词与守则文档；不选预设时默认为零注入的「自由对话」。")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+      }
+
+      HStack(alignment: .top, spacing: 16) {
+        listCard
+          .frame(width: 268)
+          .frame(maxHeight: .infinity)
+
+        detailCard
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+    .padding(22)
+    .onAppear {
+      store.reload()
+      ruleStore.reload()
+      if selectedId == nil { selectedId = store.presets.first?.id }
+    }
+  }
+
+  private var listCard: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 8) {
+        Text("预设")
+          .font(.system(size: 14, weight: .semibold))
+        Text("\(store.presets.count) 个")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Menu {
+          Button("空白角色预设") {
+            let p = store.addNew(role: .worker)
+            selectedId = p.id
+          }
+          if configStore.config.multiAgentCollab {
+            Button("新建大脑预设") {
+              let p = store.addNew(role: .brain)
+              selectedId = p.id
+            }
+          }
+          Divider()
+          Menu("从模板库新建") {
+            ForEach(LaunchPreset.templates) { tpl in
+              Button("\(tpl.name) — \(tpl.summary)") {
+                let p = store.addFromTemplate(tpl)
+                selectedId = p.id
+              }
+            }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "plus").font(.system(size: 11, weight: .bold))
+            Text("新建").font(.system(size: 12, weight: .semibold))
+          }
+          .foregroundStyle(.white)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.green))
+        } primaryAction: {
+          let p = store.addNew(role: .worker)
+          selectedId = p.id
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+      }
+      .padding(.horizontal, 14)
+      .padding(.top, 14)
+      .padding(.bottom, 10)
+
+      TextField("搜索预设", text: $searchText)
+        .textFieldStyle(.roundedBorder)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+
+      ScrollView {
+        LazyVStack(spacing: 4) {
+          ForEach(filtered) { p in
+            presetRow(p)
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
+      }
+
+      Rectangle().fill(DS.divider).frame(height: 1)
+
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 10) {
+          Button("导入 JSON") { importPresetFile() }
+            .buttonStyle(.plain)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color.accentColor)
+          Spacer()
+          Button("打开文件") { Terminal.reveal(PresetStore.filePath) }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        if let hint = importHint {
+          Text(hint).font(.caption2).foregroundStyle(.secondary)
+        } else {
+          Text("配置存于 \(Paths.pretty(PresetStore.filePath))，不改动原守则 md。")
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+    }
+    .surfaceCard(radius: 12)
+  }
+
+  private func presetRow(_ p: LaunchPreset) -> some View {
+    let active = current?.id == p.id
+    return Button {
+      selectedId = p.id
+      if !p.tools.contains(previewTool), let first = p.tools.first {
+        previewTool = first
+      }
+    } label: {
+      HStack(alignment: .top, spacing: 8) {
+        Circle()
+          .fill(p.enabled ? Color.green : Color.secondary.opacity(0.35))
+          .frame(width: 7, height: 7)
+          .padding(.top, 5)
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 6) {
+            Text(p.name.isEmpty ? "未命名预设" : p.name)
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+            Spacer(minLength: 4)
+            if configStore.config.multiAgentCollab {
+              Text(p.role.label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(MemberVisual.roleTint(p.role))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(MemberVisual.roleTint(p.role).opacity(0.12)))
+            }
+          }
+          if !p.summary.isEmpty {
+            Text(p.summary)
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+          }
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 9)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .fill(active ? Color.green.opacity(0.12) : Color.clear)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  @ViewBuilder
+  private var detailCard: some View {
+    if let p = current {
+      let binding = Binding<LaunchPreset>(
+        get: { store.preset(id: p.id) ?? p },
+        set: { store.update($0) }
+      )
+      VStack(spacing: 0) {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 10) {
+              VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                  Text(binding.wrappedValue.name.isEmpty ? "未命名预设" : binding.wrappedValue.name)
+                    .font(.system(size: 18, weight: .bold))
+                  if configStore.config.multiAgentCollab && binding.wrappedValue.isDefaultForRole {
+                    Chip(text: "\(binding.wrappedValue.role.label)默认", tint: .green)
+                  }
+                }
+                Text(binding.wrappedValue.enabled ? "已启用 · 新建会话时可选用" : "已停用")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+              Spacer()
+              Toggle("", isOn: binding.enabled)
+                .toggleStyle(.switch)
+                .labelsHidden()
+              Menu {
+                if configStore.config.multiAgentCollab {
+                  Button("设为「\(binding.wrappedValue.role.label)」默认预设") {
+                    store.setDefaultForRole(p.id)
+                  }
+                }
+                Button("复制预设") {
+                  let copy = store.duplicate(binding.wrappedValue)
+                  selectedId = copy.id
+                }
+                Divider()
+                Button("删除预设", role: .destructive) {
+                  let idx = store.presets.firstIndex(where: { $0.id == p.id })
+                  store.delete(p.id)
+                  if let idx, !store.presets.isEmpty {
+                    selectedId = store.presets[min(idx, store.presets.count - 1)].id
+                  } else {
+                    selectedId = store.presets.first?.id
+                  }
+                }
+                .disabled(store.presets.count <= 1)
+              } label: {
+                Image(systemName: "ellipsis.circle")
+                  .font(.system(size: 16))
+                  .foregroundStyle(.secondary)
+              }
+              .menuStyle(.borderlessButton)
+              .fixedSize()
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+              fieldLabel("名称")
+              styledTextField("例如：报表核对 / 调度大脑 / 公文起草", text: binding.name)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+              fieldLabel("说明")
+              styledTextField("一句话描述这个预设用于什么场景", text: binding.summary)
+            }
+
+            HStack(alignment: .center, spacing: 18) {
+              if configStore.config.multiAgentCollab {
+                VStack(alignment: .leading, spacing: 6) {
+                  fieldLabel("协作角色")
+                  Picker("", selection: binding.role) {
+                    ForEach(AgentRole.selectable, id: \.self) { Text($0.label).tag($0) }
+                  }
+                  .pickerStyle(.menu)
+                  .labelsHidden()
+                  .frame(width: 160)
+                }
+              }
+
+              if binding.wrappedValue.supports(tool: "codex") {
+                VStack(alignment: .leading, spacing: 6) {
+                  fieldLabel("Codex 权限")
+                  Toggle("新开会话启用 YOLO mode（不 resume、不弹批准框）", isOn: binding.codexYolo)
+                    .font(.callout)
+                }
+              }
+              Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+              HStack {
+                fieldLabel("精简提示词")
+                Spacer()
+                Text("保持精简即可，留空则只注入下方勾选的守则文件")
+                  .font(.caption2)
+                  .foregroundStyle(.tertiary)
+              }
+              ZStack(alignment: .topLeading) {
+                PlainRuleEditor(text: binding.prompt, inset: NSSize(width: 10, height: 8))
+                  .frame(minHeight: 110, maxHeight: 160)
+                if binding.wrappedValue.prompt.isEmpty {
+                  Text("写下每次新开这个角色时想交代的精简要求（可留空）…")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+                    .allowsHitTesting(false)
+                }
+              }
+              .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+              .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+            }
+
+            // 附带守则文件（动态列出所有守则 .md + 支持引用外部本地 .md）
+            VStack(alignment: .leading, spacing: 8) {
+              HStack {
+                fieldLabel("附带守则文件（可选）")
+                Spacer()
+                Button("+ 引用本地 .md") {
+                  if let picked = chooseFiles(directories: false, files: true, multiple: false)?.first {
+                    let pretty = Paths.pretty(picked)
+                    var next = binding.wrappedValue
+                    if !next.ruleFiles.contains(pretty) {
+                      next.ruleFiles.append(pretty)
+                      binding.wrappedValue = next
+                    }
+                  }
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                Text("·").font(.caption).foregroundStyle(.tertiary)
+                Button("查看 / 编辑原文件 →") {
+                  let firstDoc = binding.wrappedValue.orderedRuleDocs.first(where: { !$0.isExternal })
+                    ?? ruleStore.docs.first ?? RuleDoc.docs(for: binding.wrappedValue.role).first ?? .brain
+                  onOpenRuleFile(firstDoc)
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+              }
+
+              let allDocs = combinedRuleDocs(for: binding.wrappedValue)
+              FlowLayout(spacing: 8) {
+                ForEach(allDocs) { doc in
+                  let on = binding.wrappedValue.ruleFiles.contains(doc.id)
+                  Button {
+                    var next = binding.wrappedValue
+                    if on {
+                      next.ruleFiles.removeAll { $0 == doc.id }
+                    } else {
+                      next.ruleFiles.append(doc.id)
+                    }
+                    binding.wrappedValue = next
+                  } label: {
+                    HStack(spacing: 6) {
+                      Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(on ? Color.green : .secondary)
+                      Text(doc.title)
+                        .font(.system(size: 12, weight: on ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                      Text(doc.fileName)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(on ? Color.green.opacity(0.09) : DS.subtleFill))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(on ? Color.green.opacity(0.45) : DS.border, lineWidth: 1))
+                  }
+                  .buttonStyle(.plain)
+                }
+              }
+            }
+
+            // 启动提示词预览
+            VStack(alignment: .leading, spacing: 6) {
+              HStack {
+                fieldLabel("启动提示词预览")
+                Spacer()
+                Picker("", selection: $previewTool) {
+                  ForEach(LaunchPreset.allTools, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                .labelsHidden()
+                .frame(width: 148)
+              }
+
+              Text(binding.wrappedValue.renderedPreview(for: previewTool))
+                .font(.system(size: 12.5))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+
+              DisclosureGroup("查看真实启动命令", isExpanded: $showCommand) {
+                let cmd = Clix.launchCommand(
+                  tool: previewTool,
+                  account: nil,
+                  role: binding.wrappedValue.role,
+                  preset: binding.wrappedValue
+                )
+                HStack(alignment: .top, spacing: 8) {
+                  CodeBox(text: cmd)
+                  Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cmd, forType: .string)
+                  } label: {
+                    Image(systemName: "doc.on.doc")
+                  }
+                  .buttonStyle(.bordered)
+                  .controlSize(.small)
+                }
+                .padding(.top, 4)
+              }
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            }
+
+            // 适用 Agent
+            VStack(alignment: .leading, spacing: 8) {
+              fieldLabel("适用 Agent")
+              Text("仅在已选择的工具新建会话时显示并使用此预设。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              HStack(spacing: 10) {
+                ForEach(LaunchPreset.allTools, id: \.id) { item in
+                  agentToggleCard(item: item, preset: binding)
+                }
+              }
+            }
+          }
+          .padding(20)
+        }
+
+        Rectangle().fill(DS.divider).frame(height: 1)
+
+        HStack {
+          Text("修改自动保存，新建 AI 会话时即时生效。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("复制为新预设") {
+            let copy = store.duplicate(binding.wrappedValue)
+            selectedId = copy.id
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+      }
+      .surfaceCard(radius: 12)
+    } else {
+      ContentUnavailableView("还没有角色预设", systemImage: "square.stack.3d.up",
+                             description: Text("点击左侧「+ 新建」创建你的第一个启动预设"))
+        .surfaceCard(radius: 12)
+    }
+  }
+
+  private func combinedRuleDocs(for preset: LaunchPreset) -> [RuleDoc] {
+    var docs = ruleStore.docs
+    let known = Set(docs.map(\.id))
+    for extra in preset.ruleFiles where !known.contains(extra) {
+      docs.append(RuleDoc(id: extra))
+    }
+    return docs
+  }
+
+  private func agentToggleCard(item: (id: String, name: String, icon: String), preset: Binding<LaunchPreset>) -> some View {
+    let selected = preset.wrappedValue.tools.contains(item.id)
+    let tint: Color = item.id == "claude" ? .orange : (item.id == "agy" ? .blue : .green)
+    return Button {
+      var next = preset.wrappedValue
+      if selected {
+        if next.tools.count > 1 { next.tools.removeAll { $0 == item.id } }
+      } else {
+        next.tools.append(item.id)
+      }
+      preset.wrappedValue = next
+    } label: {
+      HStack(spacing: 9) {
+        IconTile(symbol: item.icon, color: tint, size: 28)
+        Text(item.name)
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(.primary)
+        Spacer(minLength: 4)
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+          .font(.system(size: 16))
+          .foregroundStyle(selected ? Color.green : Color.secondary.opacity(0.35))
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 10)
+      .frame(maxWidth: .infinity)
+      .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(selected ? Color.green.opacity(0.05) : DS.surface))
+      .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(selected ? Color.green.opacity(0.65) : DS.border, lineWidth: selected ? 1.2 : 1))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func fieldLabel(_ text: String) -> some View {
+    Text(text).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.primary)
+  }
+
+  private func styledTextField(_ placeholder: String, text: Binding<String>) -> some View {
+    TextField(placeholder, text: text)
+      .textFieldStyle(.plain)
+      .font(.system(size: 13))
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+  }
+
+  private func importPresetFile() {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    panel.canChooseFiles = true
+    panel.allowedContentTypes = [.json]
+    NSApp.activate()
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do {
+      let n = try store.importJSON(from: url.path)
+      importHint = "已导入 \(n) 个预设"
+      selectedId = store.presets.last?.id
+    } catch {
+      importHint = "导入失败：\(error.localizedDescription)"
+    }
+  }
+}
+
+// MARK: - 二、守则文件（动态 .md 守则库，保留原有三份并支持自由新建/删除）
+
+private struct RuleFilesSettingsPane: View {
+  @Binding var selected: RuleDoc
+  @Environment(\.colorScheme) private var scheme
+
+  @State private var ruleStore = RuleStore.shared
+  @State private var drafts: [String: String] = [:]
+  @State private var snapshots: [String: RuleDoc.Snapshot] = [:]
+  @State private var externalChanged: Set<String> = []
+  @State private var previewMode = true
+  @State private var statusHint: String?
+  @State private var errorMessage: String?
+  @State private var showNewAlert = false
+  @State private var newRuleTitle = ""
+
+  private var currentText: String { drafts[selected.id] ?? "" }
+  private var currentSnapshot: RuleDoc.Snapshot {
+    snapshots[selected.id] ?? RuleDoc.Snapshot(text: "", exists: false, modifiedAt: nil)
+  }
+  private var isDirty: Bool { currentText != currentSnapshot.text }
+
+  private func isDirty(_ doc: RuleDoc) -> Bool {
+    guard let draft = drafts[doc.id], let snap = snapshots[doc.id] else { return false }
+    return draft != snap.text
+  }
+
+  private var lineCount: Int {
+    currentText.isEmpty ? 0 : currentText.components(separatedBy: .newlines).count
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      topBar
+      Rectangle().fill(DS.divider).frame(height: 1)
+      subInfoBar
+
+      if externalChanged.contains(selected.id) { externalBanner }
+      if let err = errorMessage { errorBanner(err) }
+
+      editorArea
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DS.readingPane)
+
+      Rectangle().fill(DS.divider).frame(height: 1)
+      bottomBar
+    }
+    .onAppear {
+      ruleStore.reload()
+      if !ruleStore.docs.contains(selected), let first = ruleStore.docs.first {
+        selected = first
+      }
+      loadAll(overwriteDirty: false)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      ruleStore.reload()
+      syncFromDisk()
+    }
+    .onChange(of: selected) { _, _ in
+      errorMessage = nil
+      statusHint = nil
+      syncFromDisk(only: selected)
+    }
+    .alert("新建守则 / 背景文档", isPresented: $showNewAlert) {
+      TextField("例如：关于我、报表核对口径、运维红线", text: $newRuleTitle)
+      Button("取消", role: .cancel) { newRuleTitle = "" }
+      Button("创建") {
+        let title = newRuleTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        newRuleTitle = ""
+        guard !title.isEmpty else { return }
+        do {
+          let doc = try ruleStore.create(title: title)
+          reload(doc, force: true)
+          selected = doc
+          previewMode = false
+          statusHint = "已创建 \(doc.fileName)"
+        } catch {
+          errorMessage = "创建失败：\(error.localizedDescription)"
+        }
+      }
+    } message: {
+      Text("新建的 Markdown 文件将保存在 \(Paths.pretty(AgentPaths.rulesDir))/ 下，可在任意角色预设中勾选附带。")
+    }
+  }
+
+  private var topBar: some View {
+    HStack(spacing: 10) {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          ForEach(ruleStore.docs) { doc in
+            ruleTabButton(doc)
+          }
+        }
+      }
+
+      Button {
+        newRuleTitle = ""
+        showNewAlert = true
+      } label: {
+        Label("新建", systemImage: "plus")
+          .font(.caption.weight(.medium))
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .instantTooltip("新建一份守则文档", placement: .bottomTrailing)
+
+      Picker("", selection: $previewMode) {
+        Text("编辑").tag(false)
+        Text("预览").tag(true)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .frame(width: 112)
+
+      Button {
+        let fm = FileManager.default
+        let target: String
+        if fm.fileExists(atPath: selected.path) {
+          target = selected.path
+        } else if fm.fileExists(atPath: AgentPaths.rulesDir) {
+          target = AgentPaths.rulesDir
+        } else {
+          target = HaiyinPaths.documentsDir
+        }
+        Terminal.reveal(target)
+      } label: {
+        Image(systemName: "folder")
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .instantTooltip("在访达中显示原文件", placement: .bottomTrailing)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+    .background(DS.surface)
+  }
+
+  private func ruleTabButton(_ doc: RuleDoc) -> some View {
+    let active = selected.id == doc.id
+    let dirty = isDirty(doc)
+    return Button {
+      withAnimation(.easeInOut(duration: 0.14)) { selected = doc }
+    } label: {
+      HStack(spacing: 7) {
+        Image(systemName: doc.icon)
+          .font(.system(size: 12, weight: active ? .semibold : .regular))
+          .foregroundStyle(active ? (doc.id == "BRAIN.md" ? .orange : Color.accentColor) : .secondary)
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 4) {
+            Text(doc.title)
+              .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+              .foregroundStyle(active ? .primary : .secondary)
+            if dirty {
+              Circle().fill(Color.orange).frame(width: 6, height: 6)
+            }
+          }
+          Text(doc.fileName)
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(.tertiary)
+        }
+      }
+      .padding(.horizontal, 11)
+      .padding(.vertical, 6)
+      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(active ? DS.selectedFill : Color.clear))
+      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(active ? DS.borderStrong : Color.clear, lineWidth: 1))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .contextMenu {
+      Button("在访达显示") { Terminal.reveal(doc.path) }
+      if !doc.isProtected && !doc.isExternal {
+        Divider()
+        Button("删除这份守则", role: .destructive) {
+          do {
+            try ruleStore.delete(doc)
+            if selected.id == doc.id, let first = ruleStore.docs.first {
+              selected = first
+            }
+          } catch {
+            errorMessage = "删除失败：\(error.localizedDescription)"
+          }
+        }
+      }
+    }
+  }
+
+  private var subInfoBar: some View {
+    HStack(spacing: 8) {
+      Text(selected.summary).font(.caption).foregroundStyle(.secondary)
+      Spacer()
+      Text("唯一数据源：\(selected.tildePath)")
+        .font(.system(size: 11, design: .monospaced))
+        .foregroundStyle(.tertiary)
+        .textSelection(.enabled)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 7)
+    .background(DS.listBg)
+    .overlay(alignment: .bottom) { Rectangle().fill(DS.divider).frame(height: 1) }
+  }
+
+  private var externalBanner: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+      Text("磁盘上的 \(selected.fileName) 已被外部修改，当前保留你的未保存草稿。").font(.caption)
+      Spacer()
+      Button("载入磁盘版本") { reload(selected, force: true) }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 7)
+    .background(Color.orange.opacity(0.1))
+  }
+
+  private func errorBanner(_ message: String) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+      Text(message).font(.caption)
+      Spacer()
+      Button("关闭") { errorMessage = nil }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 7)
+    .background(Color.red.opacity(0.1))
+  }
+
+  @ViewBuilder
+  private var editorArea: some View {
+    if previewMode {
+      if MarkRead.webDir != nil {
+        MarkdownView(
+          text: currentText.isEmpty ? "（当前文件为空）" : currentText,
+          file: selected.path,
+          theme: scheme == .dark ? "night" : "github-light"
+        ) { _ in }
+      } else {
+        ScrollView {
+          ChatMarkdown(text: currentText.isEmpty ? "（当前文件为空）" : currentText)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(22)
+        }
+      }
+    } else {
+      PlainRuleEditor(
+        text: Binding(
+          get: { drafts[selected.id] ?? "" },
+          set: { newVal in
+            drafts[selected.id] = newVal
+            statusHint = nil
+          }
+        )
+      )
+    }
+  }
+
+  private var bottomBar: some View {
+    HStack(spacing: 10) {
+      HStack(spacing: 8) {
+        if isDirty {
+          Text("未保存修改")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.orange.opacity(0.12)))
+        } else if !currentSnapshot.exists {
+          Text("文件尚未创建（保存后自动生成）").font(.caption).foregroundStyle(.secondary)
+        } else if let hint = statusHint {
+          Text(hint).font(.caption).foregroundStyle(.green)
+        } else if let mod = currentSnapshot.modifiedAt {
+          Text("磁盘更新于 \(mod.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+        }
+        Text("·").font(.caption).foregroundStyle(.tertiary)
+        Text("\(lineCount) 行 · \(currentText.count) 字").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+      }
+      Spacer()
+      Button("重新读取") { reload(selected, force: true) }.buttonStyle(.bordered).controlSize(.small)
+      if isDirty {
+        Button("还原") {
+          drafts[selected.id] = currentSnapshot.text
+          externalChanged.remove(selected.id)
+          statusHint = "已还原为磁盘内容"
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+      Button("保存") { save(selected) }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .keyboardShortcut("s", modifiers: [.command])
+        .disabled(!isDirty && currentSnapshot.exists)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+    .background(DS.surface)
+  }
+
+  private func loadAll(overwriteDirty: Bool) {
+    for doc in ruleStore.docs { reload(doc, force: overwriteDirty) }
+  }
+
+  private func reload(_ doc: RuleDoc, force: Bool) {
+    let snap = RuleDoc.load(doc)
+    snapshots[doc.id] = snap
+    if force || drafts[doc.id] == nil || !isDirty(doc) {
+      drafts[doc.id] = snap.text
+      externalChanged.remove(doc.id)
+    }
+    if force {
+      statusHint = "已从磁盘重新读取"
+      errorMessage = nil
+    }
+  }
+
+  private func syncFromDisk(only target: RuleDoc? = nil) {
+    let list = target.map { [$0] } ?? ruleStore.docs
+    for doc in list {
+      let latest = RuleDoc.load(doc)
+      let prev = snapshots[doc.id]
+      if prev == nil {
+        snapshots[doc.id] = latest
+        if drafts[doc.id] == nil { drafts[doc.id] = latest.text }
+        continue
+      }
+      if latest.text != prev?.text {
+        if isDirty(doc) {
+          snapshots[doc.id] = latest
+          externalChanged.insert(doc.id)
+        } else {
+          snapshots[doc.id] = latest
+          drafts[doc.id] = latest.text
+          externalChanged.remove(doc.id)
+        }
+      } else {
+        snapshots[doc.id] = latest
+      }
+    }
+  }
+
+  private func save(_ doc: RuleDoc) {
+    let content = drafts[doc.id] ?? ""
+    do {
+      try RuleDoc.save(content, to: doc)
+      let latest = RuleDoc.load(doc)
+      snapshots[doc.id] = latest
+      drafts[doc.id] = latest.text
+      externalChanged.remove(doc.id)
+      errorMessage = nil
+      statusHint = "已保存 \(Date().formatted(date: .omitted, time: .shortened))"
+    } catch {
+      errorMessage = "保存 \(doc.fileName) 失败：\(error.localizedDescription)"
+    }
+  }
+}
+
+// MARK: - 三、账号与模型源（内置 AccountCore 可视化驾驶舱，惰性唤醒）
+
+private struct PendingLoginState: Equatable {
+  let tool: AccountTool
+  let targetProfile: String?
+  let label: String
+  let baselineCount: Int
+  let baselineEmails: [String: String]
+  let baselineUpdatedAt: [String: Date]
+}
+
+struct AccountsSettingsPane: View {
+  @State private var desk = Haiyin.shared
+  @State private var proxyExpanded = false
+  private var localDetail: String {
+    guard let config = snapshot?.lmStudio, config.enabled else { return "LM Studio · 未启用" }
+    let id = lmModels.contains(config.defaultModel) ? config.defaultModel : (lmModels.first ?? "")
+    if let status = lmProbe?.loadStatus(for: id) { return "LM Studio · " + status }
+    if lmProbe?.reachable == false { return "LM Studio · 未连接" }
+    return "LM Studio"
+  }
+
+  @State private var snapshot: AccountListSnapshot?
+  @State private var installedTools: Set<AccountTool> = Set(AccountTool.allCases)
+  @State private var expandedUninstalled: Set<AccountTool> = []
+  @State private var usageMap: [AccountTool: ToolUsageReport] = [:]
+  @State private var proxyInput = ""
+  @State private var lmBaseURLInput = LMStudioConfig.defaultBaseURL
+  @State private var lmProbe: LMStudioProbeResult?
+  private var lmModels: [String] { lmProbe?.models ?? [] }
+  @State private var lmProbing = false
+  @State private var lmActionBusy = false
+  @State private var lmActionLabel: String?
+  @State private var lmContextLength = 32768
+  @State private var lmHasCLI = false
+  @State private var lmAppInstalled = false
+  @State private var lmHint: String?
+  @State private var statusHint: String?
+  @State private var errorMessage: String?
+  @State private var refreshingUsage = false
+
+  @State private var pendingLogin: PendingLoginState?
+  @State private var loginWatchTask: Task<Void, Never>?
+  @State private var installingTools: Set<InstallableTool> = []
+  @State private var installWatchTasks: [InstallableTool: Task<Void, Never>] = [:]
+  @State private var openCodeInstalled = ToolInstaller.isInstalled(.opencode)
+
+  private struct ToolSpec {
+    let tool: AccountTool
+    let title: String
+    let icon: String
+    let tint: Color
+    let installCommand: String
+    let installNote: String
+  }
+
+  private let toolSpecs: [ToolSpec] = [
+    ToolSpec(
+      tool: .codex,
+      title: "Codex CLI",
+      icon: "chevron.left.forwardslash.chevron.right",
+      tint: .green,
+      installCommand: "npm install -g @openai/codex",
+      installNote: "安装后点「去登录」即可自动带代理拉起浏览器完成授权。"
+    ),
+    ToolSpec(
+      tool: .claude,
+      title: "Claude Code",
+      icon: "brain.head.profile",
+      tint: .orange,
+      installCommand: "npm install -g @anthropic-ai/claude-code",
+      installNote: "安装后点「去登录」即可自动带代理拉起浏览器完成授权。"
+    ),
+    ToolSpec(
+      tool: .agy,
+      title: "agy（Antigravity CLI）",
+      icon: "sparkles",
+      tint: .blue,
+      installCommand: "brew install --cask antigravity",
+      installNote: "安装后点「去登录」，浏览器授权完成会自动保存账号凭据。"
+    ),
+  ]
+
+  var body: some View {
+    @Bindable var desk = desk
+    VStack(spacing: 0) {
+      ModelSourcePicker(selection: $desk.accountSource, localDetail: localDetail)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          if let hint = statusHint {
+            Text(hint).font(.caption).foregroundStyle(.secondary)
+          }
+          if let err = errorMessage { Banner(text: err) }
+          switch desk.accountSource {
+          case .cli:
+            cloudAccounts
+          case .local:
+            if let snap = snapshot {
+              lmStudioSection(config: snap.lmStudio)
+                .padding(16)
+                .surfaceCard(radius: 12)
+              if !openCodeInstalled {
+                OpenCodeInstallCard(
+                  subtitle: "本地模型统一通过 OpenCode 运行，无需登录云端账号。",
+                  onInstalled: {
+                    openCodeInstalled = true
+                    statusHint = "已检测到 OpenCode 安装完成"
+                  }
+                )
+              }
+            }
+          case .api:
+            APIProviderInfo()
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 22)
+        .padding(.bottom, 22)
+      }
+      .id(desk.accountSource)
+    }
+    .frame(maxWidth: 1100)
+    .frame(maxWidth: .infinity)
+    .onChange(of: desk.accountSource) { _, next in
+      statusHint = nil
+      errorMessage = nil
+      if next == .local, let config = snapshot?.lmStudio, config.enabled, !lmProbing {
+        probeLMStudio(baseURL: config.baseURL)
+      }
+    }
+    .onAppear { reloadLocal(probeLMStudioIfEnabled: true) }
+    .onDisappear {
+      stopLoginWatch()
+      for task in installWatchTasks.values { task.cancel() }
+      installWatchTasks.removeAll()
+    }
+    .task { await LiveQuota.shared.loop() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      reloadLocal(updateInputs: false)
+    }
+  }
+
+  @ViewBuilder private var cloudAccounts: some View {
+    HStack {
+      Text("账号与额度").font(.title3.bold())
+      Spacer()
+      Menu {
+        Button("刷新 agy 与 Codex 额度（推荐，不触发 Claude 限流）") {
+          refreshUsageNow(includeClaude: false)
+        }
+        Divider()
+        Button("仅刷新 Claude 额度（容易触发 429 限流，谨慎使用）") {
+          refreshUsageNow(tools: [.claude])
+        }
+        Button("刷新全部三家额度（含 Claude）") {
+          refreshUsageNow(includeClaude: true)
+        }
+      } label: {
+        if refreshingUsage {
+          HStack(spacing: 6) {
+            ProgressView().controlSize(.mini)
+            Text("查询中…")
+          }
+        } else {
+          Label("刷新额度", systemImage: "arrow.clockwise")
+        }
+      } primaryAction: {
+        refreshUsageNow(includeClaude: false)
+      }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.small)
+      .fixedSize()
+      .disabled(refreshingUsage)
+      .help("默认只刷新 agy 与 Codex 额度，不访问易限流的 Claude 接口；点右侧小箭头可单独查 Claude")
+    }
+    DisclosureGroup(isExpanded: $proxyExpanded) {
+      HStack(spacing: 8) {
+        TextField("例如 http://127.0.0.1:7890（留空则走系统网络）", text: $proxyInput)
+          .textFieldStyle(.roundedBorder)
+        Button("保存并启用") {
+          do {
+            try AccountManager.setProxy(proxyInput)
+            errorMessage = nil
+            statusHint = "代理已设为 \(proxyInput)"
+            reloadLocal()
+          } catch {
+            errorMessage = error.localizedDescription
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .disabled(proxyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+
+        Button("关闭代理") {
+          do {
+            try AccountManager.turnOffProxy()
+            proxyInput = ""
+            errorMessage = nil
+            statusHint = "已关闭代理（跟随系统网络设置）"
+            reloadLocal()
+          } catch {
+            errorMessage = error.localizedDescription
+          }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+      .padding(.top, 8)
+    } label: {
+      HStack {
+        Label("登录与 CLI 代理", systemImage: "point.3.connected.trianglepath.dotted")
+        Spacer()
+        Text(snapshot?.proxy.isEmpty == false ? "已启用" : "跟随系统")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+    .padding(12)
+    .surfaceCard(radius: 10)
+
+    // 三家 AI 工具卡片：已安装的完整展示，未安装的折叠收起
+    if let snap = snapshot {
+      let installedSpecs = toolSpecs.filter { installedTools.contains($0.tool) }
+      let uninstalledSpecs = toolSpecs.filter { !installedTools.contains($0.tool) }
+
+      ForEach(installedSpecs, id: \.tool) { spec in
+        toolCard(spec: spec, items: snap.profiles(for: spec.tool))
+      }
+
+      if !uninstalledSpecs.isEmpty {
+        VStack(spacing: 8) {
+          ForEach(uninstalledSpecs, id: \.tool) { spec in
+            uninstalledToolCard(spec: spec)
+          }
+        }
+      }
+    }
+  }
+
+  private func uninstalledToolCard(spec: ToolSpec) -> some View {
+    let expanded = expandedUninstalled.contains(spec.tool)
+    let installTool = InstallableTool(accountTool: spec.tool) ?? .claude
+    let plan = ToolInstaller.plan(for: installTool)
+    let isInstalling = installingTools.contains(installTool)
+
+    return VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 8) {
+        Button {
+          withAnimation(.easeInOut(duration: 0.15)) {
+            if expanded {
+              expandedUninstalled.remove(spec.tool)
+            } else {
+              expandedUninstalled.insert(spec.tool)
+            }
+          }
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+              .frame(width: 12)
+            IconTile(symbol: spec.icon, color: .secondary, size: 22)
+            Text("\(spec.title)（未安装）")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        if isInstalling {
+          ProgressView().controlSize(.mini)
+          Text("等待安装完成…")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        if plan.canInstallDirectly {
+          Button(isInstalling ? "重开终端" : "一键安装") {
+            launchToolInstall(plan: plan)
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+        } else if let prereq = plan.prerequisiteCommand {
+          Button("先装 Homebrew") {
+            Terminal.run(prereq, in: Paths.home)
+            statusHint = "已在终端启动 Homebrew 安装，装完后点此一键安装 \(spec.title)"
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+
+      if expanded {
+        VStack(alignment: .leading, spacing: 8) {
+          if let missing = plan.missingPrerequisite {
+            Text(missing)
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.orange)
+          }
+          Text(spec.installNote)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          HStack(spacing: 8) {
+            Text(plan.displayCommand)
+              .font(.system(size: 11.5, design: .monospaced))
+              .foregroundStyle(.primary)
+              .textSelection(.enabled)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.subtleFill))
+            Button("复制命令") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(plan.displayCommand, forType: .string)
+              statusHint = "已复制 \(spec.title) 安装命令"
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
+        .padding(.leading, 20)
+      }
+    }
+    .padding(14)
+    .surfaceCard(radius: 12)
+  }
+
+  private func launchToolInstall(plan: ToolInstallPlan) {
+    Terminal.run(plan.terminalCommand, in: Paths.home)
+    installingTools.insert(plan.tool)
+    statusHint = "已在终端启动 \(plan.tool.displayName) 安装（自动带当前代理），完成后将自动刷新"
+    installWatchTasks[plan.tool]?.cancel()
+    installWatchTasks[plan.tool] = Task {
+      for _ in 0..<90 {
+        try? await Task.sleep(for: .seconds(2))
+        if Task.isCancelled { return }
+        let ok = await Task.detached(priority: .utility) { ToolInstaller.isInstalled(plan.tool) }.value
+        if ok {
+          installingTools.remove(plan.tool)
+          installWatchTasks[plan.tool] = nil
+          statusHint = "\(plan.tool.displayName) 已安装就绪"
+          reloadLocal(updateInputs: false)
+          return
+        }
+      }
+      installingTools.remove(plan.tool)
+      installWatchTasks[plan.tool] = nil
+    }
+  }
+
+  private func toolCard(spec: ToolSpec, items: [AccountProfileInfo]) -> some View {
+    let tool = spec.tool
+    let tint = spec.tint
+    let report = usageMap[tool]
+    let profiles = AccountManager.withCachedIdentity(items, usage: report, allowCachedEmail: true)
+    let isWaitingThisTool = pendingLogin?.tool == tool
+
+    return VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        IconTile(symbol: spec.icon, color: tint, size: 24)
+        Text(spec.title).font(.callout.weight(.semibold))
+        let loggedInCount = profiles.filter { $0.loginEmail != nil || $0.email != nil }.count
+        if loggedInCount > 0 {
+          Text("\(loggedInCount) 个已登录").font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if tool == .agy && items.isEmpty {
+          Button("去登录") {
+            startAccountLogin(tool: .agy, profile: nil, isAdd: true, label: "agy 账号")
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+        } else {
+          Button("+ 添加副账号") {
+            startAccountLogin(tool: tool, profile: nil, isAdd: true, label: "\(spec.title) 副账号")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+
+      if let pending = pendingLogin, isWaitingThisTool {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.mini)
+          Text("等待「\(pending.label)」在浏览器完成登录… 凭据落盘后会自动刷新")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("取消等待") { stopLoginWatch() }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+      }
+
+      if items.isEmpty {
+        Text("还没有登录的 \(spec.title) 账号，点右上角「去登录」即可自动带代理拉起浏览器授权。")
+          .font(.caption)
+          .foregroundStyle(.tertiary)
+      } else {
+        VStack(spacing: 0) {
+          ForEach(Array(profiles.enumerated()), id: \.element.id) { idx, item in
+            let isLoggedIn = item.loginEmail != nil || item.email != nil
+            let displayName = item.displayName(in: profiles)
+            let rowTitle = (!isLoggedIn && item.isDefault) ? "主账号（未登录）" : displayName
+            let usageItem = report?.accounts.first(where: { $0.profile == item.name })
+            let quotaInfo = LiveQuota.shared.info(tool: tool, profile: item, fallback: usageItem)
+            let windows = quotaInfo.map { LiveQuota.primaryWindows(from: $0.windows, tool: $0.tool) } ?? []
+            let now = LiveQuota.shared.checkedAt
+
+            VStack(alignment: .leading, spacing: 10) {
+              HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                  Text(rowTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isLoggedIn ? .primary : .secondary)
+                    .help("内部档案：\(item.name)")
+                  if item.isDefault && isLoggedIn { Chip(text: "主账号") }
+                  if displayName == item.loginEmail, let plan = item.plan { Chip(text: plan, tint: tint) }
+                }
+                Spacer(minLength: 8)
+                if let until = quotaInfo?.pausedUntil, until > now {
+                  Chip(text: "暂停刷新至 \(QuotaInfo.clock(until))", tint: .orange)
+                } else if let err = usageItem?.error {
+                  Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .frame(maxWidth: 220, alignment: .trailing)
+                    .help(err)
+                }
+
+                if !isLoggedIn {
+                  Button("去登录") {
+                    startAccountLogin(
+                      tool: tool,
+                      profile: item.isDefault ? nil : item.name,
+                      isAdd: false,
+                      label: item.isDefault ? "\(spec.title) 主账号" : "\(spec.title)（\(item.name)）"
+                    )
+                  }
+                  .buttonStyle(.borderedProminent)
+                  .controlSize(.small)
+                } else {
+                  Button("重登") {
+                    startAccountLogin(
+                      tool: tool,
+                      profile: item.isDefault ? nil : item.name,
+                      isAdd: false,
+                      label: displayName
+                    )
+                  }
+                  .buttonStyle(.bordered)
+                  .controlSize(.small)
+                }
+
+                if !item.isDefault {
+                  Button(role: .destructive) {
+                    removeAccount(tool: tool, profile: item, displayName: displayName)
+                  } label: {
+                    Image(systemName: "trash").font(.caption)
+                  }
+                  .buttonStyle(.plain)
+                  .foregroundStyle(.secondary)
+                  .instantTooltip("删除账号 \(displayName)", placement: .bottomTrailing)
+                }
+              }
+
+              if !windows.isEmpty {
+                LazyVGrid(
+                  columns: [
+                    GridItem(.flexible(), spacing: 20, alignment: .topLeading),
+                    GridItem(.flexible(), spacing: 20, alignment: .topLeading),
+                  ],
+                  alignment: .leading,
+                  spacing: 10
+                ) {
+                  ForEach(Array(windows.enumerated()), id: \.offset) { _, w in
+                    QuotaBar(window: w, now: now, barHeight: 5)
+                  }
+                }
+                .help(quotaInfo?.tooltip ?? "")
+              } else if isLoggedIn && usageItem?.error == nil {
+                Text("暂无额度缓存，点击右上角「刷新额度」查询")
+                  .font(.caption)
+                  .foregroundStyle(.tertiary)
+              }
+            }
+            .padding(.vertical, 10)
+            if idx < items.count - 1 {
+              Rectangle().fill(DS.divider).frame(height: 1)
+            }
+          }
+        }
+      }
+
+    }
+    .padding(16)
+    .surfaceCard(radius: 12)
+  }
+
+  private func lmStudioSection(config: LMStudioConfig) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 8) {
+        Image(systemName: "desktopcomputer")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(config.enabled ? .green : .secondary)
+        Text("LM Studio")
+          .font(.system(size: 13, weight: .semibold))
+        if config.enabled {
+          Chip(
+            text: lmProbe?.reachable == true ? "已发现 \(lmModels.count) 个模型" : "已启用",
+            tint: lmProbe?.reachable == true ? .green : nil
+          )
+        } else {
+          Chip(text: "免登录", tint: nil)
+        }
+        Spacer()
+        Button {
+          probeLMStudio(baseURL: config.baseURL)
+        } label: {
+          if lmProbing {
+            ProgressView().controlSize(.mini)
+          } else {
+            Label("刷新模型", systemImage: "arrow.clockwise")
+          }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(!config.enabled || lmProbing)
+
+        Toggle("", isOn: Binding(
+          get: { config.enabled },
+          set: { newValue in
+            do {
+              let updated = try AccountManager.setLMStudio(enabled: newValue, baseURL: lmBaseURLInput)
+              errorMessage = nil
+              statusHint = newValue ? "已启用本机 LM Studio 模型源" : "已关闭本机 LM Studio 模型源"
+              reloadLocal(updateInputs: false)
+              if newValue {
+                probeLMStudio(baseURL: updated.baseURL)
+              }
+            } catch {
+              errorMessage = error.localizedDescription
+            }
+          }
+        ))
+        .toggleStyle(.switch)
+        .labelsHidden()
+        .controlSize(.small)
+      }
+
+      if config.enabled {
+        HStack(spacing: 8) {
+          Text("本机地址")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          TextField("http://127.0.0.1:1234", text: $lmBaseURLInput)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+            .frame(maxWidth: 260)
+          Button("保存地址") {
+            do {
+              let updated = try AccountManager.setLMStudio(baseURL: lmBaseURLInput)
+              lmBaseURLInput = updated.baseURL
+              errorMessage = nil
+              statusHint = "LM Studio 地址已保存为 \(updated.baseURL)"
+              reloadLocal(updateInputs: false)
+              probeLMStudio(baseURL: updated.baseURL)
+            } catch {
+              errorMessage = error.localizedDescription
+            }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+
+        if lmActionBusy, let label = lmActionLabel {
+          HStack(spacing: 8) {
+            ProgressView().controlSize(.mini)
+            Text(label)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+        }
+
+        if !lmModels.isEmpty {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("默认对话模型")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            FlowLayout(spacing: 6) {
+              ForEach(lmModels, id: \.self) { modelID in
+                let isSelected = config.defaultModel == modelID
+                Button {
+                  do {
+                    _ = try AccountManager.setLMStudio(defaultModel: modelID)
+                    errorMessage = nil
+                    statusHint = "默认本地模型已设为 \(modelID)"
+                    reloadLocal(updateInputs: false)
+                  } catch {
+                    errorMessage = error.localizedDescription
+                  }
+                } label: {
+                  HStack(spacing: 5) {
+                    Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                      .font(.system(size: 10))
+                      .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    Text(modelID)
+                      .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular, design: .monospaced))
+                      .foregroundStyle(.primary)
+                  }
+                  .padding(.horizontal, 9)
+                  .padding(.vertical, 5)
+                  .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                      .fill(isSelected ? DS.selectedFill : DS.subtleFill)
+                  )
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                      .strokeBorder(isSelected ? Color.accentColor.opacity(0.6) : DS.border, lineWidth: isSelected ? 1 : 0.75)
+                  )
+                }
+                .buttonStyle(.plain)
+              }
+            }
+
+            // 一键配置模型上下文（避免默认 8K 爆上下文）
+            let targetModel = lmModels.contains(config.defaultModel) ? config.defaultModel : (lmModels.first ?? "")
+            if let status = lmProbe?.loadStatus(for: targetModel) {
+              Text(status).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+              Text("重载目标")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Picker("", selection: $lmContextLength) {
+                Text("16K").tag(16384)
+                Text("32K（推荐）").tag(32768)
+                Text("64K").tag(65536)
+              }
+              .pickerStyle(.menu)
+              .labelsHidden()
+              .controlSize(.small)
+              .frame(width: 118)
+              .onChange(of: lmContextLength) { _, next in
+                _ = try? AccountManager.setLMStudio(preferredContextLength: next)
+              }
+
+              Button("一键按 \(lmContextLength / 1024)K 重载") {
+                reloadLMStudioModelContext(modelID: targetModel, contextLength: lmContextLength, baseURL: config.baseURL)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              .disabled(lmActionBusy || targetModel.isEmpty)
+            }
+            Text("Claude Code 和 Codex 均可使用，建议至少 32K 上下文。重载会中断当前模型的推理。")
+              .font(.caption2)
+              .foregroundStyle(.tertiary)
+          }
+        } else {
+          HStack(spacing: 10) {
+            Text(lmHint ?? "未检测到本机 LM Studio 服务")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Spacer()
+            if lmHasCLI {
+              Button("一键启动服务") {
+                startLMStudioServer(baseURL: lmBaseURLInput)
+              }
+              .buttonStyle(.borderedProminent)
+              .controlSize(.small)
+              .disabled(lmActionBusy || lmProbing)
+            } else if lmAppInstalled {
+              Button("打开 LM Studio") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/LM Studio.app"))
+                statusHint = "已打开 LM Studio，请在左侧 Model Server 打开运行开关后点「刷新模型」"
+              }
+              .buttonStyle(.borderedProminent)
+              .controlSize(.small)
+            }
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 8)
+          .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+        }
+      } else {
+        Text("开启后自动读取本机 LM Studio（默认 127.0.0.1:1234）的模型列表，新建会话时选「本地模型」即可使用，无需登录。")
+          .font(.caption)
+          .foregroundStyle(.tertiary)
+      }
+    }
+    .padding(.top, 4)
+  }
+
+  private func startAccountLogin(tool: AccountTool, profile: String?, isAdd: Bool, label: String) {
+    let bin = AccountManager.haiyinCLIBinary() ?? Paths.home + "/.haiyin/bin/haiyin"
+    let cmd: String
+    if isAdd {
+      cmd = "\(shq(bin)) account add \(tool.rawValue)"
+    } else if let profile, !profile.isEmpty {
+      cmd = "\(shq(bin)) account login \(tool.rawValue) \(shq(profile))"
+    } else {
+      cmd = "\(shq(bin)) account login \(tool.rawValue)"
+    }
+
+    let currentProfiles = snapshot?.profiles(for: tool) ?? []
+    var baselineEmails: [String: String] = [:]
+    var baselineUpdatedAt: [String: Date] = [:]
+    for p in currentProfiles {
+      if let e = p.loginEmail ?? p.email { baselineEmails[p.name] = e }
+      if let d = p.updatedAt { baselineUpdatedAt[p.name] = d }
+    }
+    let state = PendingLoginState(
+      tool: tool,
+      targetProfile: profile,
+      label: label,
+      baselineCount: currentProfiles.count,
+      baselineEmails: baselineEmails,
+      baselineUpdatedAt: baselineUpdatedAt
+    )
+
+    Terminal.run(cmd, in: Paths.home)
+    errorMessage = nil
+    statusHint = "已在终端拉起「\(label)」登录流程，请在浏览器完成授权"
+    pendingLogin = state
+    beginLoginWatch(state)
+  }
+
+  private func beginLoginWatch(_ state: PendingLoginState) {
+    loginWatchTask?.cancel()
+    loginWatchTask = Task {
+      let deadline = Date().addingTimeInterval(5 * 60)
+      while !Task.isCancelled && Date() < deadline {
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        if Task.isCancelled { return }
+        let snap = await Task.detached(priority: .utility) {
+          AccountManager.listAll(checkKeychain: false)
+        }.value
+        let profiles = snap.profiles(for: state.tool)
+        if let detected = detectLoginCompletion(in: profiles, baseline: state) {
+          snapshot = snap
+          pendingLogin = nil
+          statusHint = "已完成登录：\(detected)"
+          await Collab.shared.refresh()
+          return
+        }
+      }
+      if !Task.isCancelled, pendingLogin == state {
+        pendingLogin = nil
+      }
+    }
+  }
+
+  private func stopLoginWatch() {
+    loginWatchTask?.cancel()
+    loginWatchTask = nil
+    pendingLogin = nil
+  }
+
+  private func detectLoginCompletion(in profiles: [AccountProfileInfo], baseline: PendingLoginState) -> String? {
+    // 1. 新增了档案
+    if profiles.count > baseline.baselineCount {
+      if let newest = profiles.first(where: { baseline.baselineEmails[$0.name] == nil && ($0.loginEmail != nil || $0.email != nil) }) {
+        return newest.loginEmail ?? newest.email ?? newest.name
+      }
+      if let added = profiles.last {
+        return added.loginEmail ?? added.email ?? added.name
+      }
+    }
+    // 2. 目标档案（或主账号）从无邮箱变为有邮箱，或邮箱/更新时间变化
+    let targetName = baseline.targetProfile ?? "default"
+    if let match = profiles.first(where: { $0.name == targetName }) {
+      let nowEmail = match.loginEmail ?? match.email
+      let oldEmail = baseline.baselineEmails[targetName]
+      if let nowEmail, nowEmail != oldEmail {
+        return nowEmail
+      }
+      if let nowUpdated = match.updatedAt, let oldUpdated = baseline.baselineUpdatedAt[targetName], nowUpdated > oldUpdated {
+        return nowEmail ?? match.name
+      }
+    }
+    return nil
+  }
+
+  private func startLMStudioServer(baseURL: String) {
+    lmActionBusy = true
+    lmActionLabel = "正在启动本机 LM Studio 服务…"
+    errorMessage = nil
+    Task {
+      let result = await Task.detached(priority: .userInitiated) {
+        LMStudioClient.startLocalServer(baseURL: baseURL)
+      }.value
+      lmActionBusy = false
+      lmActionLabel = nil
+      switch result {
+      case .success(let msg):
+        statusHint = msg
+        probeLMStudio(baseURL: baseURL)
+      case .failure(let err):
+        errorMessage = err.localizedDescription
+      }
+    }
+  }
+
+  private func reloadLMStudioModelContext(modelID: String, contextLength: Int, baseURL: String) {
+    lmActionBusy = true
+    lmActionLabel = "正在按 \(contextLength / 1024)K 上下文重新加载 \(modelID)（可能需要十余秒）…"
+    errorMessage = nil
+    Task {
+      let result = await Task.detached(priority: .userInitiated) {
+        LMStudioClient.reloadModelWithContext(modelID: modelID, contextLength: contextLength, baseURL: baseURL)
+      }.value
+      lmActionBusy = false
+      lmActionLabel = nil
+      switch result {
+      case .success(let msg):
+        statusHint = msg
+        probeLMStudio(baseURL: baseURL)
+      case .failure(let err):
+        errorMessage = err.localizedDescription
+      }
+    }
+  }
+
+  private func probeLMStudio(baseURL: String) {
+    lmProbing = true
+    lmHint = nil
+    Task {
+      let result = await LMStudioClient.fetchModels(baseURL: baseURL)
+      lmProbing = false
+      lmProbe = result
+      if result.reachable {
+        if result.models.isEmpty {
+          lmHint = "已连上 LM Studio，未发现可用对话模型"
+        } else {
+          lmHint = nil
+          // 修正旧版本误选的草稿或向量模型。
+          if let currentDefault = snapshot?.lmStudio.defaultModel, (currentDefault.isEmpty || !LMStudioClient.isChatModelID(currentDefault)), let first = result.models.first {
+            _ = try? AccountManager.setLMStudio(defaultModel: first)
+            reloadLocal(updateInputs: false)
+          }
+        }
+      } else {
+        lmHint = result.error ?? "未检测到本机 LM Studio 服务"
+      }
+    }
+  }
+
+  private func reloadLocal(updateInputs: Bool = true, probeLMStudioIfEnabled: Bool = false) {
+    Task {
+      let (snap, cached, installed, hasLMS, hasApp, hasOpenCode) = await Task.detached(priority: .userInitiated) {
+        (
+          AccountManager.listAll(checkKeychain: false),
+          AccountManager.loadCachedUsage(),
+          Set(AccountManager.installedTools()),
+          LMStudioClient.findLMSBinary() != nil,
+          LMStudioClient.isAppInstalled(),
+          ToolInstaller.isInstalled(.opencode)
+        )
+      }.value
+      snapshot = snap
+      usageMap = cached
+      installedTools = installed
+      lmHasCLI = hasLMS
+      lmAppInstalled = hasApp
+      openCodeInstalled = hasOpenCode
+      if updateInputs {
+        proxyInput = snap.proxy
+        lmBaseURLInput = snap.lmStudio.baseURL
+        lmContextLength = snap.lmStudio.preferredContextLength
+      }
+      if probeLMStudioIfEnabled && snap.lmStudio.enabled {
+        probeLMStudio(baseURL: snap.lmStudio.baseURL)
+      }
+    }
+  }
+
+  private func refreshUsageNow(includeClaude: Bool = false, tools explicitTools: [AccountTool]? = nil) {
+    let targetTools: [AccountTool] = explicitTools ?? (includeClaude ? AccountTool.allCases : [.agy, .codex])
+    refreshingUsage = true
+    errorMessage = nil
+    statusHint = nil
+    Task {
+      do {
+        let reports = try await Task.detached(priority: .userInitiated) {
+          try AccountManager.fetchUsage(tools: targetTools, maxAge: 0)
+        }.value
+        var map = usageMap
+        for (t, r) in reports { map[t] = r }
+        usageMap = map
+        let names = targetTools.map(\.rawValue).joined(separator: " / ")
+        statusHint = "已刷新 \(names) 额度（\(Date().formatted(date: .omitted, time: .shortened))）"
+        await Collab.shared.refresh()
+      } catch {
+        errorMessage = "刷新额度失败：\(error.localizedDescription)"
+      }
+      refreshingUsage = false
+    }
+  }
+
+  private func removeAccount(tool: AccountTool, profile: AccountProfileInfo, displayName: String) {
+    do {
+      switch tool {
+      case .claude: try ClaudeAccounts.remove(profile.name)
+      case .codex: try CodexAccounts.remove(profile.name)
+      case .agy: try AgyAccounts.remove(profile.name)
+      }
+      statusHint = "已删除 \(tool.rawValue) 账号「\(displayName)」"
+      reloadLocal()
+      Task { await Collab.shared.refresh() }
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+  }
+}
+
+// MARK: - 四、工作区管理（任意本地文件夹，不再需要手改 projects.json）
+
+private struct WorkspacesSettingsPane: View {
+  @State private var store = ConfigStore.shared
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        HStack {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("工作区")
+              .font(.system(size: 22, weight: .bold))
+            Text("添加你常用的任意本地文件夹（文档夹、报表目录或代码仓库），协作页与工作区页会自动识别归组。")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button {
+            if let picked = chooseFiles(directories: true, files: false, multiple: false)?.first {
+              let name = URL(fileURLWithPath: picked).lastPathComponent
+              let ws = HaiyinProject(
+                name: name,
+                path: Paths.pretty(picked),
+                note: nil,
+                icon: "folder.fill",
+                color: "blue",
+                pinned: false
+              )
+              store.addWorkspace(ws)
+              Haiyin.shared.reload()
+            }
+          } label: {
+            Label("添加文件夹…", systemImage: "folder.badge.plus")
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+        }
+
+        if store.config.workspaces.isEmpty {
+          ContentUnavailableView("还没有工作区", systemImage: "folder",
+                                 description: Text("点击右上角「添加文件夹…」选择你日常工作的目录"))
+            .padding(.top, 50)
+        } else {
+          VStack(spacing: 0) {
+            ForEach(Array(store.config.workspaces.enumerated()), id: \.element.id) { idx, ws in
+              HStack(spacing: 12) {
+                IconTile(symbol: ws.icon ?? "folder.fill", color: .named(ws.color ?? "blue"), size: 30)
+                VStack(alignment: .leading, spacing: 3) {
+                  HStack(spacing: 8) {
+                    TextField("名称", text: Binding(
+                      get: { store.config.workspaces[idx].name },
+                      set: { v in
+                        var next = store.config.workspaces[idx]
+                        next.name = v
+                        store.updateWorkspace(at: idx, next)
+                        Haiyin.shared.reload()
+                      }
+                    ))
+                    .textFieldStyle(.plain)
+                    .font(.callout.weight(.semibold))
+                    .frame(maxWidth: 200)
+
+                    TextField("中文名（可选）", text: Binding(
+                      get: { store.config.workspaces[idx].displayName ?? "" },
+                      set: { v in
+                        var next = store.config.workspaces[idx]
+                        let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                        next.displayName = t.isEmpty ? nil : v
+                        store.updateWorkspace(at: idx, next)
+                        Haiyin.shared.reload()
+                      }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(width: 120)
+                    .help("设了以后会话（含项目群）、全景里都只显示中文名")
+
+                    Text(ws.path)
+                      .font(.system(size: 11, design: .monospaced))
+                      .foregroundStyle(.tertiary)
+                      .lineLimit(1)
+                      .truncationMode(.middle)
+                  }
+                  TextField("一句话备注（可选）", text: Binding(
+                    get: { store.config.workspaces[idx].note ?? "" },
+                    set: { v in
+                      var next = store.config.workspaces[idx]
+                      next.note = v.isEmpty ? nil : v
+                      store.updateWorkspace(at: idx, next)
+                      Haiyin.shared.reload()
+                    }
+                  ))
+                  .textFieldStyle(.plain)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("菜单栏", isOn: Binding(
+                  get: { store.config.workspaces[idx].pinned == true },
+                  set: { v in
+                    var next = store.config.workspaces[idx]
+                    next.pinned = v
+                    store.updateWorkspace(at: idx, next)
+                    Haiyin.shared.reload()
+                  }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.caption)
+
+                Button { Terminal.open(ws.fullPath) } label: { Image(systemName: "folder") }
+                  .buttonStyle(.plain)
+                  .foregroundStyle(.secondary)
+                  .instantTooltip("在访达打开", placement: .bottomTrailing)
+
+                Button(role: .destructive) {
+                  store.removeWorkspace(path: ws.path)
+                  Haiyin.shared.reload()
+                } label: { Image(systemName: "trash") }
+                  .buttonStyle(.plain)
+                  .foregroundStyle(.secondary)
+                  .instantTooltip("移除工作区（不删本地文件）", placement: .bottomTrailing)
+              }
+              .padding(.horizontal, 14)
+              .padding(.vertical, 10)
+              if idx < store.config.workspaces.count - 1 {
+                Rectangle().fill(DS.divider).frame(height: 1)
+              }
+            }
+          }
+          .surfaceCard(radius: 12)
+        }
+
+        // 已移除的项目：在「全景」里手动移除的项目列在这里，可随时恢复
+        VStack(alignment: .leading, spacing: 10) {
+          VStack(alignment: .leading, spacing: 3) {
+            Text("已移除的项目")
+              .font(.system(size: 15, weight: .semibold))
+            Text("在「全景」里手动移除的项目只是暂时不显示，本地文件未受任何影响，点「恢复」即可重新出现。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+
+          if store.config.hiddenProjects.isEmpty {
+            HStack(spacing: 8) {
+              Image(systemName: "eye.slash")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+              Text("目前没有已移除的项目。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .surfaceCard(radius: 12)
+          } else {
+            VStack(spacing: 0) {
+              ForEach(Array(store.config.hiddenProjects.enumerated()), id: \.element) { idx, name in
+                HStack(spacing: 12) {
+                  IconTile(symbol: "eye.slash", color: .secondary, size: 28)
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                      .font(.callout.weight(.semibold))
+                      .foregroundStyle(.primary)
+                    Text("已在全景中隐藏")
+                      .font(.caption)
+                      .foregroundStyle(.secondary)
+                  }
+                  Spacer()
+                  Button("恢复") {
+                    store.unhideProject(name)
+                    Task { await Collab.shared.refresh() }
+                  }
+                  .buttonStyle(.bordered)
+                  .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                if idx < store.config.hiddenProjects.count - 1 {
+                  Rectangle().fill(DS.divider).frame(height: 1)
+                }
+              }
+            }
+            .surfaceCard(radius: 12)
+          }
+        }
+        .padding(.top, 6)
+      }
+      .padding(22)
+    }
+    .onAppear { store.reload() }
+  }
+}
+
+// MARK: - 五、动作包管理（不设限，自由启停与导入）
+
+private struct PacksSettingsPane: View {
+  @State private var store = ConfigStore.shared
+  @State private var showNewPackAlert = false
+  @State private var newPackName = ""
+  @State private var hint: String?
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        HStack {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("技能")
+              .font(.system(size: 22, weight: .bold))
+            Text("每个分组是 \(Paths.pretty(ConfigStore.cardsDir))/ 下的一个文件夹，不限内容与文件类型，可自由启停、导入或分享给朋友。")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button("新建分组") {
+            newPackName = ""
+            showNewPackAlert = true
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          Button("打开目录") { Terminal.open(ConfigStore.packsDir) }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          if !store.config.hiddenBuiltinCards.isEmpty {
+            Button("恢复内置卡片") {
+              store.restoreAllHiddenBuiltinCards()
+              Haiyin.shared.reload()
+              hint = "已恢复隐藏的内置卡片"
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
+
+        if let hint { Text(hint).font(.caption).foregroundStyle(.green) }
+
+        VStack(spacing: 10) {
+          ForEach(store.packs) { pack in
+            HStack(spacing: 12) {
+              IconTile(symbol: "puzzlepiece.extension.fill", color: pack.enabled ? .accentColor : .gray, size: 32)
+              VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                  Text(pack.name).font(.callout.weight(.semibold))
+                  Chip(text: "\(pack.actionCount) 个 Skill", tint: pack.enabled ? .green : nil)
+                }
+                Text(Paths.pretty(pack.path))
+                  .font(.system(size: 11, design: .monospaced))
+                  .foregroundStyle(.tertiary)
+              }
+              Spacer()
+              Button("导入 Skill JSON") {
+                importAction(into: pack.name)
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+              Button { Terminal.open(pack.path) } label: { Image(systemName: "folder") }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              Toggle("", isOn: Binding(
+                get: { pack.enabled },
+                set: { on in
+                  store.setPack(pack.name, enabled: on)
+                  Haiyin.shared.reload()
+                }
+              ))
+              .toggleStyle(.switch)
+              .labelsHidden()
+            }
+            .padding(14)
+            .surfaceCard(radius: 12)
+          }
+        }
+
+        Rectangle()
+          .fill(DS.divider)
+          .frame(height: 1)
+          .padding(.vertical, 6)
+
+        AISkillLinksSection()
+      }
+      .padding(22)
+    }
+    .onAppear { store.reload() }
+    .alert("新建技能分组", isPresented: $showNewPackAlert) {
+      TextField("例如：司库日常、财务工具", text: $newPackName)
+      Button("取消", role: .cancel) { newPackName = "" }
+      Button("创建") {
+        let name = newPackName.trimmingCharacters(in: .whitespacesAndNewlines)
+        newPackName = ""
+        guard !name.isEmpty else { return }
+        if let dir = try? store.createPack(named: name) {
+          Haiyin.shared.reload()
+          hint = "已创建技能分组「\(name)」：\(Paths.pretty(dir))"
+        }
+      }
+    }
+  }
+
+  private func importAction(into pack: String) {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = true
+    panel.canChooseDirectories = false
+    panel.canChooseFiles = true
+    panel.allowedContentTypes = [.json]
+    NSApp.activate()
+    guard panel.runModal() == .OK else { return }
+    var ok = 0
+    for url in panel.urls {
+      if (try? store.importActionJSON(from: url.path, intoPack: pack)) != nil { ok += 1 }
+    }
+    Haiyin.shared.reload()
+    hint = "已导入 \(ok) 个 Skill 到「\(pack)」"
+  }
+}
+
+/// 设置页「Skills」下的「AI 技能（装到各家 AI）」区块：管理 ~/.agents/skills 与 ~/.claude/skills 软链接
+private struct AISkillLinksSection: View {
+  @State private var items: [SkillLinks.SkillLinkStatus] = []
+  @State private var statusHint: String?
+  @State private var errorMessage: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("AI 技能（装到各家 AI）")
+            .font(.system(size: 17, weight: .bold))
+          Text("在 ~/.agents/skills（Codex / Gemini CLI / agy）与 ~/.claude/skills（Claude Code）放软链接，原件留在原处、绝不碰两处目录里的其他内容。")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button {
+          reload()
+        } label: {
+          Image(systemName: "arrow.clockwise")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .instantTooltip("重新检查软链接状态", placement: .bottomTrailing)
+
+        Button {
+          pickAndLinkSkill()
+        } label: {
+          Label("添加…", systemImage: "plus")
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+      }
+
+      if let statusHint {
+        HStack(spacing: 6) {
+          Image(systemName: "checkmark.circle.fill")
+            .font(.caption)
+            .foregroundStyle(.green)
+          Text(statusHint)
+            .font(.caption)
+            .foregroundStyle(.green)
+          Spacer()
+        }
+      }
+
+      if let errorMessage {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(.red)
+            .padding(.top, 1)
+          Text(errorMessage)
+            .font(.caption)
+            .foregroundStyle(.primary)
+            .textSelection(.enabled)
+          Spacer()
+          Button {
+            self.errorMessage = nil
+          } label: {
+            Image(systemName: "xmark")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.red.opacity(0.28), lineWidth: 1))
+      }
+
+      if items.isEmpty {
+        HStack(spacing: 12) {
+          IconTile(symbol: "link", color: .secondary, size: 32)
+          VStack(alignment: .leading, spacing: 3) {
+            Text("还没有安装到各家 AI 的技能")
+              .font(.callout.weight(.medium))
+            Text("点击右上角「添加…」选择包含 SKILL.md 的文件夹，或运行 haiyin skill link <文件夹>。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+        }
+        .padding(16)
+        .surfaceCard(radius: 12)
+      } else {
+        VStack(spacing: 0) {
+          ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+            skillRow(item)
+            if idx < items.count - 1 {
+              Rectangle().fill(DS.divider).frame(height: 1)
+            }
+          }
+        }
+        .surfaceCard(radius: 12)
+      }
+    }
+    .onAppear { reload() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      reload()
+    }
+  }
+
+  private func skillRow(_ item: SkillLinks.SkillLinkStatus) -> some View {
+    HStack(alignment: .center, spacing: 12) {
+      IconTile(symbol: statusSymbol(for: item), color: statusTint(for: item), size: 32)
+
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 6) {
+          Text(item.name)
+            .font(.callout.weight(.semibold))
+            .lineLimit(1)
+          Chip(text: item.status.label, tint: statusTint(for: item))
+          targetBadge(
+            label: "agents",
+            linked: item.agentsLinked,
+            path: item.agentsPath,
+            issue: item.agentsIssue
+          )
+          targetBadge(
+            label: "claude",
+            linked: item.claudeLinked,
+            path: item.claudePath,
+            issue: item.claudeIssue
+          )
+        }
+
+        HStack(spacing: 6) {
+          Text(SkillLinks.prettyPath(item.sourcePath))
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(item.broken ? Color.red.opacity(0.85) : Color.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .instantTooltip(item.sourcePath, placement: .bottom)
+          if item.broken {
+            Text("未找到该目录（登记保留）")
+              .font(.caption2.weight(.medium))
+              .foregroundStyle(.red)
+          }
+        }
+
+        if let detail = issueSummary(for: item) {
+          Text(detail)
+            .font(.caption2)
+            .foregroundStyle(.orange)
+            .lineLimit(2)
+        }
+      }
+
+      Spacer(minLength: 8)
+
+      if item.broken {
+        Button("重新指定位置…") {
+          relocateSkill(item)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .instantTooltip("重新选择这个技能所在的项目文件夹", placement: .bottomTrailing)
+      } else if item.sourceExists {
+        Button {
+          Terminal.open(item.sourcePath)
+        } label: {
+          Image(systemName: "folder")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .instantTooltip("在访达打开原件目录", placement: .bottomTrailing)
+      }
+
+      if item.status == .partial {
+        Button("修复") {
+          repairSkill(item)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .instantTooltip("补齐缺失的软链接", placement: .bottomTrailing)
+      }
+
+      if !item.isBundled {
+        Button("卸载", role: .destructive) {
+          unlinkSkill(item)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .instantTooltip("只删除两处软链接，不删除原件", placement: .bottomTrailing)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
+  }
+
+  private func targetBadge(label: String, linked: Bool, path: String, issue: String?) -> some View {
+    let tip = linked
+      ? "已链接：\(SkillLinks.prettyPath(path))"
+      : "\(SkillLinks.prettyPath(path))：\(issue ?? "未链接")"
+    return HStack(spacing: 3) {
+      Image(systemName: linked ? "checkmark.circle.fill" : "xmark.circle.fill")
+        .font(.system(size: 10))
+        .foregroundStyle(linked ? Color.green : Color.orange)
+      Text(label)
+        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+        .foregroundStyle(linked ? Color.secondary : Color.orange)
+    }
+    .padding(.horizontal, 6)
+    .padding(.vertical, 2)
+    .background(Capsule().fill(linked ? DS.subtleFill : Color.orange.opacity(0.11)))
+    .instantTooltip(tip, placement: .bottom)
+  }
+
+  private func statusSymbol(for item: SkillLinks.SkillLinkStatus) -> String {
+    switch item.status {
+    case .ok: "link"
+    case .broken: "exclamationmark.triangle.fill"
+    case .partial, .missingSkillFile: "exclamationmark.circle.fill"
+    }
+  }
+
+  private func statusTint(for item: SkillLinks.SkillLinkStatus) -> Color {
+    switch item.status {
+    case .ok: .green
+    case .broken: .red
+    case .partial, .missingSkillFile: .orange
+    }
+  }
+
+  private func issueSummary(for item: SkillLinks.SkillLinkStatus) -> String? {
+    guard !item.broken else { return nil }
+    var parts: [String] = []
+    if !item.skillFileExists {
+      parts.append("原件目录中缺少 SKILL.md")
+    }
+    if let a = item.agentsIssue {
+      parts.append("~/.agents/skills：\(a)")
+    }
+    if let c = item.claudeIssue {
+      parts.append("~/.claude/skills：\(c)")
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: "；")
+  }
+
+  private func reload() {
+    items = SkillLinks.list()
+    // Skills 页的「小工具」卡片由这里的列表自动生成，装卸后一起刷新
+    Haiyin.shared.reload()
+  }
+
+  private func pickAndLinkSkill() {
+    errorMessage = nil
+    statusHint = nil
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.prompt = "安装"
+    panel.message = "选择包含 SKILL.md 的技能文件夹（只在各家 AI 的 skills 目录建软链接，原件留在原处）"
+    NSApp.activate()
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do {
+      let linked = try SkillLinks.link(sourcePath: url.path)
+      reload()
+      statusHint = "已安装 Skill「\(linked.name)」到 ~/.agents/skills 与 ~/.claude/skills"
+    } catch {
+      errorMessage = error.localizedDescription
+      reload()
+    }
+  }
+
+  private func relocateSkill(_ item: SkillLinks.SkillLinkStatus) {
+    errorMessage = nil
+    statusHint = nil
+    let res = Haiyin.shared.relocateSkill(item)
+    items = SkillLinks.list()
+    statusHint = res.notice
+    errorMessage = res.error
+  }
+
+  private func repairSkill(_ item: SkillLinks.SkillLinkStatus) {
+    errorMessage = nil
+    statusHint = nil
+    do {
+      let fixed = try SkillLinks.link(sourcePath: item.sourcePath, name: item.name)
+      reload()
+      statusHint = "已补齐 Skill「\(fixed.name)」的软链接"
+    } catch {
+      errorMessage = error.localizedDescription
+      reload()
+    }
+  }
+
+  private func unlinkSkill(_ item: SkillLinks.SkillLinkStatus) {
+    errorMessage = nil
+    statusHint = nil
+    do {
+      let res = try SkillLinks.unlink(name: item.name)
+      reload()
+      if res.skippedNotes.isEmpty {
+        statusHint = "已卸载 Skill「\(res.name)」（原件保留未动）"
+      } else {
+        statusHint = "已卸载 Skill「\(res.name)」（原件保留未动；\(res.skippedNotes.joined(separator: "；"))）"
+      }
+    } catch {
+      errorMessage = error.localizedDescription
+      reload()
+    }
+  }
+}
+
+// MARK: - 六、通用设置
+
+private struct GeneralSettingsPane: View {
+  @AppStorage(Theme.key) private var theme: Theme = .light
+  @State private var store = ConfigStore.shared
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("通用")
+            .font(.system(size: 22, weight: .bold))
+          Text("外观主题、默认 AI、多 AI 协作模式与本地数据目录。")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+
+        VStack(alignment: .leading, spacing: 14) {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("外观主题").font(.callout.weight(.semibold))
+              Text("全局同步主窗口、设置窗口与菜单栏面板。").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("", selection: $theme) {
+              ForEach(Theme.allCases) { t in Text(t.title).tag(t) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 150)
+          }
+
+          Rectangle().fill(DS.divider).frame(height: 1)
+
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("默认 AI 工具").font(.callout.weight(.semibold))
+              Text("点击「自由对话」和新建会话时的首选工具。").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("", selection: Binding(
+              get: { store.config.defaultTool },
+              set: { v in store.config.defaultTool = v; store.save() }
+            )) {
+              ForEach(LaunchPreset.installedTools, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            .labelsHidden()
+            .frame(width: 150)
+          }
+        }
+        .padding(16)
+        .surfaceCard(radius: 12)
+
+        VStack(alignment: .leading, spacing: 14) {
+          Toggle(isOn: Binding(
+            get: { store.config.multiAgentCollab },
+            set: { v in store.config.multiAgentCollab = v; store.save() }
+          )) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("多 AI 协作模式").font(.callout.weight(.semibold))
+              Text("开启后显示协作身份、TODO.md 导线任务看板与开发端口；关闭时界面清爽，所有会话平等显示。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+          .toggleStyle(.switch)
+
+          Rectangle().fill(DS.divider).frame(height: 1)
+
+          Toggle(isOn: Binding(
+            get: { store.config.onlyShowConfiguredWorkspaces },
+            set: { v in
+              store.config.onlyShowConfiguredWorkspaces = v
+              store.save()
+              Collab.shared.rebuildVisibleRows()
+            }
+          )) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("只同步已添加的工作区下的 AI 会话").font(.callout.weight(.semibold))
+              Text("开启后只在左侧显示你在「工作区」里添加过的目录（及其副本）下的 AI 会话，不在 ~/Code 等目录随手开临时会话时自动冒出。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+          .toggleStyle(.switch)
+
+          Rectangle().fill(DS.divider).frame(height: 1)
+
+          Toggle(isOn: Binding(
+            get: { store.config.showUsageInSidebar },
+            set: { v in store.config.showUsageInSidebar = v; store.save() }
+          )) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("侧栏会话也显示剩余额度").font(.callout.weight(.semibold))
+              Text("会话详情顶栏总会显示；这里控制侧栏列表要不要也显示。优先读知量（Quotlet）写出的实时估算，没有就读本地官方缓存，只读文件、绝不联网。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+          .toggleStyle(.switch)
+        }
+        .padding(16)
+        .surfaceCard(radius: 12)
+
+        InboxSettingsPane()
+
+        VStack(alignment: .leading, spacing: 12) {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("首次使用引导").font(.callout.weight(.semibold))
+              Text("重新检测 iTerm2 与本机 AI 命令行环境、切换办公/开发场景，或快速添加常用工作区与「关于我.md」。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("重新打开向导…") {
+              Haiyin.shared.showOnboarding = true
+              Haiyin.shared.showMain()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
+        .padding(16)
+        .surfaceCard(radius: 12)
+
+        VStack(alignment: .leading, spacing: 12) {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("本地数据目录").font(.callout.weight(.semibold))
+              Text("~/.haiyin/ 存放本机系统数据（config.json、成员、账号、状态与日志）；守则、卡片、预设与各项目数据都在 ~/Documents/海印/，全部只留本机。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("在访达打开") { Terminal.open(AgentPaths.base) }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+          }
+        }
+        .padding(16)
+        .surfaceCard(radius: 12)
+      }
+      .padding(22)
+    }
+    .onAppear {
+      store.reload()
+    }
+  }
+}
+
+// MARK: - 纯文本编辑器（禁用智能引号 / 破折号替换）
+
+struct PlainRuleEditor: NSViewRepresentable {
+  @Binding var text: String
+  var inset: NSSize = NSSize(width: 18, height: 16)
+
+  func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.hasHorizontalScroller = false
+    scroll.borderType = .noBorder
+    scroll.drawsBackground = false
+
+    let tv = NSTextView()
+    tv.delegate = context.coordinator
+    tv.isEditable = true
+    tv.isSelectable = true
+    tv.allowsUndo = true
+    tv.isRichText = false
+    tv.importsGraphics = false
+    tv.usesFontPanel = false
+    tv.usesFindBar = true
+    tv.isAutomaticQuoteSubstitutionEnabled = false
+    tv.isAutomaticDashSubstitutionEnabled = false
+    tv.isAutomaticTextReplacementEnabled = false
+    tv.isAutomaticSpellingCorrectionEnabled = false
+    tv.drawsBackground = false
+    tv.textColor = .labelColor
+    tv.insertionPointColor = .labelColor
+    tv.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+    tv.textContainerInset = inset
+    tv.isVerticallyResizable = true
+    tv.isHorizontallyResizable = false
+    tv.autoresizingMask = [.width]
+    tv.textContainer?.widthTracksTextView = true
+    tv.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+
+    let style = NSMutableParagraphStyle()
+    style.lineSpacing = 4.5
+    tv.defaultParagraphStyle = style
+    tv.typingAttributes = [
+      .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+      .foregroundColor: NSColor.labelColor,
+      .paragraphStyle: style,
+    ]
+
+    tv.string = text
+    scroll.documentView = tv
+    context.coordinator.textView = tv
+    return scroll
+  }
+
+  func updateNSView(_ scroll: NSScrollView, context: Context) {
+    guard let tv = scroll.documentView as? NSTextView else { return }
+    context.coordinator.text = $text
+    if tv.string != text {
+      let sel = tv.selectedRanges
+      context.coordinator.updating = true
+      tv.string = text
+      let maxLen = (text as NSString).length
+      let safe = sel.compactMap { val -> NSValue? in
+        let r = val.rangeValue
+        guard r.location <= maxLen else { return nil }
+        return NSValue(range: NSRange(location: r.location, length: min(r.length, maxLen - r.location)))
+      }
+      if !safe.isEmpty { tv.selectedRanges = safe }
+      context.coordinator.updating = false
+    }
+  }
+
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    var text: Binding<String>
+    weak var textView: NSTextView?
+    var updating = false
+
+    init(text: Binding<String>) {
+      self.text = text
+    }
+
+    func textDidChange(_ notification: Notification) {
+      guard !updating, let tv = textView else { return }
+      text.wrappedValue = tv.string
+    }
+  }
+}

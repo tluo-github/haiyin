@@ -1,0 +1,877 @@
+import Foundation
+import OSLog
+import SQLite3
+
+private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+/// 存储在 SQLite `events` 表中的事件记录（兼容原有 `HaiyinEventRecord` + 行号 ID）
+public struct StoredHaiyinEvent: Equatable, Hashable, Sendable {
+  public var id: Int
+  public var ts: String
+  public var tsEpoch: Double
+  public var day: String
+  public var kind: String
+  public var project: String?
+  public var task: String?
+  public var agent: String?
+  public var by: String?
+  public var commit: String?
+  public var text: String?
+
+  public init(
+    id: Int,
+    ts: String,
+    tsEpoch: Double,
+    day: String,
+    kind: String,
+    project: String? = nil,
+    task: String? = nil,
+    agent: String? = nil,
+    by: String? = nil,
+    commit: String? = nil,
+    text: String? = nil
+  ) {
+    self.id = id
+    self.ts = ts
+    self.tsEpoch = tsEpoch
+    self.day = day
+    self.kind = kind
+    self.project = project
+    self.task = task
+    self.agent = agent
+    self.by = by
+    self.commit = commit
+    self.text = text
+  }
+}
+
+/// SQLite `session_files` 表缓存记录（文件级元数据 + 全量 token 汇总）
+public struct CachedSessionFile: Equatable, Hashable, Sendable {
+  public var path: String
+  public var tool: AITool
+  public var mtime: Double
+  public var size: UInt64
+  public var subagentSig: String
+  public var cwd: String?
+  public var sessionId: String?
+  public var inputTokens: Int
+  public var outputTokens: Int
+  public var cacheReadTokens: Int
+  public var cacheWriteTokens: Int
+  public var turns: Int
+  public var model: String?
+  public var hasUsage: Bool
+
+  public init(
+    path: String,
+    tool: AITool,
+    mtime: Double,
+    size: UInt64,
+    subagentSig: String = "",
+    cwd: String? = nil,
+    sessionId: String? = nil,
+    inputTokens: Int = 0,
+    outputTokens: Int = 0,
+    cacheReadTokens: Int = 0,
+    cacheWriteTokens: Int = 0,
+    turns: Int = 0,
+    model: String? = nil,
+    hasUsage: Bool = false
+  ) {
+    self.path = path
+    self.tool = tool
+    self.mtime = mtime
+    self.size = size
+    self.subagentSig = subagentSig
+    self.cwd = cwd
+    self.sessionId = sessionId
+    self.inputTokens = inputTokens
+    self.outputTokens = outputTokens
+    self.cacheReadTokens = cacheReadTokens
+    self.cacheWriteTokens = cacheWriteTokens
+    self.turns = turns
+    self.model = model
+    self.hasUsage = hasUsage
+  }
+}
+
+/// SQLite `session_daily_tokens` 表记录（单会话按自然日切片）
+public struct SessionDailyTokenRow: Equatable, Hashable, Sendable {
+  public var day: String
+  public var inputTokens: Int
+  public var outputTokens: Int
+  public var cacheReadTokens: Int
+  public var cacheWriteTokens: Int
+  public var turns: Int
+
+  public init(
+    day: String,
+    inputTokens: Int = 0,
+    outputTokens: Int = 0,
+    cacheReadTokens: Int = 0,
+    cacheWriteTokens: Int = 0,
+    turns: Int = 0
+  ) {
+    self.day = day
+    self.inputTokens = max(0, inputTokens)
+    self.outputTokens = max(0, outputTokens)
+    self.cacheReadTokens = max(0, cacheReadTokens)
+    self.cacheWriteTokens = max(0, cacheWriteTokens)
+    self.turns = max(0, turns)
+  }
+
+  public var totalTokens: Int {
+    inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+  }
+}
+
+/// 海印运行时 SQLite 数据库（`~/.haiyin/haiyin.sqlite`，WAL 模式，零第三方依赖）。
+/// 管理四张核心表：`events`、`members`、`session_files`、`session_daily_tokens`。
+public final class HaiyinDatabase: @unchecked Sendable {
+  private static let log = Logger(subsystem: "local.luotao.haiyin", category: "HaiyinDatabase")
+  private static let registryLock = NSLock()
+  nonisolated(unsafe) private static var instances: [String: HaiyinDatabase] = [:]
+
+  /// 获取当前 `HaiyinPaths.base` 对应的数据库实例（支持 `HAIYIN_BASE_DIR` 测试隔离）
+  public static func shared() throws -> HaiyinDatabase {
+    try open(path: HaiyinPaths.databaseFile)
+  }
+
+  public static func open(path: String) throws -> HaiyinDatabase {
+    let std = (HaiyinPaths.expand(path) as NSString).standardizingPath
+    registryLock.lock()
+    if let existing = instances[std] {
+      registryLock.unlock()
+      return existing
+    }
+    registryLock.unlock()
+
+    let db = try HaiyinDatabase(path: std)
+    registryLock.lock()
+    if let raced = instances[std] {
+      registryLock.unlock()
+      return raced
+    }
+    instances[std] = db
+    registryLock.unlock()
+    return db
+  }
+
+  /// 关闭并清空缓存连接（仅单测隔离清理用）
+  public static func resetConnections() {
+    registryLock.lock()
+    let all = Array(instances.values)
+    instances.removeAll()
+    registryLock.unlock()
+    for inst in all {
+      inst.close()
+    }
+  }
+
+  public let path: String
+  private let lock = NSLock()
+  private var db: OpaquePointer?
+  private var localWriteCounter: Int64 = 0
+
+  private static let schemaVersion = "1"
+
+  private init(path: String) throws {
+    self.path = path
+    let dir = (path as NSString).deletingLastPathComponent
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+    var handle: OpaquePointer?
+    let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+    let rc = sqlite3_open_v2(path, &handle, flags, nil)
+    guard rc == SQLITE_OK, let handle else {
+      let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open_v2 failed (\(rc))"
+      if let handle { sqlite3_close(handle) }
+      throw HaiyinError.invalidArgument("无法打开数据库 \(path)：\(msg)")
+    }
+    self.db = handle
+
+    try execLocked("""
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA temp_store = MEMORY;
+      """)
+    try createTablesLocked()
+  }
+
+  deinit {
+    close()
+  }
+
+  private func close() {
+    lock.lock()
+    defer { lock.unlock() }
+    if let handle = db {
+      sqlite3_close_v2(handle)
+      db = nil
+    }
+  }
+
+  private func createTablesLocked() throws {
+    try execLocked("""
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        ts_epoch REAL NOT NULL,
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        project TEXT,
+        task TEXT,
+        agent TEXT,
+        by_name TEXT,
+        commit_hash TEXT,
+        text TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts_epoch);
+      CREATE INDEX IF NOT EXISTS idx_events_kind_proj_task ON events(kind, project, task);
+      CREATE INDEX IF NOT EXISTS idx_events_day ON events(day);
+
+      CREATE TABLE IF NOT EXISTS members (
+        id TEXT PRIMARY KEY,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        name TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        session_id TEXT,
+        session_file TEXT,
+        conversation_id TEXT,
+        path TEXT NOT NULL,
+        project TEXT,
+        task TEXT,
+        role TEXT NOT NULL,
+        account TEXT,
+        model TEXT,
+        port INTEGER,
+        updated_at TEXT NOT NULL,
+        auto_named INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS session_files (
+        path TEXT PRIMARY KEY,
+        tool TEXT NOT NULL,
+        mtime REAL NOT NULL,
+        size INTEGER NOT NULL,
+        subagent_sig TEXT NOT NULL DEFAULT '',
+        cwd TEXT,
+        session_id TEXT,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        turns INTEGER NOT NULL DEFAULT 0,
+        model TEXT,
+        has_usage INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_files_tool_mtime ON session_files(tool, mtime);
+
+      CREATE TABLE IF NOT EXISTS session_daily_tokens (
+        path TEXT NOT NULL,
+        day TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        turns INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (path, day)
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_daily_day ON session_daily_tokens(day);
+      """)
+    try setMetaLocked("schema_version", value: Self.schemaVersion)
+  }
+
+  // MARK: - 底层执行辅助
+
+  private func execLocked(_ sql: String) throws {
+    guard let db else { throw HaiyinError.invalidArgument("数据库已关闭") }
+    var errMsg: UnsafeMutablePointer<CChar>?
+    let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+    if rc != SQLITE_OK {
+      let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db))
+      if let errMsg { sqlite3_free(errMsg) }
+      throw HaiyinError.invalidArgument("SQL 执行失败(\(rc))：\(msg)")
+    }
+  }
+
+  private func prepareLocked(_ sql: String) throws -> OpaquePointer {
+    guard let db else { throw HaiyinError.invalidArgument("数据库已关闭") }
+    var stmt: OpaquePointer?
+    let rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+    guard rc == SQLITE_OK, let stmt else {
+      let msg = String(cString: sqlite3_errmsg(db))
+      throw HaiyinError.invalidArgument("SQL 准备失败(\(rc))：\(msg)")
+    }
+    return stmt
+  }
+
+  private func inImmediateTransactionLocked<T>(_ body: () throws -> T) throws -> T {
+    try execLocked("BEGIN IMMEDIATE;")
+    do {
+      let result = try body()
+      try execLocked("COMMIT;")
+      localWriteCounter &+= 1
+      return result
+    } catch {
+      try? execLocked("ROLLBACK;")
+      throw error
+    }
+  }
+
+  private func getMetaLocked(_ key: String) -> String? {
+    guard let stmt = try? prepareLocked("SELECT value FROM meta WHERE key = ?1;") else { return nil }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, key, -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_ROW, let cstr = sqlite3_column_text(stmt, 0) else { return nil }
+    return String(cString: cstr)
+  }
+
+  private func setMetaLocked(_ key: String, value: String) throws {
+    let stmt = try prepareLocked("INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value;")
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, key, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 2, value, -1, sqliteTransient)
+    let rc = sqlite3_step(stmt)
+    guard rc == SQLITE_DONE else {
+      throw HaiyinError.invalidArgument("写入 meta 失败(\(rc))")
+    }
+  }
+
+  private func bindOptionalText(_ stmt: OpaquePointer, index: Int32, value: String?) {
+    if let value {
+      sqlite3_bind_text(stmt, index, value, -1, sqliteTransient)
+    } else {
+      sqlite3_bind_null(stmt, index)
+    }
+  }
+
+  private func bindOptionalInt(_ stmt: OpaquePointer, index: Int32, value: Int?) {
+    if let value {
+      sqlite3_bind_int64(stmt, index, Int64(value))
+    } else {
+      sqlite3_bind_null(stmt, index)
+    }
+  }
+
+  private func columnString(_ stmt: OpaquePointer, index: Int32) -> String? {
+    guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
+          let ptr = sqlite3_column_text(stmt, index) else { return nil }
+    return String(cString: ptr)
+  }
+
+  private func columnInt(_ stmt: OpaquePointer, index: Int32) -> Int? {
+    guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+    return Int(sqlite3_column_int64(stmt, index))
+  }
+
+  /// 数据库变更指纹（融合跨进程 `PRAGMA data_version` 与本进程写计数），用于极轻量轮询判变
+  public func changeStamp() -> String {
+    lock.lock()
+    defer { lock.unlock() }
+    var dataVer: Int64 = 0
+    if let stmt = try? prepareLocked("PRAGMA data_version;") {
+      if sqlite3_step(stmt) == SQLITE_ROW {
+        dataVer = sqlite3_column_int64(stmt, 0)
+      }
+      sqlite3_finalize(stmt)
+    }
+    return "\(dataVer):\(localWriteCounter)"
+  }
+
+  // MARK: - 日期工具
+
+  public static func dayString(for date: Date, timeZone: TimeZone = .current) -> String {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = timeZone
+    let c = cal.dateComponents([.year, .month, .day], from: date)
+    return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+  }
+
+  // MARK: - 1. Events 表（协作事件主存储，自动迁移 events.jsonl）
+
+  /// 若尚未迁移且存在历史 `~/.haiyin/events.jsonl`，一次性导入进 SQLite（保留原文件不删）
+  public func migrateEventsIfNeeded(legacyFile: String = HaiyinPaths.eventsFile) {
+    lock.lock()
+    defer { lock.unlock() }
+    if getMetaLocked("events_migrated") == "1" { return }
+
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: legacyFile),
+          let text = try? String(contentsOfFile: legacyFile, encoding: .utf8) else {
+      try? setMetaLocked("events_migrated", value: "1")
+      return
+    }
+
+    let decoder = JSONDecoder()
+    var rows: [HaiyinEventRecord] = []
+    for line in text.split(separator: "\n") {
+      guard let data = line.data(using: .utf8),
+            let rec = try? decoder.decode(HaiyinEventRecord.self, from: data) else { continue }
+      rows.append(rec)
+    }
+
+    do {
+      try inImmediateTransactionLocked {
+        // 并发双进程检查
+        if self.getMetaLocked("events_migrated") == "1" { return }
+        let stmt = try self.prepareLocked("""
+          INSERT INTO events(ts, ts_epoch, day, kind, project, task, agent, by_name, commit_hash, text)
+          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
+          """)
+        defer { sqlite3_finalize(stmt) }
+        for rec in rows {
+          let date = HaiyinTime.parse(rec.ts) ?? Date(timeIntervalSince1970: 0)
+          let epoch = date.timeIntervalSince1970
+          let day = Self.dayString(for: date)
+          sqlite3_reset(stmt)
+          sqlite3_clear_bindings(stmt)
+          sqlite3_bind_text(stmt, 1, rec.ts, -1, sqliteTransient)
+          sqlite3_bind_double(stmt, 2, epoch)
+          sqlite3_bind_text(stmt, 3, day, -1, sqliteTransient)
+          sqlite3_bind_text(stmt, 4, rec.kind, -1, sqliteTransient)
+          self.bindOptionalText(stmt, index: 5, value: rec.project)
+          self.bindOptionalText(stmt, index: 6, value: rec.task)
+          self.bindOptionalText(stmt, index: 7, value: rec.agent)
+          self.bindOptionalText(stmt, index: 8, value: rec.by)
+          self.bindOptionalText(stmt, index: 9, value: rec.commit)
+          self.bindOptionalText(stmt, index: 10, value: rec.text)
+          _ = sqlite3_step(stmt)
+        }
+        try self.setMetaLocked("events_migrated", value: "1")
+      }
+    } catch {
+      Self.log.error("迁移 events.jsonl 失败：\(error.localizedDescription)")
+    }
+  }
+
+  /// 追加一条协作事件到 SQLite
+  @discardableResult
+  public func appendEvent(_ rec: HaiyinEventRecord) throws -> Int64 {
+    migrateEventsIfNeeded()
+    lock.lock()
+    defer { lock.unlock() }
+    return try inImmediateTransactionLocked {
+      let date = HaiyinTime.parse(rec.ts) ?? Date()
+      let epoch = date.timeIntervalSince1970
+      let day = Self.dayString(for: date)
+      let stmt = try self.prepareLocked("""
+        INSERT INTO events(ts, ts_epoch, day, kind, project, task, agent, by_name, commit_hash, text)
+        VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
+        """)
+      defer { sqlite3_finalize(stmt) }
+      sqlite3_bind_text(stmt, 1, rec.ts, -1, sqliteTransient)
+      sqlite3_bind_double(stmt, 2, epoch)
+      sqlite3_bind_text(stmt, 3, day, -1, sqliteTransient)
+      sqlite3_bind_text(stmt, 4, rec.kind, -1, sqliteTransient)
+      self.bindOptionalText(stmt, index: 5, value: rec.project)
+      self.bindOptionalText(stmt, index: 6, value: rec.task)
+      self.bindOptionalText(stmt, index: 7, value: rec.agent)
+      self.bindOptionalText(stmt, index: 8, value: rec.by)
+      self.bindOptionalText(stmt, index: 9, value: rec.commit)
+      self.bindOptionalText(stmt, index: 10, value: rec.text)
+      let rc = sqlite3_step(stmt)
+      guard rc == SQLITE_DONE, let db = self.db else {
+        throw HaiyinError.invalidArgument("写入事件失败(\(rc))")
+      }
+      return sqlite3_last_insert_rowid(db)
+    }
+  }
+
+  /// 读取协作事件（默认按 id 升序；给定 limit 时返回最新的 limit 条并保持升序）
+  public func loadEvents(limit: Int? = nil) -> [StoredHaiyinEvent] {
+    migrateEventsIfNeeded()
+    lock.lock()
+    defer { lock.unlock() }
+
+    let sql: String
+    if let limit, limit > 0 {
+      sql = """
+        SELECT id, ts, ts_epoch, day, kind, project, task, agent, by_name, commit_hash, text
+        FROM (
+          SELECT id, ts, ts_epoch, day, kind, project, task, agent, by_name, commit_hash, text
+          FROM events
+          ORDER BY id DESC
+          LIMIT \(limit)
+        )
+        ORDER BY id ASC;
+        """
+    } else {
+      sql = """
+        SELECT id, ts, ts_epoch, day, kind, project, task, agent, by_name, commit_hash, text
+        FROM events
+        ORDER BY id ASC;
+        """
+    }
+
+    guard let stmt = try? prepareLocked(sql) else { return [] }
+    defer { sqlite3_finalize(stmt) }
+
+    var out: [StoredHaiyinEvent] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      let id = Int(sqlite3_column_int64(stmt, 0))
+      let ts = columnString(stmt, index: 1) ?? ""
+      let epoch = sqlite3_column_double(stmt, 2)
+      let day = columnString(stmt, index: 3) ?? ""
+      let kind = columnString(stmt, index: 4) ?? ""
+      out.append(StoredHaiyinEvent(
+        id: id,
+        ts: ts,
+        tsEpoch: epoch,
+        day: day,
+        kind: kind,
+        project: columnString(stmt, index: 5),
+        task: columnString(stmt, index: 6),
+        agent: columnString(stmt, index: 7),
+        by: columnString(stmt, index: 8),
+        commit: columnString(stmt, index: 9),
+        text: columnString(stmt, index: 10)
+      ))
+    }
+    return out
+  }
+
+  // MARK: - 2. Members 表（成员登记主存储）
+
+  public func isMembersMigrated() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return getMetaLocked("members_migrated") == "1"
+  }
+
+  public func membersMigrationSkippedCount() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return Int(getMetaLocked("members_migrated_skipped") ?? "0") ?? 0
+  }
+
+  public func saveMigratedMembers(_ members: [MemberRecord], skippedCount: Int) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      if self.getMetaLocked("members_migrated") == "1" { return }
+      try self.replaceMembersLocked(members)
+      try self.setMetaLocked("members_migrated", value: "1")
+      try self.setMetaLocked("members_migrated_skipped", value: "\(skippedCount)")
+    }
+  }
+
+  public func loadMembers() throws -> [MemberRecord] {
+    lock.lock()
+    defer { lock.unlock() }
+    return try loadMembersLocked()
+  }
+
+  public func saveMembers(_ members: [MemberRecord]) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      try self.replaceMembersLocked(members)
+      try self.setMetaLocked("members_migrated", value: "1")
+      try self.setMetaLocked("members_migrated_skipped", value: "0")
+    }
+  }
+
+  public func updateMembers(_ body: (inout [MemberRecord]) throws -> Void) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      var list = try self.loadMembersLocked()
+      let before = list
+      try body(&list)
+      if list != before {
+        try self.replaceMembersLocked(list)
+        try self.setMetaLocked("members_migrated", value: "1")
+        try self.setMetaLocked("members_migrated_skipped", value: "0")
+      }
+    }
+  }
+
+  public func hasAnyMembers() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("SELECT 1 FROM members LIMIT 1;") else { return false }
+    defer { sqlite3_finalize(stmt) }
+    return sqlite3_step(stmt) == SQLITE_ROW
+  }
+
+  private func loadMembersLocked() throws -> [MemberRecord] {
+    let stmt = try prepareLocked("""
+      SELECT id, name, tool, session_id, session_file, conversation_id, path,
+             project, task, role, account, model, port, updated_at, auto_named
+      FROM members
+      ORDER BY sort_order ASC, id ASC;
+      """)
+    defer { sqlite3_finalize(stmt) }
+    var out: [MemberRecord] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      guard let id = columnString(stmt, index: 0),
+            let name = columnString(stmt, index: 1),
+            let path = columnString(stmt, index: 6) else { continue }
+      let toolRaw = columnString(stmt, index: 2) ?? AITool.unknown.rawValue
+      let roleRaw = columnString(stmt, index: 9) ?? CollabRole.none.rawValue
+      let autoInt = columnInt(stmt, index: 14)
+      out.append(MemberRecord(
+        id: id,
+        name: name,
+        tool: AITool(rawValue: toolRaw) ?? .unknown,
+        sessionId: columnString(stmt, index: 3),
+        sessionFile: columnString(stmt, index: 4),
+        conversationId: columnString(stmt, index: 5),
+        path: path,
+        project: columnString(stmt, index: 7),
+        task: columnString(stmt, index: 8),
+        role: CollabRole(rawValue: roleRaw) ?? .none,
+        account: columnString(stmt, index: 10),
+        model: columnString(stmt, index: 11),
+        port: columnInt(stmt, index: 12),
+        updatedAt: columnString(stmt, index: 13) ?? HaiyinTime.nowISO(),
+        autoNamed: autoInt.map { $0 != 0 }
+      ))
+    }
+    return out
+  }
+
+  private func replaceMembersLocked(_ members: [MemberRecord]) throws {
+    try execLocked("DELETE FROM members;")
+    let stmt = try prepareLocked("""
+      INSERT INTO members(
+        id, sort_order, name, tool, session_id, session_file, conversation_id,
+        path, project, task, role, account, model, port, updated_at, auto_named
+      ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16);
+      """)
+    defer { sqlite3_finalize(stmt) }
+    var seen = Set<String>()
+    for (idx, m) in members.enumerated() {
+      guard seen.insert(m.id).inserted else { continue }
+      sqlite3_reset(stmt)
+      sqlite3_clear_bindings(stmt)
+      sqlite3_bind_text(stmt, 1, m.id, -1, sqliteTransient)
+      sqlite3_bind_int64(stmt, 2, Int64(idx))
+      sqlite3_bind_text(stmt, 3, m.name, -1, sqliteTransient)
+      sqlite3_bind_text(stmt, 4, m.tool.rawValue, -1, sqliteTransient)
+      bindOptionalText(stmt, index: 5, value: m.sessionId)
+      bindOptionalText(stmt, index: 6, value: m.sessionFile)
+      bindOptionalText(stmt, index: 7, value: m.conversationId)
+      sqlite3_bind_text(stmt, 8, m.path, -1, sqliteTransient)
+      bindOptionalText(stmt, index: 9, value: m.project)
+      bindOptionalText(stmt, index: 10, value: m.task)
+      sqlite3_bind_text(stmt, 11, m.role.rawValue, -1, sqliteTransient)
+      bindOptionalText(stmt, index: 12, value: m.account)
+      bindOptionalText(stmt, index: 13, value: m.model)
+      bindOptionalInt(stmt, index: 14, value: m.port)
+      sqlite3_bind_text(stmt, 15, m.updatedAt, -1, sqliteTransient)
+      bindOptionalInt(stmt, index: 16, value: m.autoNamed.map { $0 ? 1 : 0 })
+      let rc = sqlite3_step(stmt)
+      guard rc == SQLITE_DONE else {
+        throw HaiyinError.invalidArgument("写入成员 \(m.id) 失败(\(rc))")
+      }
+    }
+  }
+
+  // MARK: - 3. Session Files & Daily Tokens 缓存表
+
+  public func loadSessionFile(path: String) -> CachedSessionFile? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("""
+      SELECT path, tool, mtime, size, subagent_sig, cwd, session_id,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+             turns, model, has_usage
+      FROM session_files
+      WHERE path = ?1;
+      """) else { return nil }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, path, -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+    return decodeSessionFileRow(stmt)
+  }
+
+  public func loadSessionFiles(tool: AITool? = nil, modifiedSince: Double? = nil) -> [String: CachedSessionFile] {
+    lock.lock()
+    defer { lock.unlock() }
+    var clauses: [String] = []
+    if tool != nil { clauses.append("tool = ?1") }
+    if modifiedSince != nil { clauses.append(tool != nil ? "mtime >= ?2" : "mtime >= ?1") }
+    let whereSql = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+    let sql = """
+      SELECT path, tool, mtime, size, subagent_sig, cwd, session_id,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+             turns, model, has_usage
+      FROM session_files
+      \(whereSql);
+      """
+    guard let stmt = try? prepareLocked(sql) else { return [:] }
+    defer { sqlite3_finalize(stmt) }
+    var idx: Int32 = 1
+    if let tool {
+      sqlite3_bind_text(stmt, idx, tool.rawValue, -1, sqliteTransient)
+      idx += 1
+    }
+    if let modifiedSince {
+      sqlite3_bind_double(stmt, idx, modifiedSince)
+    }
+    var out: [String: CachedSessionFile] = [:]
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      let row = decodeSessionFileRow(stmt)
+      out[row.path] = row
+    }
+    return out
+  }
+
+  public func upsertSessionFile(_ file: CachedSessionFile, daily: [SessionDailyTokenRow]) {
+    lock.lock()
+    defer { lock.unlock() }
+    try? inImmediateTransactionLocked {
+      let stmt = try self.prepareLocked("""
+        INSERT INTO session_files(
+          path, tool, mtime, size, subagent_sig, cwd, session_id,
+          input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+          turns, model, has_usage
+        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+        ON CONFLICT(path) DO UPDATE SET
+          tool = excluded.tool,
+          mtime = excluded.mtime,
+          size = excluded.size,
+          subagent_sig = excluded.subagent_sig,
+          cwd = COALESCE(excluded.cwd, session_files.cwd),
+          session_id = COALESCE(excluded.session_id, session_files.session_id),
+          input_tokens = excluded.input_tokens,
+          output_tokens = excluded.output_tokens,
+          cache_read_tokens = excluded.cache_read_tokens,
+          cache_write_tokens = excluded.cache_write_tokens,
+          turns = excluded.turns,
+          model = excluded.model,
+          has_usage = excluded.has_usage;
+        """)
+      defer { sqlite3_finalize(stmt) }
+      sqlite3_bind_text(stmt, 1, file.path, -1, sqliteTransient)
+      sqlite3_bind_text(stmt, 2, file.tool.rawValue, -1, sqliteTransient)
+      sqlite3_bind_double(stmt, 3, file.mtime)
+      sqlite3_bind_int64(stmt, 4, Int64(bitPattern: file.size))
+      sqlite3_bind_text(stmt, 5, file.subagentSig, -1, sqliteTransient)
+      self.bindOptionalText(stmt, index: 6, value: file.cwd)
+      self.bindOptionalText(stmt, index: 7, value: file.sessionId)
+      sqlite3_bind_int64(stmt, 8, Int64(file.inputTokens))
+      sqlite3_bind_int64(stmt, 9, Int64(file.outputTokens))
+      sqlite3_bind_int64(stmt, 10, Int64(file.cacheReadTokens))
+      sqlite3_bind_int64(stmt, 11, Int64(file.cacheWriteTokens))
+      sqlite3_bind_int64(stmt, 12, Int64(file.turns))
+      self.bindOptionalText(stmt, index: 13, value: file.model)
+      sqlite3_bind_int64(stmt, 14, file.hasUsage ? 1 : 0)
+      _ = sqlite3_step(stmt)
+
+      let delStmt = try self.prepareLocked("DELETE FROM session_daily_tokens WHERE path = ?1;")
+      defer { sqlite3_finalize(delStmt) }
+      sqlite3_bind_text(delStmt, 1, file.path, -1, sqliteTransient)
+      _ = sqlite3_step(delStmt)
+
+      if !daily.isEmpty {
+        let ins = try self.prepareLocked("""
+          INSERT INTO session_daily_tokens(path, day, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns)
+          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);
+          """)
+        defer { sqlite3_finalize(ins) }
+        for row in daily {
+          sqlite3_reset(ins)
+          sqlite3_clear_bindings(ins)
+          sqlite3_bind_text(ins, 1, file.path, -1, sqliteTransient)
+          sqlite3_bind_text(ins, 2, row.day, -1, sqliteTransient)
+          sqlite3_bind_int64(ins, 3, Int64(row.inputTokens))
+          sqlite3_bind_int64(ins, 4, Int64(row.outputTokens))
+          sqlite3_bind_int64(ins, 5, Int64(row.cacheReadTokens))
+          sqlite3_bind_int64(ins, 6, Int64(row.cacheWriteTokens))
+          sqlite3_bind_int64(ins, 7, Int64(row.turns))
+          _ = sqlite3_step(ins)
+        }
+      }
+    }
+  }
+
+  /// 仅更新会话文件的 cwd 索引（供 `discoverRecentSessions` 缓存用，不覆盖已解析的 token）
+  public func upsertSessionCwd(path: String, tool: AITool, mtime: Double, size: UInt64, cwd: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    try? inImmediateTransactionLocked {
+      let stmt = try self.prepareLocked("""
+        INSERT INTO session_files(path, tool, mtime, size, subagent_sig, cwd, has_usage)
+        VALUES(?1, ?2, ?3, ?4, '__cwd_only__', ?5, 0)
+        ON CONFLICT(path) DO UPDATE SET
+          cwd = excluded.cwd;
+        """)
+      defer { sqlite3_finalize(stmt) }
+      sqlite3_bind_text(stmt, 1, path, -1, sqliteTransient)
+      sqlite3_bind_text(stmt, 2, tool.rawValue, -1, sqliteTransient)
+      sqlite3_bind_double(stmt, 3, mtime)
+      sqlite3_bind_int64(stmt, 4, Int64(bitPattern: size))
+      sqlite3_bind_text(stmt, 5, cwd, -1, sqliteTransient)
+      _ = sqlite3_step(stmt)
+    }
+  }
+
+  public func loadSessionDailyTokens(
+    path: String,
+    sinceDay: String? = nil,
+    untilDay: String? = nil
+  ) -> [SessionDailyTokenRow] {
+    lock.lock()
+    defer { lock.unlock() }
+    var sql = """
+      SELECT day, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns
+      FROM session_daily_tokens
+      WHERE path = ?1
+      """
+    if sinceDay != nil { sql += " AND day >= ?2" }
+    if untilDay != nil { sql += sinceDay != nil ? " AND day <= ?3" : " AND day <= ?2" }
+    sql += " ORDER BY day ASC;"
+
+    guard let stmt = try? prepareLocked(sql) else { return [] }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, path, -1, sqliteTransient)
+    var idx: Int32 = 2
+    if let sinceDay {
+      sqlite3_bind_text(stmt, idx, sinceDay, -1, sqliteTransient)
+      idx += 1
+    }
+    if let untilDay {
+      sqlite3_bind_text(stmt, idx, untilDay, -1, sqliteTransient)
+    }
+    var rows: [SessionDailyTokenRow] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      rows.append(SessionDailyTokenRow(
+        day: columnString(stmt, index: 0) ?? "",
+        inputTokens: Int(sqlite3_column_int64(stmt, 1)),
+        outputTokens: Int(sqlite3_column_int64(stmt, 2)),
+        cacheReadTokens: Int(sqlite3_column_int64(stmt, 3)),
+        cacheWriteTokens: Int(sqlite3_column_int64(stmt, 4)),
+        turns: Int(sqlite3_column_int64(stmt, 5))
+      ))
+    }
+    return rows
+  }
+
+  private func decodeSessionFileRow(_ stmt: OpaquePointer) -> CachedSessionFile {
+    CachedSessionFile(
+      path: columnString(stmt, index: 0) ?? "",
+      tool: AITool(rawValue: columnString(stmt, index: 1) ?? "") ?? .unknown,
+      mtime: sqlite3_column_double(stmt, 2),
+      size: UInt64(bitPattern: sqlite3_column_int64(stmt, 3)),
+      subagentSig: columnString(stmt, index: 4) ?? "",
+      cwd: columnString(stmt, index: 5),
+      sessionId: columnString(stmt, index: 6),
+      inputTokens: Int(sqlite3_column_int64(stmt, 7)),
+      outputTokens: Int(sqlite3_column_int64(stmt, 8)),
+      cacheReadTokens: Int(sqlite3_column_int64(stmt, 9)),
+      cacheWriteTokens: Int(sqlite3_column_int64(stmt, 10)),
+      turns: Int(sqlite3_column_int64(stmt, 11)),
+      model: columnString(stmt, index: 12),
+      hasUsage: sqlite3_column_int64(stmt, 13) != 0
+    )
+  }
+}

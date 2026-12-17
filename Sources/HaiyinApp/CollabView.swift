@@ -1,0 +1,2030 @@
+import AppKit
+import HaiyinCore
+import SwiftUI
+
+/// 协作页：按项目分组的紧凑列表（大脑置顶 + 工人 + 一键新开 AI CLI）+ 右侧宽敞详情。
+struct CollabView: View {
+  @State private var collab = Collab.shared
+  @State private var configStore = ConfigStore.shared
+
+  private var visibleTabs: [CollabTab] {
+    configStore.config.multiAgentCollab ? CollabTab.allCases : [.live, .chat, .history]
+  }
+
+  var body: some View {
+    Group {
+      switch collab.view {
+      case .live: CollabLiveView()
+      case .chat: GroupChatView()
+      case .board: configStore.config.multiAgentCollab ? AnyView(TaskBoardView()) : AnyView(CollabLiveView())
+      case .history: EventHistoryView()
+      }
+    }
+    .environment(collab)
+    .toolbar {
+      ToolbarItem(placement: .principal) {
+        Picker("视图", selection: $collab.view) {
+          ForEach(visibleTabs) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+        .frame(width: configStore.config.multiAgentCollab ? 244 : 186)
+      }
+      ToolbarItemGroup {
+        if collab.refreshing { ProgressView().controlSize(.small) }
+        Button { Task { await collab.refresh() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
+          .help("立刻读一遍（平时窗口开着时每 8 秒自动读）")
+        Button { Terminal.open(AgentPaths.base) } label: { Label("底座", systemImage: "folder") }
+          .help("打开 ~/.haiyin（成员名单、事件记录、haiyin）")
+      }
+    }
+    .task { await collab.loop() }
+    .onChange(of: configStore.config.multiAgentCollab) { _, enabled in
+      if !enabled && collab.view == .board {
+        collab.view = .live
+      }
+    }
+    .onAppear {
+      if let tName = UserDefaults.standard.string(forKey: "openCollabTab"),
+         let t = CollabTab(rawValue: tName) {
+        if t == .board && !configStore.config.multiAgentCollab {
+          collab.view = .live
+        } else {
+          collab.view = t
+        }
+      } else if collab.view == .board && !configStore.config.multiAgentCollab {
+        collab.view = .live
+      }
+    }
+  }
+}
+
+/// 传给新建 AI CLI 弹窗的初始上下文
+struct NewAgentContext: Identifiable {
+  let id = UUID()
+  var project: String?
+  var path: String
+  /// 预填的工具和角色（nil 时按弹窗默认：Claude · 大脑）
+  var tool: String? = nil
+  var role: AgentRole? = nil
+}
+
+// MARK: - 总览（紧凑列表 + 宽敞大详情）
+
+struct SessionPages {
+  enum Group: Hashable {
+    case project(String)
+    case special(String)
+  }
+
+  private let size = 10
+  private var extra: [Group: Int] = [:]
+
+  func limit(for group: Group, online: Int) -> Int {
+    max(size, online) + extra[group, default: 0]
+  }
+
+  mutating func loadMore(_ group: Group) {
+    extra[group, default: 0] += size
+  }
+}
+
+struct CollabLiveView: View {
+  @Environment(Collab.self) private var collab
+  @Environment(Haiyin.self) private var desk
+  @State private var configStore = ConfigStore.shared
+  @State private var pages = SessionPages()
+  /// 左栏底部「归档群 (N)」折叠开关（默认折叠）
+  @State private var archivedChatsExpanded = false
+  /// 群聊列表（T102：顶部「AI 群」只列全局「AI 群」与独立「微信流」，旧群折叠到底部「归档群 (N)」）
+  private var chats: ChatThreadsModel { ChatThreadsModel.shared }
+  /// 右键「删除群…」后等确认的群
+  @State private var pendingDelete: ChatStore.ChatThread?
+  @State private var deleteError: String?
+
+  /// 左栏顶部「AI 群」：只列全局「AI 群」和独立「微信流」
+  private var chatList: [ChatStore.ChatThread] {
+    if let fp = collab.focusedProject {
+      if ChatStore.isWechatflowRoom(fp) {
+        return chats.wechatflowThread.map { [$0] } ?? []
+      }
+      return chats.globalThread.map { [$0] } ?? []
+    }
+    return chats.activeThreads
+  }
+
+  /// 左栏底部折叠的「归档群 (N)」：旧项目群、旧跨项目群、旧私聊
+  private var archivedChatList: [ChatStore.ChatThread] {
+    if let fp = collab.focusedProject {
+      return chats.archivedThreads.filter { $0.project == fp }
+    }
+    return chats.archivedThreads
+  }
+
+  private var recentRows: [AgentRow] {
+    visibleRows.sorted(by: AgentRow.sidebarOrder)
+  }
+
+  /// 跨项目全局大脑（仅多 AI 协作模式且不归属任何具体工作区时才单列在顶部）
+  private var globalBrains: [AgentRow] {
+    guard configStore.config.multiAgentCollab else { return [] }
+    return recentRows.filter { $0.isBrain && $0.project.isEmpty }
+  }
+  /// 不在已配置工作区下且不是全局大脑的其他 iTerm 分屏
+  private var others: [AgentRow] {
+    if configStore.config.multiAgentCollab {
+      return recentRows.filter { !$0.isBrain && $0.conf == nil && $0.project.isEmpty }
+    }
+    return recentRows.filter { $0.project.isEmpty }
+  }
+  /// 当前视图范围内的所有成员（聚焦单项目时只统计该项目）
+  private var visibleRows: [AgentRow] {
+    if let p = collab.focusedProject {
+      return collab.rows.filter { $0.project == p }
+    }
+    return collab.rows
+  }
+
+  /// 当前有会话行且属于已配置（若配置了工作区）、未被隐藏的工作区，用于持久化常驻左栏
+  private var projectsToRemember: [String] {
+    let active = Set(collab.rows.map(\.project).filter { !$0.isEmpty })
+    let hidden = Set(configStore.config.hiddenProjects)
+    let configured = Set(configStore.config.workspaces.map(\.name))
+    return collab.projects.filter { p in
+      active.contains(p) && !hidden.contains(p) && (configured.isEmpty || configured.contains(p))
+    }
+  }
+
+  private var errorCount: Int { visibleRows.filter { $0.state == .error }.count }
+  private var workingCount: Int { visibleRows.filter { $0.state == .working }.count }
+  private var waitingCount: Int { visibleRows.filter { $0.state == .waiting }.count }
+  private var doneCount: Int { visibleRows.filter { $0.state == .done }.count }
+
+  var body: some View {
+    HSplitView {
+      leftList
+        .frame(
+          minWidth: ChatLayout.sidebarMinWidth,
+          idealWidth: ChatLayout.sidebarIdealWidth,
+          maxWidth: ChatLayout.sidebarMaxWidth
+        )
+
+      rightDetail
+        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+    }
+    // 每 10 秒读一次本地额度文件（只读，不联网）
+    .task { await LiveQuota.shared.loop() }
+    .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+      guard let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !env.isEmpty else { return }
+      archivedChatsExpanded = UserDefaults.standard.bool(forKey: "previewArchivedExpanded")
+    }
+    .alert(
+      "删除群「\(pendingDelete?.title ?? "")」？",
+      isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+      presenting: pendingDelete
+    ) { t in
+      Button("移到回收站", role: .destructive) { trash(t) }
+      Button("取消", role: .cancel) {}
+    } message: { t in
+      Text(chats.deleteMessage(t, onlineCount: chats.memberRows(of: t, in: collab.rows).filter { $0.state != .missing }.count))
+    }
+    .alert(
+      "删除群失败",
+      isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })
+    ) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(deleteError ?? "")
+    }
+    // 时间线「到 AI 讨论里看」：先选中项目群，定位消息交给群聊自己做
+    .onChange(of: desk.pendingChatJump, initial: true) { _, _ in openPendingChat() }
+    .onChange(of: chats.version) { _, _ in openPendingChat() }
+    .onChange(of: collab.rows.map(\.id), initial: true) { _, ids in
+      // 若聚焦的项目已无任何成员，自动退回全部项目
+      if let fp = collab.focusedProject, !collab.projects.contains(fp) && !ids.isEmpty {
+        collab.focusedProject = nil
+      }
+      if let sel = collab.selected, ids.contains(sel) { return }
+      collab.selected = recentRows.first?.id
+    }
+    .onChange(of: projectsToRemember, initial: true) { _, names in
+      guard !names.isEmpty else { return }
+      configStore.rememberSidebarProjects(names)
+    }
+  }
+
+  private var leftList: some View {
+    VStack(spacing: 0) {
+      summaryHeader
+        .zIndex(30)
+
+      // 顶部极简「新建 AI 会话」入口（对齐 Codex / ChatGPT 桌面端左侧「新聊天」）
+      Button {
+        let p = collab.focusedProject ?? collab.projects.first
+        let dir = p.map { collab.projectDirectory(for: $0) }
+          ?? configStore.config.workspaces.first?.fullPath
+          ?? Paths.home
+        desk.openNewSession(project: p, path: dir)
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: "square.and.pencil")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.secondary)
+          Text("新建 AI 会话")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.primary)
+          Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.subtleFill))
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .padding(.horizontal, 10)
+      .padding(.bottom, 8)
+
+      Rectangle().fill(DS.divider).frame(height: 1)
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 6) {
+          if !chats.pendingAsks.isEmpty {
+            Button {
+              desk.chatThread = nil
+              desk.showingAsks = true
+            } label: {
+              HStack(spacing: 9) {
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(Color.accentColor)
+                Text("等你拍板").font(.headline)
+                Spacer()
+                Text("\(chats.pendingAsks.count)").font(.caption.bold())
+                  .foregroundStyle(Color.accentColor)
+                  .padding(.horizontal, 7).padding(.vertical, 2)
+                  .background(Color.accentColor.opacity(0.13), in: Capsule())
+              }
+              .padding(10)
+              .background(desk.showingAsks ? Color.accentColor.opacity(0.1) : Color.clear,
+                          in: RoundedRectangle(cornerRadius: 9))
+              .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+          }
+          if let e = collab.data.snapError { Banner(text: e) }
+
+          if collab.lastRefresh == nil && collab.rows.isEmpty {
+            HStack(spacing: 8) {
+              ProgressView().controlSize(.small)
+              Text("正在读取 iTerm 分屏…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+          }
+
+          if let fp = collab.focusedProject {
+            // 单工作区聚焦视图：顶上是这个项目的群，下面是它的会话
+            if showChatSection {
+              chatGroupSection
+              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+            }
+            let ms = recentRows
+            projectSection(fp, members: ms, focused: true)
+          } else {
+            if !globalBrains.isEmpty {
+              flatGroup(title: "全局调度", subtitle: nil, icon: "brain.head.profile", iconColor: .orange, members: globalBrains)
+            }
+
+            if showChatSection {
+              if !globalBrains.isEmpty {
+                Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+              }
+              chatGroupSection
+              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+            }
+
+            let groups = Dictionary(grouping: recentRows, by: \.project)
+            let hidden = Set(configStore.config.hiddenProjects)
+            let sidebarUnion = Set(collab.projects.filter { groups[$0] != nil })
+              .union(configStore.config.sidebarProjects)
+              .filter { !hidden.contains($0) }
+            let projects = Self.projectOrder(
+              Array(sidebarUnion),
+              manual: configStore.config.sidebarOrder,
+              displayName: { configStore.config.projectLabel($0) }
+            )
+            workspaceSectionHeader(currentSidebar: Set(projects))
+            if projects.isEmpty {
+              Button {
+                addWorkspaceFolder()
+              } label: {
+                HStack(spacing: 6) {
+                  Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 12, weight: .medium))
+                  Text("添加工作区文件夹")
+                    .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(
+                  RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.08))
+                )
+                .overlay(
+                  RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+              }
+              .buttonStyle(.plain)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 4)
+            } else {
+              ForEach(Array(projects.enumerated()), id: \.element) { idx, p in
+                if idx > 0 {
+                  Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+                }
+                projectSection(p, members: groups[p] ?? [], focused: false, order: projects, index: idx)
+              }
+            }
+
+            if !others.isEmpty {
+              if !projects.isEmpty || !globalBrains.isEmpty {
+                Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+              }
+              flatGroup(title: "其他会话", subtitle: nil, icon: "terminal", iconColor: .secondary, members: others)
+            }
+
+            if !archivedChatList.isEmpty {
+              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+              archivedGroupSection
+            }
+          }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+      }
+    }
+    .background(DS.listBg)
+  }
+
+  private var summaryHeader: some View {
+    HStack(spacing: 8) {
+      if collab.focusedProject != nil {
+        Button {
+          withAnimation(.easeInOut(duration: 0.16)) { collab.focusProject(nil) }
+        } label: {
+          HStack(spacing: 3) {
+            Image(systemName: "chevron.left")
+              .font(.system(size: 10.5, weight: .semibold))
+            Text("全部工作区")
+              .font(.caption.weight(.medium))
+          }
+          .foregroundStyle(Color.accentColor)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("返回全部工作区列表")
+
+        Rectangle().fill(DS.divider).frame(width: 1, height: 12)
+      }
+
+      if errorCount > 0 {
+        HStack(spacing: 4) {
+          Circle().fill(AgentState.error.color).frame(width: 6, height: 6)
+          Text("\(errorCount) error").font(.caption.weight(.semibold)).foregroundStyle(AgentState.error.color)
+        }
+      }
+      if workingCount > 0 {
+        HStack(spacing: 4) {
+          Circle().fill(AgentState.working.color).frame(width: 6, height: 6)
+          Text("\(workingCount) working").font(.caption.weight(.medium)).foregroundStyle(AgentState.working.color)
+        }
+      }
+      if waitingCount > 0 {
+        HStack(spacing: 4) {
+          Circle().fill(AgentState.waiting.color).frame(width: 6, height: 6)
+          Text("\(waitingCount) waiting").font(.caption.weight(.medium)).foregroundStyle(AgentState.waiting.color)
+        }
+      }
+      if doneCount > 0 {
+        HStack(spacing: 4) {
+          Circle().fill(AgentState.done.color).frame(width: 6, height: 6)
+          Text("\(doneCount) done").font(.caption.weight(.medium)).foregroundStyle(AgentState.done.color)
+        }
+      }
+      if errorCount == 0 && workingCount == 0 && waitingCount == 0 && doneCount == 0 {
+        Text(visibleRows.isEmpty ? "无活动标签" : "idle")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
+      Spacer()
+
+      if let t = collab.lastRefresh {
+        Text(t.formatted(date: .omitted, time: .shortened))
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.tertiary)
+          .help("读于 \(t.formatted(date: .omitted, time: .standard)) · 窗口开着每 5 秒刷新")
+      }
+
+      Button {
+        configStore.config.onlyShowConfiguredWorkspaces.toggle()
+        configStore.save()
+        collab.rebuildVisibleRows()
+      } label: {
+        Image(systemName: configStore.config.onlyShowConfiguredWorkspaces ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+          .font(.system(size: 12.5))
+          .foregroundStyle(configStore.config.onlyShowConfiguredWorkspaces ? Color.accentColor : .secondary)
+          .frame(width: 20, height: 20)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .instantTooltip(
+        configStore.config.onlyShowConfiguredWorkspaces
+          ? "只看已添加工作区（点击显示全部）"
+          : "显示全部会话（点击只看已添加工作区）",
+        placement: .bottomTrailing
+      )
+    }
+    .padding(.horizontal, 12)
+    .padding(.top, 10)
+    .padding(.bottom, 8)
+    .background(DS.listBg)
+  }
+
+  private func projectSection(
+    _ project: String,
+    members ms: [AgentRow],
+    focused: Bool,
+    order: [String] = [],
+    index: Int = 0
+  ) -> some View {
+    let online = ms.filter { $0.state != .missing }
+    let errored = online.filter { $0.state == .error }.count
+    let working = online.filter { $0.state == .working }.count
+    let waiting = online.filter { $0.state == .waiting }.count
+    let done = online.filter { $0.state == .done }.count
+    let countText = working > 0 ? "\(working)/\(ms.count)" : "\(ms.count)"
+    let dir = collab.projectDirectory(for: project)
+    let collapsed = !focused && collab.collapsedProjects.contains(project)
+    let canMoveUp = !focused && index > 0 && index < order.count
+    let canMoveDown = !focused && index >= 0 && index + 1 < order.count
+    let hasCustomOrder = !configStore.config.sidebarOrder.isEmpty
+    let canRemoveFromSidebar = !focused && ms.isEmpty
+    return VStack(alignment: .leading, spacing: 2) {
+      ProjectHeaderRow(
+        project: project,
+        fullDir: dir,
+        pathText: Paths.pretty(dir),
+        countText: countText,
+        offlineCount: ms.filter { $0.state == .missing && $0.conf != nil }.count,
+        hasWorking: working > 0,
+        badgeDotColor: errored > 0 ? AgentState.error.color : (waiting > 0 ? AgentState.waiting.color : (done > 0 ? AgentState.done.color : nil)),
+        collapsed: collapsed,
+        focused: focused,
+        canMoveUp: canMoveUp,
+        canMoveDown: canMoveDown,
+        hasCustomOrder: hasCustomOrder,
+        canRemoveFromSidebar: canRemoveFromSidebar,
+        onToggleCollapse: {
+          withAnimation(.easeInOut(duration: 0.16)) { collab.toggleCollapse(project) }
+        },
+        onFocus: {
+          withAnimation(.easeInOut(duration: 0.16)) { collab.focusProject(project) }
+        },
+        onCleanOffline: {
+          collab.removeOfflineMembers(in: project)
+        },
+        onMoveUp: {
+          guard index > 0, index < order.count else { return }
+          var next = order
+          next.swapAt(index - 1, index)
+          configStore.setSidebarOrder(next)
+        },
+        onMoveDown: {
+          guard index >= 0, index + 1 < order.count else { return }
+          var next = order
+          next.swapAt(index, index + 1)
+          configStore.setSidebarOrder(next)
+        },
+        onRemoveFromSidebar: {
+          configStore.removeFromSidebar(project)
+        },
+        onResetOrder: {
+          configStore.setSidebarOrder([])
+        }
+      )
+
+      if !collapsed {
+        if ms.isEmpty {
+          Text("这个工作区还没有打开的会话")
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        } else {
+          sessionRows(ms, group: .project(project))
+        }
+      }
+    }
+  }
+
+  private func flatGroup(title: String, subtitle: String?, icon: String, iconColor: Color, members ms: [AgentRow]) -> some View {
+    return VStack(alignment: .leading, spacing: 2) {
+      HStack(alignment: .center, spacing: 8) {
+        Image(systemName: icon)
+          .font(.system(size: 13.5, weight: .medium))
+          .foregroundStyle(iconColor)
+          .frame(width: 22, height: 22, alignment: .center)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.primary)
+          if let subtitle {
+            Text(subtitle).font(.system(size: 10)).foregroundStyle(.tertiary)
+          }
+        }
+        Spacer()
+        Text("\(ms.count)")
+          .font(.system(size: 11).monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+
+      sessionRows(ms, group: .special(title))
+    }
+  }
+
+  @ViewBuilder
+  private func sessionRows(_ rows: [AgentRow], group: SessionPages.Group) -> some View {
+    // 列表已按在线优先排序，分页只截断离线部分。
+    let online = rows.prefix { $0.state != .missing }.count
+    let visible = rows.prefix(pages.limit(for: group, online: online))
+    ForEach(visible) { AgentListRow(row: $0) }
+    if visible.count < rows.count {
+      Button {
+        pages.loadMore(group)
+      } label: {
+        HStack(spacing: 5) {
+          Image(systemName: "chevron.down").font(.caption2)
+          Text("加载更多（剩余 \(rows.count - visible.count) 条）").font(.caption)
+        }
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    }
+  }
+
+  /// 左栏两段（群聊 / 工作区）的标题：同一种灰色小字，平级（12-14 站长定，不带数字）
+  private func sectionLabel(_ title: String) -> some View {
+    Text(title)
+      .font(.system(size: 11, weight: .medium))
+      .foregroundStyle(.tertiary)
+      .padding(.horizontal, 10)
+      .padding(.top, 4)
+      .padding(.bottom, 1)
+  }
+
+  /// 左栏「工作区」标题行：右侧直接提供 + 入口（选新文件夹，或把已配置但暂未显示的工作区放回左栏）
+  @ViewBuilder
+  private func workspaceSectionHeader(currentSidebar: Set<String>) -> some View {
+    let availableExisting = configStore.config.workspaces.filter { !currentSidebar.contains($0.name) }
+    HStack(spacing: 6) {
+      Text("工作区")
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.tertiary)
+      Spacer()
+      if availableExisting.isEmpty {
+        Button {
+          addWorkspaceFolder()
+        } label: {
+          Image(systemName: "plus")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 20, height: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("添加工作区文件夹")
+      } else {
+        Menu {
+          Button {
+            addWorkspaceFolder()
+          } label: {
+            Label("选择新文件夹…", systemImage: "folder.badge.plus")
+          }
+          Divider()
+          Section("已配置的工作区") {
+            ForEach(availableExisting) { ws in
+              Button {
+                configStore.addWorkspace(ws, showInSidebar: true)
+                collab.collapsedProjects.remove(ws.name)
+                desk.reload()
+              } label: {
+                Label(configStore.config.projectLabel(ws.name), systemImage: ws.icon ?? "folder.fill")
+              }
+            }
+          }
+        } label: {
+          Image(systemName: "plus")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 20, height: 20)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("添加工作区")
+      }
+    }
+    .padding(.leading, 10)
+    .padding(.trailing, 6)
+    .padding(.top, 4)
+    .padding(.bottom, 1)
+  }
+
+  private func addWorkspaceFolder() {
+    guard let chosen = chooseFiles(directories: true, files: false, multiple: true) else { return }
+    let palette = ["blue", "teal", "indigo", "orange", "purple", "green", "pink"]
+    for dir in chosen {
+      let pretty = Paths.pretty(dir)
+      let name = URL(fileURLWithPath: dir).lastPathComponent
+      let color = palette[ConfigStore.shared.config.workspaces.count % palette.count]
+      let item = HaiyinProject(
+        name: name,
+        path: pretty,
+        note: nil,
+        icon: FileManager.default.fileExists(atPath: dir + "/.git") ? "chevron.left.forwardslash.chevron.right" : "folder.fill",
+        color: color,
+        pinned: false
+      )
+      ConfigStore.shared.addWorkspace(item, showInSidebar: true)
+      collab.collapsedProjects.remove(name)
+    }
+    desk.reload()
+  }
+
+  // MARK: - 群聊（T102：全局「AI 群」+ 独立「微信流」，旧群折叠到底部「归档群 (N)」）
+
+  private var chatGroupSection: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      sectionLabel("AI 群")
+      if chatList.isEmpty {
+        if !chats.isLoading {
+          Text("AI 第一次用 haiyin say 发言后，「AI 群」会自动出现在这里")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+        }
+      } else {
+        ForEach(chatList) { t in
+          let title: String? = t.isGlobal ? ChatStore.globalRoomTitle : (t.isWechatflow ? "微信流" : nil)
+          threadRow(t, title: title)
+        }
+      }
+    }
+  }
+
+  private var archivedGroupSection: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      foldDisclosureButton(
+        title: "归档群 (\(archivedChatList.count))",
+        expanded: archivedChatsExpanded,
+        helpText: archivedChatsExpanded ? "收起只读归档的旧群聊" : "展开查看 \(archivedChatList.count) 个只读归档旧群"
+      ) {
+        withAnimation(.easeInOut(duration: 0.16)) {
+          archivedChatsExpanded.toggle()
+        }
+      }
+      if archivedChatsExpanded {
+        ForEach(archivedChatList) { threadRow($0, archived: true) }
+      }
+    }
+  }
+
+  private func foldDisclosureButton(
+    title: String,
+    expanded: Bool,
+    helpText: String,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      HStack(spacing: 5) {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+          .font(.system(size: 8.5, weight: .semibold))
+          .foregroundStyle(.tertiary)
+          .frame(width: 10)
+        Text(title)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(.secondary)
+        Spacer(minLength: 4)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
+      .background(
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(expanded ? DS.subtleFill : Color.clear)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(helpText)
+  }
+
+  /// 「AI 群」段是否显示：有活跃群就显示；开了多 AI 协作时即使还没建也显示（空着给提示），免得换机后以为功能没了
+  private var showChatSection: Bool {
+    !chatList.isEmpty || configStore.config.multiAgentCollab
+  }
+
+  private func threadRow(_ t: ChatStore.ChatThread, title: String? = nil, archived: Bool = false) -> some View {
+    let showing = desk.chatThread == t.id
+    let rows = chats.memberRows(of: t, in: collab.rows)
+    return ThreadListRow(
+      thread: t,
+      preview: chats.previews[t.id] ?? "暂无发言",
+      visual: MemberVisual.forThread(t),
+      selected: showing,
+      unread: showing ? 0 : (archived ? 0 : (chats.unread[t.id] ?? 0)),
+      hasError: archived ? false : rows.contains { $0.state == .error },
+      hasWaiting: archived ? false : rows.contains { $0.state == .waiting },
+      titleOverride: title,
+      archived: archived,
+      iconSize: 26
+    ) {
+      desk.chatThread = t.id
+    }
+    .contextMenu {
+      Button("导出为 Markdown", systemImage: "square.and.arrow.up") {
+        desk.chatThread = t.id
+        chats.export(t)
+      }
+      .disabled(chats.exporting)
+      Divider()
+      Button("删除群…", role: .destructive) { pendingDelete = t }
+    }
+  }
+
+  private func trash(_ t: ChatStore.ChatThread) {
+    Task {
+      if desk.chatThread == t.id { desk.chatThread = nil }
+      if let err = await chats.trash(t) { deleteError = err.localizedDescription }
+    }
+  }
+
+  private func openPendingChat() {
+    guard let req = desk.pendingChatJump, !chats.isLoading else { return }
+    let target: ChatStore.ChatThread? = {
+      if let mid = req.messageID, mid.hasPrefix("group|\(ChatStore.globalRoomName)|") {
+        return chats.globalThread
+      }
+      if ChatStore.isGlobalRoomAlias(req.project) {
+        return chats.globalThread
+      }
+      if ChatStore.isWechatflowRoom(req.project) {
+        return chats.wechatflowThread
+      }
+      return chats.projectThread(req.project)
+        ?? chats.threads.first(where: { $0.title == req.project })
+        ?? chats.globalThread
+    }()
+    guard let target else {
+      desk.pendingChatJump = nil
+      return
+    }
+    if target.isArchived { archivedChatsExpanded = true }
+    if desk.chatThread != target.id { desk.chatThread = target.id }
+  }
+
+  private var rightDetail: some View {
+    Group {
+      if desk.showingAsks {
+        PendingAsksView()
+      } else if desk.chatThread != nil {
+        GroupChatView()
+      } else if let r = collab.row {
+        AgentDetail(row: r).id(r.id)
+      } else {
+        ContentUnavailableView("选择一个会话", systemImage: "bubble.left.and.bubble.right",
+                               description: Text("在左侧点击任意会话查看对话与交付内容"))
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(DS.readingPane)
+  }
+}
+
+/// 工作区分组头：点击展开/收起；点右侧 + 居中弹出「新建 AI 会话」面板（选 AI+账号 → 设角色 → 回车即开）
+private struct ProjectHeaderRow: View {
+  @Environment(Collab.self) private var collab
+  @Environment(Haiyin.self) private var desk
+  var project: String
+  var fullDir: String
+  var pathText: String
+  var countText: String
+  var offlineCount: Int
+  var hasWorking: Bool
+  var badgeDotColor: Color?
+  var collapsed: Bool
+  var focused: Bool
+  var canMoveUp: Bool = false
+  var canMoveDown: Bool = false
+  var hasCustomOrder: Bool = false
+  var canRemoveFromSidebar: Bool = false
+  var onToggleCollapse: () -> Void
+  var onFocus: () -> Void
+  var onCleanOffline: () -> Void
+  var onMoveUp: () -> Void = {}
+  var onMoveDown: () -> Void = {}
+  var onRemoveFromSidebar: () -> Void = {}
+  var onResetOrder: () -> Void = {}
+  @State private var hover = false
+
+  /// 和群聊里同一个项目用同一个图标、同一个颜色
+  private var visual: MemberVisual {
+    if let ws = ConfigStore.shared.config.workspaces.first(where: { $0.name == project }) {
+      return MemberVisual(symbol: ws.icon ?? "folder.fill", tint: Color.named(ws.color ?? "indigo"))
+    }
+    return MemberVisual(symbol: "folder.fill", tint: .indigo)
+  }
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 0) {
+      // 点击左侧箭头 + 文件夹 + 项目名 + 路径：默认收起 / 展开
+      Button {
+        if !focused { onToggleCollapse() }
+      } label: {
+        HStack(alignment: .center, spacing: 0) {
+          // 12-14 站长定：图标和颜色跟群聊里同一个项目一致，名字轻一档，只当分组标题
+          HStack(spacing: 3) {
+            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+              .font(.system(size: 8, weight: .bold))
+              .foregroundStyle(.tertiary)
+              .frame(width: 12, height: 24)
+              .opacity(focused ? 0 : 1)
+            Image(systemName: visual.symbol)
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(visual.tint)
+              .frame(width: 18, height: 24)
+          }
+          .padding(.leading, 2)
+
+          HStack(alignment: .center, spacing: 5) {
+            Text(ProjectLabel.text(project))
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+            if hasWorking || badgeDotColor != nil {
+              Circle()
+                .fill(hasWorking ? AgentState.working.color : (badgeDotColor ?? .clear))
+                .frame(width: 5, height: 5)
+            }
+            Spacer(minLength: 4)
+          }
+          .padding(.leading, 5)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(focused)
+      .help(focused ? pathText : (collapsed ? "展开 \(project)" : "收起 \(project)"))
+
+      // 右侧：独立进入单项目按钮 + 状态计数 + + 按钮
+      HStack(spacing: 4) {
+        if !focused && hover {
+          Button(action: onFocus) {
+            Image(systemName: "arrow.right.circle")
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+              .frame(width: 20, height: 20)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .instantTooltip("只看 \(project) 的会话", placement: .bottomTrailing)
+        }
+
+        if hover {
+          Text(countText)
+            .font(.system(size: 11, weight: hasWorking ? .semibold : .regular).monospacedDigit())
+            .foregroundStyle(hasWorking ? AgentState.working.color : Color.secondary)
+            .help(hasWorking ? "工作中 / 会话总数" : "会话总数")
+        }
+
+        if hover {
+          Button {
+            desk.openNewSession(project: project, path: fullDir)
+          } label: {
+            Image(systemName: "plus")
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+              .frame(width: 22, height: 22)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .instantTooltip("在 \(project) 新开 AI 会话", placement: .bottomTrailing)
+        }
+      }
+      .frame(height: 24)
+      .padding(.trailing, 8)
+    }
+    .padding(.vertical, 2)
+    .background(
+      RoundedRectangle(cornerRadius: 7, style: .continuous)
+        .fill(!focused && hover ? DS.hoverFill : Color.clear)
+    )
+    .onHover { hover = $0 }
+    .contextMenu {
+      if !focused {
+        Button { onToggleCollapse() } label: { Label(collapsed ? "展开会话" : "收起会话", systemImage: collapsed ? "chevron.down" : "chevron.right") }
+        Button { onFocus() } label: { Label("进入 \(project)（只看此项目）", systemImage: "arrow.right.circle") }
+        Divider()
+        Button { onMoveUp() } label: { Label("上移", systemImage: "arrow.up") }
+          .disabled(!canMoveUp)
+        Button { onMoveDown() } label: { Label("下移", systemImage: "arrow.down") }
+          .disabled(!canMoveDown)
+        if hasCustomOrder {
+          Button { onResetOrder() } label: { Label("恢复字母顺序", systemImage: "textformat.abc") }
+        }
+        if canRemoveFromSidebar {
+          Divider()
+          Button { onRemoveFromSidebar() } label: { Label("从左栏移除", systemImage: "minus.circle") }
+        }
+        Divider()
+      }
+      Button { Terminal.open(Paths.expand(pathText)) } label: { Label("在访达打开目录", systemImage: "folder") }
+      if offlineCount > 0 {
+        Divider()
+        Button(role: .destructive) { onCleanOffline() } label: {
+          Label("清理离线会话（\(offlineCount) 个）", systemImage: "trash")
+        }
+      }
+    }
+  }
+}
+
+/// 左侧列表中的单个紧凑成员条目（支持右键切换身份）
+private struct AgentListRow: View {
+  @Environment(Collab.self) private var collab
+  @Environment(Haiyin.self) private var desk
+  var row: AgentRow
+  @State private var configStore = ConfigStore.shared
+  @State private var hover = false
+  @AppStorage("sessionInspectorVisible") private var inspectorOpen = true
+
+  private var multiCollab: Bool { configStore.config.multiAgentCollab }
+
+  private var selected: Bool { collab.selected == row.id && desk.chatThread == nil && !desk.showingAsks }
+  private var cardOpen: Bool { selected && collab.sessionMemberCard && inspectorOpen }
+
+  /// 右栏换成这个人的成员信息卡（T28）；已经开着就收回会话概览
+  private func toggleCard() {
+    withAnimation(.easeOut(duration: 0.16)) {
+      if cardOpen {
+        collab.sessionMemberCard = false
+      } else {
+        collab.selected = row.id
+        desk.chatThread = nil
+        collab.sessionMemberCard = true
+        inspectorOpen = true
+      }
+    }
+  }
+
+  /// 副本会话的悬停说明：「项目 · 任务 · 分支」+ 副本目录
+  private var worktreeHelp: String? {
+    guard let wt = row.worktree else { return nil }
+    let project = row.project.isEmpty ? wt.project : row.project
+    return "在副本里干活：\(project) · \(wt.label)\n\(Paths.pretty(wt.worktreeRoot))"
+  }
+
+  /// 第 1 行跟在名称后的简短描述（任务标题 / 步骤 / 摘要）
+  private var inlineDesc: String? {
+    if let t = row.task {
+      return collab.taskTitle(t, project: row.project)
+    }
+    if row.unrecognized {
+      return row.unrecognizedHint
+    }
+    if let l = row.lastLine, !l.isEmpty, row.state != .missing {
+      return l
+    }
+    if let p = row.session?.prompt, row.session?.clearedAt == nil, !p.isEmpty {
+      return p
+    }
+    return nil
+  }
+
+  /// 第 2 行：优先展示「时长 · 上下文 · 共 xxx」；没会话统计时回退显示端口/分屏/路径
+  private var secondLine: (isMetrics: Bool, text: String)? {
+    if let st = row.session?.stats {
+      var parts: [String] = []
+      if let d = st.duration(working: row.state == .working) {
+        parts.append(SessionStats.formatDuration(d))
+      }
+      if st.contextTokens > 0 {
+        parts.append("上下文 " + SessionStats.formatTokens(st.contextTokens))
+      }
+      if st.totalTokens > 0 {
+        parts.append("共 " + SessionStats.formatTokens(st.totalTokens))
+      }
+      if !parts.isEmpty {
+        return (true, parts.joined(separator: " · "))
+      }
+    }
+    var meta: [String] = []
+    if let p = row.pane { meta.append("分屏 \(p.coordinate)") }
+    if multiCollab, let port = row.conf?.port { meta.append(":" + String(port)) }
+    let fallback = meta.isEmpty ? Paths.pretty(row.path) : meta.joined(separator: " · ")
+    return fallback.isEmpty ? nil : (false, fallback)
+  }
+
+  var body: some View {
+    let profile = collab.accountProfile(for: row)
+    let visual = MemberVisual.forAgentRow(row, multiCollab: multiCollab)
+    let collabRole = MemberVisual.collabRole(for: row, multiCollab: multiCollab)
+    Button {
+      // 第一次点选中这个会话；再点一次已选中的行，右栏在会话概览和成员信息卡之间切换（T28）
+      if selected {
+        toggleCard()
+      } else {
+        collab.selected = row.id
+        desk.chatThread = nil
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(alignment: .center, spacing: 9) {
+          Button(action: toggleCard) {
+            MemberAvatar(visual: visual, size: 26)
+          }
+          .buttonStyle(MemberTapStyle(active: cardOpen, cornerRadius: 9))
+          .help(cardOpen ? "收起成员信息卡" : "看 \(row.title) 的成员信息卡")
+
+          VStack(alignment: .leading, spacing: 2.5) {
+            // 第 1 行：名称（一律 .primary）+ 角色标签 + 右侧状态
+            HStack(alignment: .center, spacing: 5) {
+              Text(row.title)
+                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .layoutPriority(2)
+
+              if collabRole != .worker, let label = MemberVisual.roleLabel(collabRole) {
+                RoleTag(label: label, tint: visual.tint)
+                  .fixedSize()
+                  .layoutPriority(2)
+              }
+
+              Spacer(minLength: 4)
+              trailingTag
+                .layoutPriority(2)
+            }
+
+            // 第 2 行：任务/副本胶囊 + 简短描述/指标 + 紧凑额度（适配 ~248pt 窄栏）
+            HStack(spacing: 4) {
+              if multiCollab, let t = row.task {
+                HStack(spacing: 2) {
+                  if row.worktree?.task == t {
+                    Image(systemName: "arrow.triangle.branch")
+                      .font(.system(size: 8, weight: .semibold))
+                  }
+                  Text(t)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 0.5)
+                .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(Color.accentColor.opacity(0.11)))
+                .help(worktreeHelp ?? "任务 \(t)")
+                .layoutPriority(2)
+              } else if let wt = row.worktree {
+                HStack(spacing: 2) {
+                  Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 8, weight: .semibold))
+                  Text(wt.task ?? wt.branch ?? "副本")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 0.5)
+                .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(DS.subtleFill))
+                .help(worktreeHelp ?? "副本")
+                .layoutPriority(1)
+              }
+
+              if row.state == .error, let ed = row.errorDetail, !ed.isEmpty {
+                Text(ed)
+                  .font(.system(size: 10.5, weight: .medium))
+                  .foregroundStyle(AgentState.error.color)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+                  .help(ed)
+              } else if let desc = inlineDesc {
+                Text(desc)
+                  .font(.system(size: 10.5))
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              } else if let second = secondLine {
+                Text(second.text)
+                  .font(.system(size: 10).monospacedDigit())
+                  .foregroundStyle(.tertiary)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              }
+
+              Spacer(minLength: 2)
+
+              if ConfigStore.shared.config.showUsageInSidebar,
+                 let quota = LiveQuota.shared.info(for: row, profile: profile) {
+                QuotaTag(info: quota, compact: true)
+                  .help(quota.tooltip)
+                  .layoutPriority(2)
+              }
+            }
+          }
+        }
+
+        // 第 3 行（有步骤清单时显示；已下线且全部完成则隐藏）：细蓝色进度条 +「4/5 · 进行中那步的标题」（T72 / T126）
+        if let plan = row.session?.steps, plan.totalCount > 0, !(row.state == .missing && plan.isAllCompleted) {
+          VStack(alignment: .leading, spacing: 3) {
+            StepProgressBar(progress: plan.progress, height: 2.5)
+            HStack(spacing: 4) {
+              Text("\(plan.completedCount)/\(plan.totalCount)")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(DS.stepBlue)
+              if let active = plan.activeStepTitle, !active.isEmpty {
+                Text("·")
+                  .font(.system(size: 10))
+                  .foregroundStyle(.tertiary)
+                Text(active)
+                  .font(.system(size: 10))
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              }
+              Spacer(minLength: 0)
+            }
+          }
+          .padding(.top, 1)
+          .help("步骤进度 \(plan.summaryText)")
+        }
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 6)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(selected ? DS.selectedFill : (hover ? DS.hoverFill : Color.clear))
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hover = $0 }
+    .contextMenu {
+      Button(action: toggleCard) {
+        Label(cardOpen ? "收起成员信息卡" : "看成员信息卡", systemImage: "person.text.rectangle")
+      }
+      Divider()
+      if multiCollab {
+        ForEach(AgentRole.selectable, id: \.self) { role in
+          Button { collab.setRole(row, to: role) } label: {
+            Label(row.conf?.role == role.rawValue ? "✓ 当前：\(role.label)" : "设为\(role.label)", systemImage: role.icon)
+          }
+        }
+        Divider()
+      }
+      if let sid = row.paneSessionId {
+        Button { Terminal.focus(session: sid) } label: { Label("去 iTerm 分屏", systemImage: "arrow.up.forward.app") }
+      }
+      if row.isCodexWorker, !row.path.isEmpty {
+        Button {
+          collab.launchCLI(
+            tool: "codex",
+            role: .worker,
+            path: row.path,
+            project: row.project.isEmpty ? nil : row.project,
+            account: collab.launchAccount(for: row)
+          )
+        } label: { Label("新开会话（不 resume · YOLO）", systemImage: "plus.rectangle.on.rectangle") }
+      } else if let s = row.session {
+        let acc = collab.launchAccount(for: row)
+        let cmd = s.resumeCommand(account: acc, directory: row.path)
+        Button {
+          Clix.prepareWorkspaceTrustBeforeLaunch(tool: s.tool, account: acc, directory: row.path)
+          Terminal.run(cmd, in: row.path)
+        } label: { Label("恢复会话", systemImage: "arrow.counterclockwise") }
+      }
+      if !row.path.isEmpty {
+        Button { Terminal.open(row.path) } label: { Label("在访达打开目录", systemImage: "folder") }
+      }
+      if row.canRemoveFromList {
+        Divider()
+        Button(role: .destructive) { collab.removeOffline(row) } label: {
+          Label("从列表移除", systemImage: "trash")
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var trailingTag: some View {
+    switch row.state {
+    case .working:
+      HStack(spacing: 4) {
+        ProgressView().controlSize(.mini).scaleEffect(0.7)
+        Text("working")
+          .font(.system(size: 10.5, weight: .medium))
+          .foregroundStyle(AgentState.working.color)
+      }
+      .padding(.horizontal, 6)
+      .padding(.vertical, 1.5)
+      .background(Capsule().fill(AgentState.working.color.opacity(0.11)))
+    case .waiting:
+      HStack(spacing: 4) {
+        Circle().fill(AgentState.waiting.color).frame(width: 5.5, height: 5.5)
+        Text("waiting")
+          .font(.system(size: 10.5, weight: .semibold))
+          .foregroundStyle(AgentState.waiting.color)
+      }
+      .padding(.horizontal, 6)
+      .padding(.vertical, 1.5)
+      .background(Capsule().fill(AgentState.waiting.color.opacity(0.13)))
+    case .error:
+      HStack(spacing: 4) {
+        Circle().fill(AgentState.error.color).frame(width: 5.5, height: 5.5)
+        Text("error")
+          .font(.system(size: 10.5, weight: .semibold))
+          .foregroundStyle(AgentState.error.color)
+      }
+      .padding(.horizontal, 6)
+      .padding(.vertical, 1.5)
+      .background(Capsule().fill(AgentState.error.color.opacity(0.14)))
+      .help(row.errorDetail ?? "会话出错")
+    case .done:
+      HStack(spacing: 4) {
+        Circle().fill(AgentState.done.color).frame(width: 5.5, height: 5.5)
+        Text("done")
+          .font(.system(size: 10.5, weight: .medium))
+          .foregroundStyle(AgentState.done.color)
+      }
+      .padding(.horizontal, 6)
+      .padding(.vertical, 1.5)
+      .background(Capsule().fill(AgentState.done.color.opacity(0.11)))
+    case .missing:
+      Text("off")
+        .font(.system(size: 10.5))
+        .foregroundStyle(.tertiary)
+    case .idle, .unknown:
+      if row.unrecognized {
+        HStack(spacing: 4) {
+          Circle().fill(Color.gray.opacity(0.75)).frame(width: 5.5, height: 5.5)
+          Text("未接入")
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1.5)
+        .background(Capsule().fill(DS.subtleFill))
+        .help("重开会话或在 Codex 里 /hooks 确认")
+      } else if let p = row.pane {
+        Text(p.coordinate)
+          .font(.system(size: 10.5).monospacedDigit())
+          .foregroundStyle(.tertiary)
+      }
+    }
+  }
+}
+
+extension CollabLiveView {
+  /// 工作区排序：manual 里的工作区按其顺序排在前面，其余按显示名（中文按拼音）字母顺序跟在后面
+  static func projectOrder(
+    _ projects: [String],
+    manual: [String],
+    displayName: (String) -> String
+  ) -> [String] {
+    var manualRank: [String: Int] = [:]
+    for (idx, name) in manual.enumerated() where manualRank[name] == nil {
+      manualRank[name] = idx
+    }
+    let zhLocale = Locale(identifier: "zh_Hans")
+    let labels = Dictionary(projects.map { ($0, displayName($0)) }, uniquingKeysWith: { first, _ in first })
+    return projects.sorted { a, b in
+      switch (manualRank[a], manualRank[b]) {
+      case let (ra?, rb?):
+        return ra < rb
+      case (_?, nil):
+        return true
+      case (nil, _?):
+        return false
+      case (nil, nil):
+        let la = labels[a] ?? a
+        let lb = labels[b] ?? b
+        let cmp = la.compare(lb, options: [.caseInsensitive, .numeric], range: nil, locale: zhLocale)
+        if cmp != .orderedSame { return cmp == .orderedAscending }
+        return a < b
+      }
+    }
+  }
+}
+
+struct Banner: View {
+  var text: String
+  var body: some View {
+    Label(text, systemImage: "exclamationmark.triangle.fill")
+      .font(.caption)
+      .foregroundStyle(.orange)
+      .textSelection(.enabled)
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.orange.opacity(0.08)))
+      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.orange.opacity(0.22), lineWidth: 1))
+  }
+}
+
+struct StateBadge: View {
+  var state: AgentState
+  var detail: String? = nil
+  var unhooked: Bool = false
+  var body: some View {
+    HStack(spacing: 4.5) {
+      if !unhooked && state == .working {
+        ProgressView().controlSize(.mini).scaleEffect(0.8)
+      } else {
+        Circle().fill(unhooked ? Color.gray.opacity(0.75) : state.color).frame(width: 6, height: 6)
+      }
+      Text(unhooked ? "未接入" : state.label)
+        .fontWeight(!unhooked && (state == .error || state == .waiting) ? .semibold : .medium)
+      if let detail, !detail.isEmpty {
+        Text("· \(detail)")
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+    }
+    .font(.system(size: 11, weight: .medium))
+    .padding(.horizontal, 8)
+    .padding(.vertical, 3)
+    .background(Capsule().fill(unhooked || state == .idle || state == .missing || state == .unknown ? DS.subtleFill : state.color.opacity(state == .error ? 0.14 : 0.12)))
+    .foregroundStyle(unhooked || state == .idle || state == .missing || state == .unknown ? Color.secondary : state.color)
+  }
+}
+
+/// 右侧内嵌预览目标：本地 Markdown 文档（MarkRead 渲染）或本地图片（高清大图）
+enum PreviewTarget: Hashable, Identifiable {
+  case markdown(String)
+  case image(String)
+
+  var id: String { path }
+  var path: String {
+    switch self {
+    case .markdown(let p), .image(let p): p
+    }
+  }
+  var isMarkdown: Bool {
+    if case .markdown = self { return true }
+    return false
+  }
+
+  private static let mdExts: Set<String> = ["md", "markdown", "mdx"]
+  private static let imgExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic"]
+
+  static func from(path raw: String, baseDirs: [String] = []) -> PreviewTarget? {
+    let fm = FileManager.default
+    var candidates: [String] = []
+    if raw.hasPrefix("/") || raw.hasPrefix("~") {
+      candidates.append(Paths.expand(raw))
+    } else {
+      for dir in baseDirs where !dir.isEmpty {
+        candidates.append((dir as NSString).appendingPathComponent(raw))
+      }
+    }
+    for p in candidates {
+      let std = HistoryPaths.resolve(URL(fileURLWithPath: p).standardizedFileURL.path)
+      guard fm.fileExists(atPath: std) else { continue }
+      let ext = (std as NSString).pathExtension.lowercased()
+      if mdExts.contains(ext) { return .markdown(std) }
+      if imgExts.contains(ext) { return .image(std) }
+    }
+    return nil
+  }
+
+  static func from(url: URL, baseDirs: [String] = []) -> PreviewTarget? {
+    if url.isFileURL {
+      return from(path: url.path, baseDirs: baseDirs)
+    }
+    if url.scheme == nil {
+      return from(path: url.path, baseDirs: baseDirs)
+    }
+    return nil
+  }
+}
+
+// MARK: - 详情（中间居中对话 + 按需文件预览 + 右侧可收起信息栏）
+
+struct AgentDetail: View {
+  @Environment(Collab.self) private var collab
+  var row: AgentRow
+  /// 在群聊右侧滑出时的三个按钮（12-14 B 方案）；nil 是会话页的整页详情
+  struct SideActions {
+    var showCard: () -> Void
+    var openFull: () -> Void
+    var close: () -> Void
+  }
+  var side: SideActions? = nil
+  @State private var configStore = ConfigStore.shared
+  @AppStorage("sessionInspectorVisible") private var inspectorOpen = true
+  @State private var timeline: SessionReader.Page?
+  @State private var images: [String] = []
+  @State private var docs: [SessionDoc] = []
+  @State private var walkthrough: String?
+  @State private var liveStats: SessionStats?
+  @State private var liveSteps: AgentStepPlan?
+  @State private var lastLoadedMtime: Date?
+  /// 切到另一个会话、正在后台读记录时为 true：中间显示大菊花（后台定时刷新不触发）
+  @State private var loadingSession = false
+  @State private var preview: PreviewTarget?
+  @State private var imageViewer: ImageViewerRequest?
+  @State private var confirmResume = false
+
+  private var stats: SessionStats? { liveStats ?? row.session?.stats }
+  private var steps: AgentStepPlan? { liveSteps ?? row.session?.steps }
+  private var multiCollab: Bool { configStore.config.multiAgentCollab }
+
+  private var docBaseDirs: [String] {
+    [row.path, row.session?.folder].compactMap { $0 }.filter { !$0.isEmpty }
+  }
+
+  private var walkthroughPath: String? {
+    guard walkthrough != nil, let folder = row.session?.folder else { return nil }
+    return folder + "/walkthrough.md"
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if let side {
+        sideHeader(side)
+      } else {
+        header
+      }
+      Rectangle().fill(DS.divider).frame(height: 1)
+
+      ChatPreviewLayout(preview: preview, inspectorOpen: inspectorOpen && side == nil) {
+        ChatView(row: row, items: timeline?.items ?? [], loading: loadingSession,
+                 hasEarlier: (timeline?.start ?? 0) > 0, loadEarlier: loadEarlier) { target in
+          openPreview(target)
+        }
+        .id(row.session?.file ?? row.id)
+      } pane: { target in
+        FilePreviewPane(
+          target: target,
+          allDocs: docs.map(\.path),
+          baseDirs: docBaseDirs,
+          onSelect: { openPreview($0) },
+          onClose: { preview = nil }
+        )
+      } inspector: {
+        if collab.sessionMemberCard {
+          MemberCardPane(memberID: row.id) {
+            withAnimation(.easeOut(duration: 0.16)) { collab.sessionMemberCard = false }
+          }
+        } else {
+          SessionInspectorPane(
+            row: row,
+            stats: stats,
+            steps: steps,
+            docs: docs,
+            images: images,
+            walkthrough: walkthrough,
+            walkthroughPath: walkthroughPath,
+            activePreviewPath: preview?.path,
+            onSelectPreview: { target in
+              openPreview(target)
+            }
+          )
+        }
+      }
+    }
+    .background(DS.canvas)
+    // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台重载
+    .task(id: row.session?.file ?? row.id) {
+      // 换了会话：先清掉上一个会话的内容，读完前中间显示大菊花
+      timeline = nil; liveStats = nil; liveSteps = nil; images = []; docs = []; walkthrough = nil; lastLoadedMtime = nil
+      loadingSession = row.session != nil
+      await load(force: true)
+      guard !Task.isCancelled else { return }
+      loadingSession = false
+      guard let file = row.session?.file else { return }
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(1500))
+        if Task.isCancelled { break }
+        let mtime = FileTail.modified(file)
+        if mtime != lastLoadedMtime {
+          await load(force: false)
+        }
+      }
+    }
+    .sheet(item: $imageViewer) { req in
+      ImageViewerSheet(paths: req.paths, index: req.index, externalZoomOverride: req.initialZoom) {
+        imageViewer = nil
+      }
+    }
+    .task { await previewImageHookLoop() }
+    .confirmationDialog("这个会话的 iTerm 分屏还开着", isPresented: $confirmResume) {
+      Button(row.isCodexWorker ? "仍然新开一个标签启动" : "仍然新开一个标签恢复") {
+        row.isCodexWorker ? launchFreshCodexWorker() : resume()
+      }
+    } message: {
+      Text(row.isCodexWorker
+        ? "Codex 工人不走 resume，将新开一个 YOLO mode 会话并注入守则。一般直接「切到标签」就行。"
+        : "再恢复一次，会有两个进程用同一个会话。一般直接「切到标签」就行。")
+    }
+  }
+
+  private func openPreview(_ target: PreviewTarget) {
+    switch target {
+    case .markdown:
+      preview = target
+    case .image(let path):
+      imageViewer = ImageViewerRequest.open(path, in: images)
+    }
+  }
+
+  /// 隔离截图自测专用：仅在设置了 HAIYIN_PREVIEW_CMD_FILE 时生效，平时零开销。
+  private func previewImageHookLoop() async {
+    guard let file = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !file.isEmpty else { return }
+    var last = ""
+    while !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(250))
+      guard let raw = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+      let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cmd.isEmpty, cmd != last else { continue }
+      last = cmd
+      for opt in cmd.split(separator: ":").map(String.init) {
+        if opt == "s-img=off" {
+          imageViewer = nil
+        } else if opt == "s-img=first" {
+          if let first = images.first {
+            imageViewer = ImageViewerRequest.open(first, in: images)
+          }
+        } else if opt.hasPrefix("s-img=") {
+          let list = String(opt.dropFirst(6))
+            .split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+          if !list.isEmpty && imageViewer?.paths != list {
+            imageViewer = ImageViewerRequest(paths: list, index: 0)
+          }
+        }
+      }
+    }
+  }
+
+  /// 群聊右侧滑出时的窄顶栏：头像 + 名字 + 状态 + 任务号，右边「成员信息 / 去 iTerm / 整页打开 / 关闭」
+  private func sideHeader(_ side: SideActions) -> some View {
+    let visual = MemberVisual.forAgentRow(row, multiCollab: multiCollab)
+    return VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 8) {
+        MemberAvatar(visual: visual, size: 22)
+        Text(MemberLabel.text(row.title, project: row.project))
+          .font(.system(size: 13, weight: .semibold))
+          .lineLimit(1)
+        StateBadge(state: row.state, detail: row.state == .error ? row.errorDetail : nil, unhooked: row.unrecognized)
+        Spacer(minLength: 6)
+        HStack(spacing: 0) {
+          HeaderIconButton(symbol: "person.text.rectangle", help: "看成员信息卡", action: side.showCard)
+          HeaderIconButton(symbol: "terminal", help: "去 iTerm（切到该分屏）", disabled: row.paneSessionId == nil) {
+            if let id = row.paneSessionId { Terminal.focus(session: id) }
+          }
+          HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "整页打开这个会话", action: side.openFull)
+          HeaderIconButton(symbol: "xmark", help: "关掉，回到群成员栏", action: side.close)
+        }
+      }
+      if multiCollab, let t = row.task {
+        HStack(spacing: 5) {
+          Text(t)
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .foregroundStyle(Color.accentColor)
+          if let title = collab.taskTitle(t, project: row.project) {
+            Text(title)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+        }
+        .padding(.leading, 30)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .frame(minHeight: 46)
+    .background(DS.readingPane)
+    .zIndex(20)
+  }
+
+  /// 极简单行顶栏：统一 T20 头像 + 标题 + 角色切换 + 状态 + 任务编号 + 右侧快捷操作与信息栏开关
+  private var header: some View {
+    let visual = MemberVisual.forAgentRow(row, multiCollab: multiCollab)
+    let collabRole = MemberVisual.collabRole(for: row, multiCollab: multiCollab)
+    let roleTint = MemberVisual.roleTint(collabRole)
+    return HStack(spacing: 9) {
+      MemberAvatar(visual: visual, size: 26)
+
+      Text(MemberLabel.text(row.title, project: row.project))
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+
+      if multiCollab {
+        Menu {
+          ForEach(AgentRole.selectable, id: \.self) { r in
+            Button {
+              collab.setRole(row, to: r)
+            } label: {
+              if collabRole == r {
+                Label(r.label, systemImage: "checkmark")
+              } else {
+                Text(r.label)
+              }
+            }
+          }
+        } label: {
+          HStack(spacing: 3) {
+            Text(MemberVisual.roleLabel(collabRole) ?? "普通")
+            Image(systemName: "chevron.down")
+              .font(.system(size: 7.5, weight: .bold))
+          }
+          .font(.system(size: 10.5, weight: .semibold))
+          .foregroundStyle(roleTint)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 2.5)
+          .background(Capsule().fill(roleTint.opacity(0.13)))
+          .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("点击切换协作身份，保存到 members.json")
+      }
+
+      StateBadge(state: row.state, detail: row.state == .error ? row.errorDetail : nil, unhooked: row.unrecognized)
+        .help(row.unrecognized ? row.unrecognizedHint : (row.state == .error ? (row.errorDetail ?? "会话出错") : ""))
+
+      if multiCollab, let t = row.task {
+        HStack(spacing: 5) {
+          Text(t)
+            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.accentColor.opacity(0.11)))
+          if let title = collab.taskTitle(t, project: row.project) {
+            Text(title)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+        }
+      }
+
+      Spacer(minLength: 10)
+
+      HStack(spacing: 2) {
+        HeaderIconButton(
+          symbol: "terminal",
+          help: "去 iTerm（切到该分屏）",
+          disabled: row.paneSessionId == nil
+        ) {
+          if let id = row.paneSessionId { Terminal.focus(session: id) }
+        }
+
+        if row.isCodexWorker {
+          HeaderIconButton(
+            symbol: "arrow.clockwise",
+            help: "新开 Codex 工人会话（不 resume，自动加载守则与 YOLO mode）",
+            disabled: row.path.isEmpty
+          ) {
+            row.pane == nil ? launchFreshCodexWorker() : (confirmResume = true)
+          }
+        } else {
+          HeaderIconButton(
+            symbol: "arrow.counterclockwise",
+            help: row.session.map { "恢复会话：\($0.resumeCommand(account: collab.launchAccount(for: row)))" } ?? "没找到会话",
+            disabled: row.session == nil
+          ) {
+            row.pane == nil ? resume() : (confirmResume = true)
+          }
+        }
+
+        HeaderIconButton(
+          symbol: "folder",
+          help: "在访达显示会话文件",
+          disabled: row.session == nil
+        ) {
+          if let s = row.session { Terminal.reveal(s.folder ?? s.file) }
+        }
+
+        Rectangle()
+          .fill(DS.divider)
+          .frame(width: 1, height: 14)
+          .padding(.horizontal, 4)
+
+        InspectorToggleButton(isOpen: $inspectorOpen)
+      }
+    }
+    .padding(.horizontal, 16)
+    .frame(height: 46)
+    .background(DS.readingPane)
+    .zIndex(20)
+  }
+
+  private func resume() {
+    guard let s = row.session else { return }
+    let acc = collab.launchAccount(for: row)
+    Clix.prepareWorkspaceTrustBeforeLaunch(tool: s.tool, account: acc, directory: row.path)
+    Terminal.run(s.resumeCommand(account: acc, directory: row.path), in: row.path)
+  }
+
+  private func launchFreshCodexWorker() {
+    guard !row.path.isEmpty else { return }
+    collab.launchCLI(
+      tool: "codex",
+      role: .worker,
+      path: row.path,
+      project: row.project.isEmpty ? nil : row.project,
+      account: collab.launchAccount(for: row)
+    )
+  }
+
+  private func loadEarlier() async {
+    guard let session = row.session, let start = timeline?.start, start > 0 else { return }
+    let baseDir = row.path
+    // 读得很快时也让顶部菊花可见，避免只闪一帧。读文件与计时同时开始。
+    let deadline = ContinuousClock.now + .milliseconds(250)
+    let earlier = await Task.detached(priority: .userInitiated) {
+      try? SessionReader.page(session, baseDir: baseDir, before: start)
+    }.value
+    try? await Task.sleep(until: deadline, clock: .continuous)
+    guard !Task.isCancelled, let earlier, timeline?.start == start else { return }
+    timeline?.prepend(earlier)
+  }
+
+  private func load(force: Bool) async {
+    guard let s = row.session else { return }
+    let mtime = OpenCodeSessionStore.parseRef(s.file) != nil
+      ? OpenCodeSessionStore.modifiedDate(ref: s.file)
+      : FileTail.modified(s.file)
+    if !force, mtime == lastLoadedMtime { return }
+    let baseDir = row.path
+    let offset = timeline?.end
+    let last = timeline?.items.last
+    let result = await Task.detached(priority: .userInitiated) {
+      let page: SessionReader.Page
+      if let offset {
+        page = try SessionReader.updates(s, baseDir: baseDir, after: offset, last: last)
+      } else {
+        page = try SessionReader.page(s, baseDir: baseDir)
+      }
+      let imgs = SessionReader.images(s, timeline: page.items)
+      let mdDocs = SessionReader.docs(s, baseDir: baseDir, timeline: page.items)
+      let stepTool = AITool(rawValue: s.tool) ?? .unknown
+      let parsedSteps = SessionStepParser.plan(tool: stepTool, file: s.file)
+      return (page, imgs, mdDocs, SessionReader.walkthrough(s), SessionReader.stats(s), parsedSteps)
+    }.result
+    guard !Task.isCancelled, case .success(let r) = result else { return }
+    // 上翻期间仍可能有新消息，两端各自合并，不能覆盖另一端。
+    if let offset, r.0.start == offset {
+      timeline?.append(r.0)
+    } else {
+      timeline = r.0
+    }
+    images = r.1
+    docs = r.2
+    walkthrough = r.3
+    liveStats = r.4
+    liveSteps = r.5
+    lastLoadedMtime = mtime
+  }
+}
+
+func markdown(_ s: String) -> Text {
+  let a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+  return Text(a)
+}
+
+/// 顶栏统一风格的极简无框图标按钮（26×26，悬停即时浮现描述气泡，不等系统 tooltip 延迟）
+struct HeaderIconButton: View {
+  var symbol: String
+  var help: String
+  var disabled: Bool = false
+  var action: () -> Void
+  @State private var hover = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: symbol)
+        .font(.system(size: 12.5, weight: .medium))
+        .foregroundStyle(disabled ? .quaternary : (hover ? .primary : .secondary))
+        .frame(width: 26, height: 26)
+        .background(
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(!disabled && hover ? DS.hoverFill : Color.clear)
+        )
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(disabled)
+    .onHover { on in
+      withAnimation(.easeOut(duration: 0.12)) { hover = on }
+    }
+    .overlay(alignment: .bottomTrailing) {
+      if hover {
+        Text(help)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(.primary)
+          .fixedSize()
+          .padding(.horizontal, 8)
+          .padding(.vertical, 4)
+          .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.elevated))
+          .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DS.borderStrong, lineWidth: 0.8))
+          .shadow(color: DS.shadow, radius: 6, y: 2)
+          .offset(y: 28)
+          .allowsHitTesting(false)
+          .transition(.opacity)
+      }
+    }
+  }
+}
+
+struct Thumb: View {
+  var path: String
+  var height: CGFloat = 100
+  var onTap: (() -> Void)? = nil
+  @State private var image: NSImage?
+  @State private var hover = false
+
+  var body: some View {
+    Button {
+      if let onTap { onTap() } else { Terminal.open(path) }
+    } label: {
+      ZStack {
+        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill)
+        if let image {
+          Image(nsImage: image)
+            .resizable()
+            .scaledToFit()
+        } else {
+          ProgressView().controlSize(.small)
+        }
+      }
+      .frame(height: height)
+      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .strokeBorder(hover ? DS.borderStrong : DS.border, lineWidth: 1)
+      )
+    }
+    .buttonStyle(.plain)
+    .onHover { on in
+      hover = on
+      if on { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+    }
+    .help("点击查看大图：" + Paths.pretty(path))
+    .task(id: path) {
+      let p = path
+      image = await Task.detached(priority: .utility) { Thumbs.make(p) }.value
+    }
+  }
+}
+
+// MARK: - 右侧内嵌预览栏（Markdown 用本地 MarkRead 渲染）
+
+struct FilePreviewPane: View {
+  var target: PreviewTarget
+  var allDocs: [String] = []
+  var baseDirs: [String] = []
+  var showCloseButton: Bool = true
+  var onSelect: (PreviewTarget) -> Void
+  var onClose: () -> Void
+
+  @Environment(\.colorScheme) private var scheme
+  @State private var mdText: String?
+
+  private var filename: String {
+    URL(fileURLWithPath: target.path).lastPathComponent
+  }
+
+  private var docIndex: Int? {
+    guard case .markdown(let p) = target else { return nil }
+    return allDocs.firstIndex(of: p)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      previewHeader
+      Rectangle().fill(DS.divider).frame(height: 1)
+      markdownBody(target.path)
+    }
+    .background(DS.readingPane)
+    .task(id: target) {
+      await loadContent()
+    }
+  }
+
+  private var previewHeader: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "doc.richtext")
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(Color.accentColor)
+
+      VStack(alignment: .leading, spacing: 1) {
+        Text(filename)
+          .font(.system(size: 13, weight: .semibold))
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Text(Paths.pretty(target.path))
+          .font(.system(size: 10.5))
+          .foregroundStyle(.tertiary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .textSelection(.enabled)
+      }
+
+      Spacer(minLength: 8)
+
+      HStack(spacing: 2) {
+        if let idx = docIndex, allDocs.count > 1 {
+          HeaderIconButton(symbol: "chevron.left", help: "上一份文档", disabled: idx == 0) {
+            if idx > 0 { onSelect(.markdown(allDocs[idx - 1])) }
+          }
+          Text("\(idx + 1)/\(allDocs.count)")
+            .font(.system(size: 10.5).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 3)
+          HeaderIconButton(symbol: "chevron.right", help: "下一份文档", disabled: idx >= allDocs.count - 1) {
+            if idx < allDocs.count - 1 { onSelect(.markdown(allDocs[idx + 1])) }
+          }
+        }
+
+        HeaderIconButton(
+          symbol: "arrow.up.forward.square",
+          help: MarkRead.installed ? "在指月中打开" : "用外部应用打开"
+        ) {
+          MarkRead.open(target.path)
+        }
+
+        HeaderIconButton(symbol: "folder", help: "在访达中显示") {
+          Terminal.reveal(target.path)
+        }
+
+        if showCloseButton {
+          HeaderIconButton(symbol: "xmark", help: "关闭预览") {
+            onClose()
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
+    .zIndex(20)
+  }
+
+  @ViewBuilder
+  private func markdownBody(_ path: String) -> some View {
+    if let text = mdText {
+      if MarkRead.webDir != nil {
+        MarkdownView(text: text, file: path, theme: scheme == .dark ? "night" : "github-light") { rel in
+          let dir = (path as NSString).deletingLastPathComponent
+          if let next = PreviewTarget.from(path: rel, baseDirs: [dir] + baseDirs) {
+            onSelect(next)
+          }
+        }
+      } else {
+        ScrollView {
+          ChatMarkdown(text: text)
+            .textSelection(.enabled)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+    } else {
+      ProgressView()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  private func loadContent() async {
+    mdText = nil
+    let resolved = HistoryPaths.resolve(target.path)
+    let text = await Task.detached(priority: .userInitiated) {
+      (try? String(contentsOfFile: resolved, encoding: .utf8)) ?? "无法读取文件：\(resolved)"
+    }.value
+    mdText = text
+  }
+}
