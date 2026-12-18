@@ -77,4 +77,23 @@ final class AskStoreTests: XCTestCase {
     }
     XCTAssertEqual(ChatStore.readMessages(room: ChatStore.globalRoomName, kind: .group).filter { $0.from == "站长" }.count, 1)
   }
+
+  func testSQLitePersistenceAndLegacyJSONMigration() throws {
+    let legacy = HaiyinAsk(id: "Qlegacy", project: "demo", task: "T1", asker: "大脑",
+                           createdAt: "2026-12-01T10:00:00Z", question: "旧问题？",
+                           options: ["甲", "乙"], images: ["/tmp/a.png"], multi: true)
+    let legacyDir = URL(fileURLWithPath: HaiyinPaths.projectsDir).appendingPathComponent("demo/asks")
+    try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+    try JSONEncoder().encode(legacy).write(to: legacyDir.appendingPathComponent("Qlegacy.json"))
+
+    XCTAssertEqual(AskStore.list(project: "demo"), [legacy])
+    let db = try HaiyinDatabase.shared()
+    XCTAssertTrue(db.isAsksMigrated())
+    XCTAssertEqual(db.askCount(), 1)
+
+    let current = try AskStore.create(project: "demo", asker: "站长", question: "新问题")
+    HaiyinDatabase.resetConnections()
+    XCTAssertEqual(try HaiyinDatabase.shared().loadAsk(id: current.id), current)
+    XCTAssertEqual(AskStore.list(project: "demo").count, 2)
+  }
 }

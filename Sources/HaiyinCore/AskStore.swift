@@ -33,6 +33,23 @@ public struct HaiyinAsk: Codable, Identifiable, Equatable, Sendable {
   public fileprivate(set) var answer: String?
   public fileprivate(set) var resolvedAt: String?
 
+  public init(id: String, project: String, task: String?, asker: String, createdAt: String,
+              question: String, options: [String] = [], images: [String] = [], multi: Bool = false,
+              status: Status = .open, answer: String? = nil, resolvedAt: String? = nil) {
+    self.id = id
+    self.project = project
+    self.task = task
+    self.asker = asker
+    self.createdAt = createdAt
+    self.question = question
+    self.options = options
+    self.images = images
+    self.multi = multi
+    self.status = status
+    self.answer = answer
+    self.resolvedAt = resolvedAt
+  }
+
   var reference: AskReference { AskReference(id: id, project: project, isAnswer: false) }
   public var path: String { reference.path }
 }
@@ -42,33 +59,56 @@ public enum AskStore {
     ChatStore.isProjectFolderName(project) && HaiyinPaths.sanitizeFileName(project) == project
   }
 
-  public static func list(project: String? = nil) -> [HaiyinAsk] {
+  private static func database() -> HaiyinDatabase? {
+    guard let db = try? HaiyinDatabase.shared() else { return nil }
+    if !db.isAsksMigrated() {
+      db.migrateAsksIfNeeded(legacyAsks())
+    }
+    return db
+  }
+
+  private static func legacyAsks() -> [HaiyinAsk] {
     let fm = FileManager.default
-    let projects = project.map { [$0] } ?? ((try? fm.contentsOfDirectory(atPath: HaiyinPaths.projectsDir)) ?? [])
+    var roots = [HaiyinPaths.projectsDir]
+    let env = ProcessInfo.processInfo.environment
+    let isolated = env["HAIYIN_BASE_DIR"] != nil || env["HAIYIN_DOCS_DIR"] != nil
+    if !isolated {
+      roots.append(HaiyinPaths.expand("~/Documents/海印/projects"))
+    }
     var asks: [HaiyinAsk] = []
-    for name in projects where valid(name) {
-      let dir = HaiyinPaths.projectDir(name) + "/asks"
-      for file in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where file.hasSuffix(".json") {
-        guard let data = fm.contents(atPath: dir + "/" + file),
-              let ask = try? JSONDecoder().decode(HaiyinAsk.self, from: data),
-              ask.project == name, file == ask.id + ".json" else { continue }
-        asks.append(ask)
+    for root in Set(roots) {
+      for name in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where valid(name) {
+        let dir = root + "/" + name + "/asks"
+        for file in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where file.hasSuffix(".json") {
+          guard let data = fm.contents(atPath: dir + "/" + file),
+                let ask = try? JSONDecoder().decode(HaiyinAsk.self, from: data),
+                ask.project == name, file == ask.id + ".json" else { continue }
+          asks.append(ask)
+        }
       }
     }
-    return asks.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
+    return asks
+  }
+
+  public static func list(project: String? = nil) -> [HaiyinAsk] {
+    guard let db = database() else { return [] }
+    return db.loadAsks(project: project)
   }
 
   public static func show(_ id: String) throws -> HaiyinAsk {
-    guard let ask = list().first(where: { $0.id == id }) else {
+    guard let ask = database()?.loadAsk(id: id) else {
       throw HaiyinError.invalidArgument("找不到拍板事项 \(id)")
     }
     return ask
   }
 
   private static func save(_ ask: HaiyinAsk) throws {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    try HaiyinPaths.atomicWrite(try encoder.encode(ask), to: ask.path)
+    try databaseRequired().upsertAsk(ask)
+  }
+
+  private static func databaseRequired() throws -> HaiyinDatabase {
+    guard let db = database() else { throw HaiyinError.invalidArgument("无法打开拍板数据库") }
+    return db
   }
 
   public static func create(project: String, task: String? = nil, asker: String, question: String,
@@ -94,7 +134,7 @@ public enum AskStore {
                                       body: "等你拍板（\(id)）：\(text)", delivered: true,
                                       project: project, ask: ask.reference)
     } catch {
-      try? FileManager.default.removeItem(atPath: ask.path)
+      try? databaseRequired().deleteAsk(id: ask.id)
       throw error
     }
     return ask

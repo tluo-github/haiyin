@@ -173,7 +173,7 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private var db: OpaquePointer?
   private var localWriteCounter: Int64 = 0
 
-  private static let schemaVersion = "3"
+  private static let schemaVersion = "4"
 
   private init(path: String) throws {
     self.path = path
@@ -308,6 +308,22 @@ public final class HaiyinDatabase: @unchecked Sendable {
         source_path TEXT NOT NULL,
         installed_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS asks (
+        id TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        task TEXT,
+        asker TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        question TEXT NOT NULL,
+        options_json TEXT NOT NULL DEFAULT '[]',
+        images_json TEXT NOT NULL DEFAULT '[]',
+        multi INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'open',
+        answer TEXT,
+        resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_asks_project_status ON asks(project, status);
       """)
     try setMetaLocked("schema_version", value: Self.schemaVersion)
   }
@@ -905,6 +921,144 @@ public final class HaiyinDatabase: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return getMetaLocked("schema_version")
+  }
+
+  // MARK: - 拍板事项
+
+  private func askCountLocked() -> Int {
+    guard let stmt = try? prepareLocked("SELECT COUNT(*) FROM asks;") else { return 0 }
+    defer { sqlite3_finalize(stmt) }
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+    return Int(sqlite3_column_int64(stmt, 0))
+  }
+
+  public func askCount() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return askCountLocked()
+  }
+
+  public func isAsksMigrated() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return getMetaLocked("asks_migrated") == "1"
+  }
+
+  /// 仅首次导入旧 JSON；事务内检查标记和空表，保证多进程同时启动也只迁移一次。
+  public func migrateAsksIfNeeded(_ asks: [HaiyinAsk]) {
+    lock.lock()
+    defer { lock.unlock() }
+    do {
+      try inImmediateTransactionLocked {
+        if self.getMetaLocked("asks_migrated") == "1" { return }
+        if self.askCountLocked() == 0 {
+          for ask in asks { try self.upsertAskLocked(ask) }
+        }
+        try self.setMetaLocked("asks_migrated", value: "1")
+      }
+    } catch {
+      Self.log.error("迁移旧 asks JSON 失败：\(error.localizedDescription)")
+    }
+  }
+
+  public func loadAsks(project: String? = nil) -> [HaiyinAsk] {
+    lock.lock()
+    defer { lock.unlock() }
+    let sql = project == nil
+      ? "SELECT id, project, task, asker, created_at, question, options_json, images_json, multi, status, answer, resolved_at FROM asks ORDER BY created_at DESC, id DESC;"
+      : "SELECT id, project, task, asker, created_at, question, options_json, images_json, multi, status, answer, resolved_at FROM asks WHERE project = ?1 ORDER BY created_at DESC, id DESC;"
+    guard let stmt = try? prepareLocked(sql) else { return [] }
+    defer { sqlite3_finalize(stmt) }
+    if let project { sqlite3_bind_text(stmt, 1, project, -1, sqliteTransient) }
+    var result: [HaiyinAsk] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      if let ask = decodeAskRow(stmt) { result.append(ask) }
+    }
+    return result
+  }
+
+  public func loadAsk(id: String) -> HaiyinAsk? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("SELECT id, project, task, asker, created_at, question, options_json, images_json, multi, status, answer, resolved_at FROM asks WHERE id = ?1;") else { return nil }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+    return decodeAskRow(stmt)
+  }
+
+  public func upsertAsk(_ ask: HaiyinAsk) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked { try self.upsertAskLocked(ask) }
+  }
+
+  private func upsertAskLocked(_ ask: HaiyinAsk) throws {
+    let stmt = try prepareLocked("""
+      INSERT INTO asks(id, project, task, asker, created_at, question, options_json, images_json, multi, status, answer, resolved_at)
+      VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+      ON CONFLICT(id) DO UPDATE SET project=excluded.project, task=excluded.task, asker=excluded.asker,
+        created_at=excluded.created_at, question=excluded.question, options_json=excluded.options_json,
+        images_json=excluded.images_json, multi=excluded.multi, status=excluded.status,
+        answer=excluded.answer, resolved_at=excluded.resolved_at;
+      """)
+    defer { sqlite3_finalize(stmt) }
+    let encoder = JSONEncoder()
+    let options = try encoder.encode(ask.options)
+    let images = try encoder.encode(ask.images)
+    sqlite3_bind_text(stmt, 1, ask.id, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 2, ask.project, -1, sqliteTransient)
+    bindOptionalText(stmt, index: 3, value: ask.task)
+    sqlite3_bind_text(stmt, 4, ask.asker, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 5, ask.createdAt, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 6, ask.question, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 7, String(decoding: options, as: UTF8.self), -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 8, String(decoding: images, as: UTF8.self), -1, sqliteTransient)
+    sqlite3_bind_int(stmt, 9, ask.multi ? 1 : 0)
+    sqlite3_bind_text(stmt, 10, ask.status.rawValue, -1, sqliteTransient)
+    bindOptionalText(stmt, index: 11, value: ask.answer)
+    bindOptionalText(stmt, index: 12, value: ask.resolvedAt)
+    let rc = sqlite3_step(stmt)
+    guard rc == SQLITE_DONE else { throw HaiyinError.invalidArgument("写入拍板事项失败(\(rc))") }
+  }
+
+  public func deleteAsk(id: String) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      let stmt = try self.prepareLocked("DELETE FROM asks WHERE id = ?1;")
+      defer { sqlite3_finalize(stmt) }
+      sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+      let rc = sqlite3_step(stmt)
+      guard rc == SQLITE_DONE else { throw HaiyinError.invalidArgument("删除拍板事项失败(\(rc))") }
+    }
+  }
+
+  @discardableResult
+  public func importAsks(_ asks: [HaiyinAsk], replace: Bool) throws -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return try inImmediateTransactionLocked {
+      if replace { try self.execLocked("DELETE FROM asks;") }
+      for ask in asks { try self.upsertAskLocked(ask) }
+      try self.setMetaLocked("asks_migrated", value: "1")
+      return asks.count
+    }
+  }
+
+  private func decodeAskRow(_ stmt: OpaquePointer) -> HaiyinAsk? {
+    func text(_ index: Int32) -> String? {
+      guard let value = sqlite3_column_text(stmt, index) else { return nil }
+      return String(cString: value)
+    }
+    guard let id = text(0), let project = text(1), let asker = text(3),
+          let createdAt = text(4), let question = text(5), let optionsJSON = text(6),
+          let imagesJSON = text(7), let statusRaw = text(9), let status = HaiyinAsk.Status(rawValue: statusRaw),
+          let options = try? JSONDecoder().decode([String].self, from: Data(optionsJSON.utf8)),
+          let images = try? JSONDecoder().decode([String].self, from: Data(imagesJSON.utf8)) else { return nil }
+    return HaiyinAsk(id: id, project: project, task: text(2), asker: asker, createdAt: createdAt,
+                     question: question, options: options, images: images,
+                     multi: sqlite3_column_int(stmt, 8) != 0, status: status, answer: text(10), resolvedAt: text(11))
   }
 
   public func roleCount() -> Int {
