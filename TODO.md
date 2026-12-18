@@ -6,5 +6,4 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T155 | `asks` 拍板记录进 SQLite `asks` 表并纳入导出/导入，规格见 `docs/tasks/T155.md` | Codex | 进行中 |
-| T156 | `groups` 群聊消息进 SQLite `group_messages` 表并纳入导出/导入 | 待派 | 待 T155 合并 |
+| T156 | `groups` 群聊消息进 SQLite `chat_rooms` / `chat_messages` 表并纳入导出/导入，规格见 `docs/tasks/T156.md` | Codex | 进行中 |
