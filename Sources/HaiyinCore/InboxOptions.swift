@@ -67,7 +67,7 @@ public struct InboxResolver {
   }
 
   public static func installed(_ agent: String, env: [String: String] = ProcessInfo.processInfo.environment) -> [SkillLinks.SkillLinkStatus] {
-    SkillLinks.list(env: env).filter { $0.skillFileExists && (agent == "claude" ? $0.claudeLinked : $0.agentsLinked) }
+    SkillLinks.list(env: env).filter { $0.skillFileExists && (agent == "claude" ? $0.claudeLinked : agent == "opencode" ? $0.openCodeLinked : $0.agentsLinked) }
   }
 
   /// 收件面板「开新会话」里可选的 AI 卡片列表（按启用分组加载，过滤出接受当前收件文件的 AI 卡片）

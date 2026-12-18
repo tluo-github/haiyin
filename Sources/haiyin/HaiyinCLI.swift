@@ -1473,17 +1473,19 @@ enum HaiyinCLI {
         }
         let agentsMark = item.agentsLinked ? "✓" : "✗"
         let claudeMark = item.claudeLinked ? "✓" : "✗"
+        let openCodeMark = item.openCodeLinked ? "✓" : "✗"
         let sourceMark = item.sourceExists ? (item.skillFileExists ? "✓" : "缺 SKILL.md") : "✗ 未找到"
         let sourceDisplay = SkillLinks.prettyPath(item.sourcePath)
         let title = item.displayName.map { "\($0) (\(item.name))" } ?? item.name
         let bundledTag = item.isBundled ? " [自带]" : ""
-        print("\(title)\(bundledTag) | \(statusTag) | 原件: \(sourceDisplay) [\(sourceMark)] | ~/.agents/skills: \(agentsMark) | ~/.claude/skills: \(claudeMark)")
+        print("\(title)\(bundledTag) | \(statusTag) | 原件: \(sourceDisplay) [\(sourceMark)] | ~/.agents/skills: \(agentsMark) | ~/.claude/skills: \(claudeMark) | ~/.config/opencode/skills: \(openCodeMark)")
         if let issue = item.agentsIssue {
           print("  ⚠︎ ~/.agents/skills/\(item.name)：\(issue)")
         }
         if let issue = item.claudeIssue {
           print("  ⚠︎ ~/.claude/skills/\(item.name)：\(issue)")
         }
+        if let issue = item.openCodeIssue { print("  ⚠︎ ~/.config/opencode/skills/\(item.name)：\(issue)") }
       }
       return 0
 
@@ -1524,6 +1526,7 @@ enum HaiyinCLI {
         print("  原件：\(SkillLinks.prettyPath(result.sourcePath))")
         print("  ✓ \(SkillLinks.prettyPath(result.agentsPath))")
         print("  ✓ \(SkillLinks.prettyPath(result.claudePath))")
+        print("  ✓ \(SkillLinks.prettyPath(result.openCodePath))")
       }
       return 0
 
@@ -1549,6 +1552,7 @@ enum HaiyinCLI {
         var removed: [String] = []
         if result.removedAgentsLink { removed.append("~/.agents/skills/\(result.name)") }
         if result.removedClaudeLink { removed.append("~/.claude/skills/\(result.name)") }
+        if result.removedOpenCodeLink { removed.append("~/.config/opencode/skills/\(result.name)") }
         let removedText = removed.isEmpty ? "（两处软链接原本就不存在）" : "（已删软链：\(removed.joined(separator: "、"))）"
         print("已卸载 Skill「\(result.name)」\(removedText)")
         print("  原件保留未动：\(SkillLinks.prettyPath(result.sourcePath))")
