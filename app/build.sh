@@ -7,8 +7,8 @@ cd "${0:a:h}/.."
 ROOT="$PWD"
 NAME="海印"                              # Dock、菜单栏、关于里显示的名字，也是 .app 文件夹名
 EXE="HaiyinApp"                          # 可执行文件名保持英文（与 haiyin 命令区分，避免 macOS 大小写冲突）
-VERSION="1.1.0"                          # 每次发版递增
-BUILD="5"                                # 构建号每次发版 +1
+VERSION="1.2.0"                          # 每次发版递增
+BUILD="6"                                # 构建号每次发版 +1
 APP="/Applications/$NAME.app"
 
 swift build -c release
