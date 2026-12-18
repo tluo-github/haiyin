@@ -112,7 +112,7 @@ enum HaiyinHelp {
 
       说明与注意：
         - 正文位置填 - 可从标准输入读取内容，适合多行 Markdown。
-        - 全局统一一个 AI 群（~/Documents/海印/groups/ai/），每条消息自动带上发言人所属项目标签；微信流独立保留。
+        - 全局统一一个 AI 群（~/.haiyin/groups/ai/），每条消息自动带上发言人所属项目标签；微信流独立保留。
         - 旧写法 haiyin say <成员> "<内容>" 等于在全局 AI 群里 @ 这个人；写了旧项目名或旧群名也会落到全局 AI 群并给提示。
         - 只往被 @ 的 AI 终端打字，没 @ 任何人的只存档；多行正文原样存进群文件夹里的 .md（往终端打的仍是一行指针）。
         - 整条命令约 30 秒内必退出；只有在对方会话文件里看到这条用户消息才算「已投递」。
@@ -185,8 +185,8 @@ enum HaiyinHelp {
         将群聊移到回收站（不硬删）。
 
         说明与注意：
-          把全部记录（含并入的旧私聊）挪进 ~/Documents/海印/.trash/<日期时间>-<群名>/；
-          要找回按原相对路径挪回 ~/Documents/海印/ 即可。
+          把全部记录（含并入的旧私聊）挪进 ~/.haiyin/.trash/<日期时间>-<群名>/；
+          要找回按原相对路径挪回 ~/.haiyin/ 即可。
         """),
         SubcommandEntry("export", detail: """
         用法：
@@ -195,7 +195,7 @@ enum HaiyinHelp {
         导出群聊或归档私聊为完整 Markdown。
 
         选项：
-          --to <目录>  指定导出目录，默认 ~/Documents/海印/chats-export/（同名自动加编号）
+          --to <目录>  指定导出目录，默认 ~/.haiyin/chats-export/（同名自动加编号）
           --json       以 JSON 格式输出导出路径与消息条数
         """),
       ]
@@ -229,7 +229,7 @@ enum HaiyinHelp {
         close  关闭问题
 
       说明与注意：
-        拍板文件存放在 ~/Documents/海印/projects/<项目>/asks/。站长在海印界面点选后，haiyin watch 会输出答复行。
+        拍板文件存放在 ~/.haiyin/projects/<项目>/asks/。站长在海印界面点选后，haiyin watch 会输出答复行。
         运行 haiyin ask <子命令> -h 查看详细用法。
       """,
       subcommands: [
@@ -545,7 +545,7 @@ enum HaiyinHelp {
 
       选项：
         --project <项目>  必填，config.json 里已配置的工作区名或本地目录路径
-        --task <任务号>   自动建/复用副本 ~/Documents/海印/worktrees/<项目>/<任务>-<工具>（分支 <工具>/<任务>）
+        --task <任务号>   自动建/复用副本 ~/.haiyin/worktrees/<项目>/<任务>-<工具>（分支 <工具>/<任务>）
         --account <账号>  指定多账号邮箱或档案名（可用 haiyin account list 查看）
         --model <模型ID>  照传给各家 CLI（Claude Code / agy 用 --model，Codex 用 -m），不联网校验；who 里显示「模型:<ID>」
         --role <身份>     worker（默认）/ brain / qa / none 或任意合法角色 ID（[a-z0-9_-]）；未给开场任务时按 roles 表守则与提示词生成开场白
@@ -574,7 +574,7 @@ enum HaiyinHelp {
 
       子命令：
         list    列出主文件夹与全部副本路径、合并状态和未提交改动数（别名：ls）
-        ensure  新建或复用副本 ~/Documents/海印/worktrees/<项目>/<任务>-<工具>（分支 <工具>/<任务>）（别名：add）
+        ensure  新建或复用副本 ~/.haiyin/worktrees/<项目>/<任务>-<工具>（分支 <工具>/<任务>）（别名：add）
         rm      删除副本（有未提交改动默认拒绝，加 --force 强制删除；分支保留未动）（别名：remove）
 
       说明与注意：
@@ -685,10 +685,10 @@ enum HaiyinHelp {
 
       子命令：
         list    列出已登记的技能（含海印自带技能）、原件路径、两处软链状态及断链提示（别名：ls）
-        link    把技能登记进 ~/Documents/海印/config/skills.json，并在 ~/.agents/skills 与 ~/.claude/skills 建软链接
+        link    把技能登记进 ~/.haiyin/config/skills.json，并在 ~/.agents/skills 与 ~/.claude/skills 建软链接
         unlink  取消登记并只删除指向原件的那两个软链接，不删原件、不碰目录里其他文件
         guide   打印海印自带技能 haiyin-skill 的 SKILL.md 和两份参考说明全文
-        check   不带路径检查全部已登记技能与 ~/Documents/海印/config/cards/ 下的卡片；逐条说明哪里错、怎么改；全对输出「全部通过」
+        check   不带路径检查全部已登记技能与 ~/.haiyin/config/cards/ 下的卡片；逐条说明哪里错、怎么改；全对输出「全部通过」
 
       说明与注意：
         运行 haiyin skill <子命令> -h 查看详细用法。
@@ -707,7 +707,7 @@ enum HaiyinHelp {
         登记技能并建立软链接。
 
         说明与注意：
-          登记进 ~/Documents/海印/config/skills.json，并在 ~/.agents/skills 与 ~/.claude/skills 创建软链接。
+          登记进 ~/.haiyin/config/skills.json，并在 ~/.agents/skills 与 ~/.claude/skills 创建软链接。
         """),
         SubcommandEntry("unlink", detail: """
         用法：
@@ -731,7 +731,7 @@ enum HaiyinHelp {
         检查技能与卡片配置。
 
         说明与注意：
-          不带路径时检查全部已登记技能和 ~/Documents/海印/config/cards/ 下的卡片；
+          不带路径时检查全部已登记技能和 ~/.haiyin/config/cards/ 下的卡片；
           带路径时检查指定的技能目录、SKILL.md 或卡片 JSON。
         """),
       ]
@@ -973,7 +973,7 @@ enum HaiyinHelp {
 
       说明与注意：
         命令行截图不弹界面，不包含 iTerm，成功只打印图片路径。
-        默认存到 ~/Documents/海印/projects/<项目>/shots/<任务>/<名>.png，认不出成员时存到 projects/misc/shots/。
+        默认存到 ~/.haiyin/projects/<项目>/shots/<任务>/<名>.png，认不出成员时存到 projects/misc/shots/。
         默认快捷键为 Control+Command+A，可在海印设置的「海印截图」里修改。
         运行 haiyin shot <子命令> -h 查看详细用法。
       """,

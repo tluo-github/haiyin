@@ -3,17 +3,17 @@ import XCTest
 
 /// 文稿目录与路径规范测试
 final class DocumentsPathTests: XCTestCase {
-  func testDocumentsDirUsesChineseName() {
-    XCTAssertEqual(HaiyinPaths.documentsDir, HaiyinPaths.home + "/Documents/海印")
-    XCTAssertFalse(HaiyinPaths.documentsDir.contains(" "), "中文文件夹名不带空格")
-    XCTAssertEqual(HaiyinPaths.chatsExportDir, HaiyinPaths.home + "/Documents/海印/chats-export")
+  func testDocumentsDirDefaultsToHaiyinBase() {
+    XCTAssertEqual(HaiyinPaths.documentsDir, HaiyinPaths.home + "/.haiyin")
+    XCTAssertFalse(HaiyinPaths.documentsDir.contains(" "), "默认数据目录不含空格")
+    XCTAssertEqual(HaiyinPaths.chatsExportDir, HaiyinPaths.home + "/.haiyin/chats-export")
   }
 
   func testDefaultWorktreesDir() throws {
     if let v = ProcessInfo.processInfo.environment["HAIYIN_WORKTREES_ROOT"], !v.isEmpty {
       throw XCTSkip("设了 HAIYIN_WORKTREES_ROOT，跳过默认路径检查")
     }
-    XCTAssertEqual(HaiyinPaths.worktreesDir, HaiyinPaths.home + "/Documents/海印/worktrees")
+    XCTAssertEqual(HaiyinPaths.worktreesDir, HaiyinPaths.home + "/.haiyin/worktrees")
     XCTAssertEqual(HaiyinPaths.worktreeRoots, [HaiyinPaths.worktreesDir])
   }
 

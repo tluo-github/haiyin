@@ -2767,7 +2767,7 @@ private struct GeneralSettingsPane: View {
           HStack {
             VStack(alignment: .leading, spacing: 2) {
               Text("本地数据目录").font(.callout.weight(.semibold))
-              Text("~/.haiyin/ 存放本机系统数据（config.json、成员、账号、状态与日志）；守则、卡片、预设与各项目数据都在 ~/Documents/海印/，全部只留本机。")
+              Text("全部本机数据统一存放在 ~/.haiyin/；核心配置与记录在 haiyin.sqlite，可通过导出/导入跨机迁移。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }

@@ -216,7 +216,7 @@ struct MainView: View {
             NotificationCenter.default.post(name: .panoramaReload, object: nil)
             Task { await collab.refresh() }
           }
-          chromeIconButton(symbol: "folder", help: "打开 ~/Documents/海印 文稿目录") {
+          chromeIconButton(symbol: "folder", help: "打开 ~/.haiyin 数据目录") {
             try? HaiyinPaths.ensureDir(HaiyinPaths.documentsDir)
             Terminal.open(HaiyinPaths.documentsDir)
           }
