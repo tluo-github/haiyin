@@ -79,6 +79,32 @@ final class DataTransferTests: XCTestCase {
     XCTAssertEqual(target.loadSkills().first(where: { $0.name == "deployment" })?.sourcePath, "~/Code/deployment")
   }
 
+  func testChatAndLongBodyExportImportWithoutMarkdownCache() throws {
+    let source = try database("chat-source")
+    let meta = ChatMeta(room: "长文群", kind: .group, topic: "迁移", creator: "user", members: ["user"])
+    let body = String(repeating: "完整正文内容\n", count: 60)
+    let message = ChatMessage(seq: 1, from: "user", text: "完整正文内容…", file: "groups/长文群/1.md")
+    try source.upsertChatRoom(meta)
+    try source.insertChatMessage(room: meta.room, kind: meta.kind, message: message, bodyText: body)
+    let file = directory.appendingPathComponent("chat-bundle.json").path
+    let exported = try DataTransfer.export(to: file, db: source)
+    XCTAssertEqual(exported.chatRoomCount, 1)
+    XCTAssertEqual(exported.chatMessageCount, 1)
+
+    // fullText 走当前 shared 数据库；导入目标目录没有任何 .md 缓存文件。
+    HaiyinDatabase.resetConnections()
+    let targetBase = directory.appendingPathComponent("target-base").path
+    setenv("HAIYIN_BASE_DIR", targetBase, 1)
+    let target = try HaiyinDatabase.shared()
+    let imported = try DataTransfer.import(from: file, db: target)
+    XCTAssertEqual(imported.chatRoomCount, 1)
+    XCTAssertEqual(imported.chatMessageCount, 1)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: targetBase + "/groups/长文群/1.md"))
+    XCTAssertEqual(ChatStore.fullText(of: message), body)
+    XCTAssertEqual(try DataTransfer.import(from: file, db: target).chatMessageCount, 1)
+    XCTAssertEqual(target.loadAllStoredChatMessages().count, 1, "重复导入不应产生重复消息")
+  }
+
   func testAsksExportImportMergeAndReplace() throws {
     let source = try database("ask-source")
     try source.upsertAsk(ask("Q1"))
@@ -110,6 +136,8 @@ final class DataTransferTests: XCTestCase {
     let bundle = try JSONDecoder().decode(HaiyinExportBundle.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
     XCTAssertNil(bundle.events)
     XCTAssertNil(bundle.asks)
+    XCTAssertNil(bundle.chatRooms)
+    XCTAssertNil(bundle.chatMessages)
   }
 
   func testMergeImportKeepsLocalRolesAndUpdatesMatchingID() throws {

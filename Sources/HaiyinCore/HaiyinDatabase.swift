@@ -45,6 +45,22 @@ public struct StoredHaiyinEvent: Codable, Equatable, Hashable, Sendable {
   }
 }
 
+public struct StoredChatMessage: Codable, Equatable, Sendable {
+  public var room: String
+  public var kind: ChatKind
+  public var seq: Int
+  public var message: ChatMessage
+  public var bodyText: String?
+
+  public init(room: String, kind: ChatKind, seq: Int, message: ChatMessage, bodyText: String? = nil) {
+    self.room = room
+    self.kind = kind
+    self.seq = seq
+    self.message = message
+    self.bodyText = bodyText
+  }
+}
+
 /// SQLite `session_files` 表缓存记录（文件级元数据 + 全量 token 汇总）
 public struct CachedSessionFile: Equatable, Hashable, Sendable {
   public var path: String
@@ -173,7 +189,7 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private var db: OpaquePointer?
   private var localWriteCounter: Int64 = 0
 
-  private static let schemaVersion = "4"
+  private static let schemaVersion = "5"
 
   private init(path: String) throws {
     self.path = path
@@ -308,6 +324,24 @@ public final class HaiyinDatabase: @unchecked Sendable {
         source_path TEXT NOT NULL,
         installed_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS chat_rooms (
+        room TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        meta_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (room, kind)
+      );
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        room TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        ts TEXT NOT NULL,
+        message_json TEXT NOT NULL,
+        body_text TEXT,
+        PRIMARY KEY (room, kind, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_chat_messages_room_seq ON chat_messages(room, kind, seq);
 
       CREATE TABLE IF NOT EXISTS asks (
         id TEXT PRIMARY KEY,
@@ -921,6 +955,151 @@ public final class HaiyinDatabase: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return getMetaLocked("schema_version")
+  }
+
+  // MARK: - 群聊
+
+  private func encodeChat<T: Encodable>(_ value: T) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return String(data: try encoder.encode(value), encoding: .utf8) ?? "{}"
+  }
+
+  private func upsertChatRoomLocked(_ meta: ChatMeta) throws {
+    let stmt = try prepareLocked("INSERT INTO chat_rooms(room, kind, meta_json, updated_at) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(room, kind) DO UPDATE SET meta_json=excluded.meta_json, updated_at=excluded.updated_at;")
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, meta.room, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 2, meta.kind.rawValue, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 3, try encodeChat(meta), -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 4, meta.updatedAt, -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_DONE else { throw HaiyinError.invalidArgument("写入群聊房间失败") }
+  }
+
+  private func insertChatMessageLocked(room: String, kind: ChatKind, message: ChatMessage, bodyText: String?, replace: Bool = false) throws {
+    let mode = replace ? "DO UPDATE SET ts=excluded.ts, message_json=excluded.message_json, body_text=excluded.body_text" : "DO NOTHING"
+    let stmt = try prepareLocked("INSERT INTO chat_messages(room, kind, seq, ts, message_json, body_text) VALUES(?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(room, kind, seq) \(mode);")
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, room, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 2, kind.rawValue, -1, sqliteTransient)
+    sqlite3_bind_int64(stmt, 3, Int64(message.seq))
+    sqlite3_bind_text(stmt, 4, message.ts, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 5, try encodeChat(message), -1, sqliteTransient)
+    bindOptionalText(stmt, index: 6, value: bodyText)
+    guard sqlite3_step(stmt) == SQLITE_DONE else { throw HaiyinError.invalidArgument("写入群聊消息失败") }
+  }
+
+  public func loadChatRooms() -> [ChatMeta] {
+    lock.lock(); defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("SELECT meta_json FROM chat_rooms ORDER BY updated_at DESC;") else { return [] }
+    defer { sqlite3_finalize(stmt) }
+    var rows: [ChatMeta] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      if let raw = columnString(stmt, index: 0), let meta = try? JSONDecoder().decode(ChatMeta.self, from: Data(raw.utf8)) { rows.append(meta) }
+    }
+    return rows
+  }
+
+  public func loadChatRoom(room: String, kind: ChatKind) -> ChatMeta? {
+    lock.lock(); defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("SELECT meta_json FROM chat_rooms WHERE room=?1 AND kind=?2;") else { return nil }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, room, -1, sqliteTransient); sqlite3_bind_text(stmt, 2, kind.rawValue, -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_ROW, let raw = columnString(stmt, index: 0) else { return nil }
+    return try? JSONDecoder().decode(ChatMeta.self, from: Data(raw.utf8))
+  }
+
+  public func upsertChatRoom(_ meta: ChatMeta) throws { lock.lock(); defer { lock.unlock() }; try upsertChatRoomLocked(meta); localWriteCounter &+= 1 }
+
+  public func deleteChatRoom(room: String, kind: ChatKind) throws {
+    lock.lock(); defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      for table in ["chat_rooms", "chat_messages"] {
+        let stmt = try prepareLocked("DELETE FROM \(table) WHERE room=?1 AND kind=?2;")
+        sqlite3_bind_text(stmt, 1, room, -1, sqliteTransient); sqlite3_bind_text(stmt, 2, kind.rawValue, -1, sqliteTransient)
+        let rc = sqlite3_step(stmt); sqlite3_finalize(stmt)
+        guard rc == SQLITE_DONE else { throw HaiyinError.invalidArgument("删除群聊失败") }
+      }
+    }
+  }
+
+  public func loadChatMessages(room: String, kind: ChatKind, limit: Int? = nil) -> [ChatMessage] {
+    lock.lock(); defer { lock.unlock() }
+    let sql = limit.map { $0 > 0 ? "SELECT message_json FROM chat_messages WHERE room=?1 AND kind=?2 ORDER BY seq DESC LIMIT ?3;" : "SELECT message_json FROM chat_messages WHERE room=?1 AND kind=?2 ORDER BY seq;" } ?? "SELECT message_json FROM chat_messages WHERE room=?1 AND kind=?2 ORDER BY seq;"
+    guard let stmt = try? prepareLocked(sql) else { return [] }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, room, -1, sqliteTransient); sqlite3_bind_text(stmt, 2, kind.rawValue, -1, sqliteTransient)
+    if let limit, limit > 0 { sqlite3_bind_int64(stmt, 3, Int64(limit)) }
+    var result: [ChatMessage] = []
+    while sqlite3_step(stmt) == SQLITE_ROW { if let raw = columnString(stmt, index: 0), let msg = try? JSONDecoder().decode(ChatMessage.self, from: Data(raw.utf8)) { result.append(msg) } }
+    return limit.map { $0 > 0 ? result.reversed() : result }.map(Array.init) ?? result
+  }
+
+  public func loadChatMessageBody(room: String, kind: ChatKind, seq: Int) -> String? {
+    lock.lock(); defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("SELECT body_text FROM chat_messages WHERE room=?1 AND kind=?2 AND seq=?3;") else { return nil }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, room, -1, sqliteTransient); sqlite3_bind_text(stmt, 2, kind.rawValue, -1, sqliteTransient); sqlite3_bind_int64(stmt, 3, Int64(seq))
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }; return columnString(stmt, index: 0)
+  }
+
+  public func loadAllStoredChatMessages() -> [StoredChatMessage] {
+    lock.lock(); defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("SELECT room, kind, seq, message_json, body_text FROM chat_messages ORDER BY room, kind, seq;") else { return [] }
+    defer { sqlite3_finalize(stmt) }
+    var rows: [StoredChatMessage] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      guard let room = columnString(stmt, index: 0), let kind = ChatKind(rawValue: columnString(stmt, index: 1) ?? ""), let raw = columnString(stmt, index: 3), let msg = try? JSONDecoder().decode(ChatMessage.self, from: Data(raw.utf8)) else { continue }
+      rows.append(StoredChatMessage(room: room, kind: kind, seq: Int(sqlite3_column_int64(stmt, 2)), message: msg, bodyText: columnString(stmt, index: 4)))
+    }
+    return rows
+  }
+
+  public func insertChatMessage(room: String, kind: ChatKind, message: ChatMessage, bodyText: String? = nil) throws {
+    lock.lock(); defer { lock.unlock() }; try insertChatMessageLocked(room: room, kind: kind, message: message, bodyText: bodyText); localWriteCounter &+= 1
+  }
+
+  public func updateChatMessage(room: String, kind: ChatKind, message: ChatMessage) throws {
+    lock.lock(); defer { lock.unlock() }
+    let stmt = try prepareLocked("UPDATE chat_messages SET ts=?4, message_json=?5 WHERE room=?1 AND kind=?2 AND seq=?3;")
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, room, -1, sqliteTransient); sqlite3_bind_text(stmt, 2, kind.rawValue, -1, sqliteTransient); sqlite3_bind_int64(stmt, 3, Int64(message.seq)); sqlite3_bind_text(stmt, 4, message.ts, -1, sqliteTransient); sqlite3_bind_text(stmt, 5, try encodeChat(message), -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_DONE else { throw HaiyinError.invalidArgument("更新群聊消息失败") }; localWriteCounter &+= 1
+  }
+
+  public func maxChatSeq(room: String, kind: ChatKind) -> Int {
+    lock.lock(); defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("SELECT MAX(seq) FROM chat_messages WHERE room=?1 AND kind=?2;") else { return 0 }
+    defer { sqlite3_finalize(stmt) }; sqlite3_bind_text(stmt, 1, room, -1, sqliteTransient); sqlite3_bind_text(stmt, 2, kind.rawValue, -1, sqliteTransient)
+    return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : 0
+  }
+
+  public func isChatsMigrated() -> Bool { lock.lock(); defer { lock.unlock() }; return getMetaLocked("chats_migrated") == "1" }
+
+  public func migrateChatsIfNeeded(rooms: [ChatMeta], messages: [StoredChatMessage]) {
+    lock.lock(); defer { lock.unlock() }
+    do { try inImmediateTransactionLocked {
+      if getMetaLocked("chats_migrated") == "1" { return }
+      if try self.chatRoomCountLocked() == 0 {
+        for room in rooms { try self.upsertChatRoomLocked(room) }
+        for row in messages { try self.insertChatMessageLocked(room: row.room, kind: row.kind, message: row.message, bodyText: row.bodyText) }
+      }
+      try self.setMetaLocked("chats_migrated", value: "1")
+    } } catch { Self.log.error("迁移旧群聊失败：\(error.localizedDescription)") }
+  }
+
+  private func chatRoomCountLocked() throws -> Int {
+    let stmt = try prepareLocked("SELECT COUNT(*) FROM chat_rooms;"); defer { sqlite3_finalize(stmt) }
+    return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : 0
+  }
+
+  public func importChats(rooms: [ChatMeta], messages: [StoredChatMessage], replace: Bool) throws -> (rooms: Int, messages: Int) {
+    lock.lock(); defer { lock.unlock() }
+    return try inImmediateTransactionLocked {
+      if replace { try execLocked("DELETE FROM chat_messages; DELETE FROM chat_rooms;") }
+      for room in rooms { try upsertChatRoomLocked(room) }
+      for row in messages { try insertChatMessageLocked(room: row.room, kind: row.kind, message: row.message, bodyText: row.bodyText) }
+      return (rooms.count, messages.count)
+    }
   }
 
   // MARK: - 拍板事项

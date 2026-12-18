@@ -15,6 +15,70 @@ public enum ChatStore {
   /// 微信流独立群名（保留原有行为，不并入全局 AI 群）
   public static let wechatflowRoomName = "wechatflow"
 
+  private static func ensureChatsMigrated() {
+    guard let db = try? HaiyinDatabase.shared(), !db.isChatsMigrated() else { return }
+    let fm = FileManager.default
+    var folders = HaiyinPaths.groupFolders()
+    // 首次启动时也接管旧版文稿根的群聊布局；测试路径由 HAIYIN_DOCS_DIR 隔离，不越界扫描真实目录。
+    if ProcessInfo.processInfo.environment["HAIYIN_DOCS_DIR"] == nil,
+       ProcessInfo.processInfo.environment["HAIYIN_BASE_DIR"] == nil {
+      folders += [HaiyinPaths.home + "/Documents/海印/groups"]
+      let oldProjects = HaiyinPaths.home + "/Documents/海印/projects"
+      for name in (try? fm.contentsOfDirectory(atPath: oldProjects)) ?? [] {
+        folders.append(oldProjects + "/\(name)/chats")
+      }
+    }
+    var metas: [ChatMeta] = []
+    var stored: [StoredChatMessage] = []
+    let decoder = JSONDecoder()
+    for root in folders {
+      let isContainer = root.hasSuffix("/chats") || root.hasSuffix("/groups")
+      let dirs = fm.fileExists(atPath: root + "/meta.json") || !isContainer
+        ? [root]
+        : ((try? fm.contentsOfDirectory(atPath: root)) ?? []).filter { !$0.hasPrefix(".") }.map { root + "/\($0)" }
+      for dir in dirs {
+        let metaPath = dir + "/meta.json"
+        guard let data = fm.contents(atPath: metaPath), let meta = try? decoder.decode(ChatMeta.self, from: data) else { continue }
+        if !metas.contains(where: { $0.room == meta.room && $0.kind == meta.kind }) { metas.append(meta) }
+        let log = dir + "/" + HaiyinPaths.groupLogName
+        guard let text = try? String(contentsOfFile: log, encoding: .utf8) else { continue }
+        for line in text.split(separator: "\n") {
+          guard let msg = try? decoder.decode(ChatMessage.self, from: Data(line.utf8)) else { continue }
+          let body = msg.file.flatMap { rel -> String? in
+            return try? String(contentsOfFile: bodyFilePath(rel), encoding: .utf8)
+          }
+          stored.append(StoredChatMessage(room: meta.room, kind: meta.kind, seq: msg.seq, message: msg, bodyText: body))
+        }
+      }
+    }
+    // 旧私聊归档也需纳入数据包；它们仅展示，不开放写入。
+    var archives = HaiyinPaths.dmArchiveDirs()
+    if ProcessInfo.processInfo.environment["HAIYIN_DOCS_DIR"] == nil,
+       ProcessInfo.processInfo.environment["HAIYIN_BASE_DIR"] == nil {
+      let oldProjects = HaiyinPaths.home + "/Documents/海印/projects"
+      for project in (try? fm.contentsOfDirectory(atPath: oldProjects)) ?? [] {
+        let archive = oldProjects + "/\(project)/chats/dm-archive"
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: archive, isDirectory: &isDirectory), isDirectory.boolValue { archives.append(archive) }
+      }
+    }
+    for archive in archives {
+      for name in (try? fm.contentsOfDirectory(atPath: archive)) ?? [] where !name.hasSuffix(".jsonl") {
+        let dir = archive + "/" + name
+        guard let data = fm.contents(atPath: dir + "/meta.json"), let meta = try? decoder.decode(ChatMeta.self, from: data) else { continue }
+        if !metas.contains(where: { $0.room == meta.room && $0.kind == meta.kind }) { metas.append(meta) }
+        if let text = try? String(contentsOfFile: archive + "/\(name).jsonl", encoding: .utf8) {
+          for line in text.split(separator: "\n") {
+            guard let msg = try? decoder.decode(ChatMessage.self, from: Data(line.utf8)) else { continue }
+            let body = msg.file.flatMap { try? String(contentsOfFile: bodyFilePath($0), encoding: .utf8) }
+            stored.append(StoredChatMessage(room: meta.room, kind: meta.kind, seq: msg.seq, message: msg, bodyText: body))
+          }
+        }
+      }
+    }
+    db.migrateChatsIfNeeded(rooms: metas, messages: stored)
+  }
+
   public static func isGlobalRoom(_ name: String) -> Bool {
     name.trimmingCharacters(in: .whitespacesAndNewlines) == globalRoomName
   }
@@ -262,9 +326,8 @@ public enum ChatStore {
   // MARK: - 查找与列表
 
   public static func loadMeta(room: String, kind: ChatKind) -> ChatMeta? {
-    let path = metaPath(room: room, kind: kind)
-    guard let data = FileManager.default.contents(atPath: path) else { return nil }
-    return try? JSONDecoder().decode(ChatMeta.self, from: data)
+    ensureChatsMigrated()
+    return (try? HaiyinDatabase.shared())?.loadChatRoom(room: room, kind: kind)
   }
 
   /// 先按群聊找，再按私聊找
@@ -278,6 +341,8 @@ public enum ChatStore {
     guard meta.kind == .group else {
       throw HaiyinError.invalidArgument("旧私聊已转为只读归档，不能修改，请改在项目群里 @ 对方")
     }
+    ensureChatsMigrated()
+    try HaiyinDatabase.shared().upsertChatRoom(meta)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     let data = try encoder.encode(meta)
@@ -286,7 +351,11 @@ public enum ChatStore {
 
   /// 列出全部群聊和私聊（按最后更新时间倒序）
   public static func listAllRooms() -> [RoomSummary] {
-    scanRooms().rooms
+    ensureChatsMigrated()
+    return ((try? HaiyinDatabase.shared())?.loadChatRooms() ?? []).map { meta in
+      let messages = readMessages(room: meta.room, kind: meta.kind)
+      return RoomSummary(meta: meta, messageCount: messages.count, lastMessage: messages.last)
+    }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }
   }
 
   /// 房间消息缓存的键：`<kind>|<room>`
@@ -294,28 +363,13 @@ public enum ChatStore {
 
   /// 扫一遍所有房间：每个 .jsonl 只读一次，顺手把读到的消息按房间留下来，给时间线复用（T26）
   private static func scanRooms() -> (rooms: [RoomSummary], messages: [String: [ChatMessage]]) {
+    ensureChatsMigrated()
     var results: [RoomSummary] = []
     var cache: [String: [ChatMessage]] = [:]
-    // 群：各群文件夹；旧私聊：各项目 `chats/dm-archive/` 下的只读归档文件夹
-    let dmFolders: [String] = HaiyinPaths.dmArchiveDirs().flatMap { archiveDir in
-      ((try? FileManager.default.contentsOfDirectory(atPath: archiveDir)) ?? [])
-        .filter { !$0.hasPrefix(".") && !$0.hasSuffix(".jsonl") }
-        .sorted()
-        .map { archiveDir + "/" + $0 }
-    }
-    for folders in [HaiyinPaths.groupFolders(), dmFolders] {
-      for folder in folders {
-        let metaFile = folder + "/meta.json"
-        guard let data = FileManager.default.contents(atPath: metaFile),
-              let meta = try? JSONDecoder().decode(ChatMeta.self, from: data) else { continue }
-        let msgs = readMessages(room: meta.room, kind: meta.kind)
-        cache[roomKey(room: meta.room, kind: meta.kind)] = msgs
-        results.append(RoomSummary(
-          meta: meta,
-          messageCount: msgs.count,
-          lastMessage: msgs.last
-        ))
-      }
+    for meta in (try? HaiyinDatabase.shared())?.loadChatRooms() ?? [] {
+      let msgs = readMessages(room: meta.room, kind: meta.kind)
+      cache[roomKey(room: meta.room, kind: meta.kind)] = msgs
+      results.append(RoomSummary(meta: meta, messageCount: msgs.count, lastMessage: msgs.last))
     }
     return (results.sorted { $0.meta.updatedAt > $1.meta.updatedAt }, cache)
   }
@@ -380,27 +434,25 @@ public enum ChatStore {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try HaiyinPaths.atomicWrite(try encoder.encode(meta), to: dir + "/meta.json")
+    try HaiyinDatabase.shared().upsertChatRoom(meta)
     return meta
   }
 
   // MARK: - 读写消息与防刷屏统计
 
   public static func readMessages(room: String, kind: ChatKind, limit: Int? = nil) -> [ChatMessage] {
-    let path = jsonlPath(room: room, kind: kind)
-    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+    ensureChatsMigrated()
+    let base = (try? HaiyinDatabase.shared())?.loadChatMessages(room: room, kind: kind, limit: limit) ?? []
     let receipts = readReceipts(room: room, kind: kind)
-    let decoder = JSONDecoder()
     var list: [ChatMessage] = []
-    for line in text.split(separator: "\n") {
-      if var msg = try? decoder.decode(ChatMessage.self, from: Data(line.utf8)) {
+    for var msg in base {
         if let pending = msg.inbox, !pending.isEmpty,
            let readers = receipts[msg.seq], !readers.isEmpty {
           let readLower = Set(readers.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
           let remaining = pending.filter { !readLower.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
           msg.inbox = remaining.isEmpty ? nil : remaining
         }
-        list.append(msg)
-      }
+      list.append(msg)
     }
     if let limit, limit > 0, list.count > limit {
       return Array(list.suffix(limit))
@@ -526,7 +578,11 @@ public enum ChatStore {
 
   /// 读取单条消息的完整正文（如果落盘到 `<seq>.md`，自动读取磁盘内容）
   public static func fullText(of message: ChatMessage) -> String {
-    bodyFileText(of: message) ?? message.text
+    ensureChatsMigrated()
+    let stored = (try? HaiyinDatabase.shared())?.loadAllStoredChatMessages().first(where: {
+      $0.seq == message.seq && $0.message.ts == message.ts && $0.message.from == message.from && $0.message.text == message.text
+    })?.bodyText
+    return stored ?? bodyFileText(of: message) ?? message.text
   }
 
   private static func bodyFileText(of message: ChatMessage) -> String? {
@@ -578,8 +634,9 @@ public enum ChatStore {
       guard lock >= 0 else { throw POSIXError(.EIO) }
       defer { close(lock) }
       guard flock(lock, LOCK_EX) == 0 else { throw POSIXError(.EIO) }
-      let existing = readMessages(room: room, kind: kind)
-      let nextSeq = (existing.last?.seq ?? 0) + 1
+      ensureChatsMigrated()
+      let database = try HaiyinDatabase.shared()
+      let nextSeq = database.maxChatSeq(room: room, kind: kind) + 1
       let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
 
       var storedText = trimmed
@@ -619,6 +676,7 @@ public enum ChatStore {
         throw HaiyinError.invalidArgument("消息编码失败")
       }
       try HaiyinPaths.appendLine(line, to: jsonlPath(room: room, kind: kind))
+      try database.insertChatMessage(room: room, kind: kind, message: msg, bodyText: trimmed)
 
       if var meta = loadMeta(room: room, kind: kind) {
         roomProject = meta.project
@@ -736,6 +794,10 @@ public enum ChatStore {
   @discardableResult
   public static func markDelivered(room: String, kind: ChatKind, message: ChatMessage) throws -> Bool {
     guard !message.delivered else { return true }
+    ensureChatsMigrated()
+    var deliveredMessage = message
+    deliveredMessage.delivered = true
+    try HaiyinDatabase.shared().updateChatMessage(room: room, kind: kind, message: deliveredMessage)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let lineData = try encoder.encode(message)
@@ -746,7 +808,7 @@ public enum ChatStore {
 
     let path = jsonlPath(room: room, kind: kind)
     guard let fileData = FileManager.default.contents(atPath: path),
-          let lineRange = fileData.range(of: lineData, options: .backwards) else { return false }
+          let lineRange = fileData.range(of: lineData, options: .backwards) else { return true }
     let offset = lineRange.lowerBound + (fieldInLine.lowerBound - lineData.startIndex)
 
     let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
@@ -1280,8 +1342,10 @@ public enum ChatStore {
   public static func trashThread(_ thread: ChatThread, now: Date = Date()) throws -> TrashResult {
     let fm = FileManager.default
     let docsRoot = HaiyinPaths.documentsDir + "/"
+    let metas = [thread.meta].compactMap({ $0 }) + thread.legacyRooms
+    let database = try HaiyinDatabase.shared()
     var sources: [String] = []
-    for meta in [thread.meta].compactMap({ $0 }) + thread.legacyRooms {
+    for meta in metas {
       // 群的 chat.jsonl（含其内 dm-archive/）都在群文件夹里，挪文件夹就够了；
       // 归档在别的项目（如 misc）下的旧私聊再单独补挪
       let paths = meta.kind == .group
@@ -1292,7 +1356,7 @@ public enum ChatStore {
         if !alreadyCovered { sources.append(p) }
       }
     }
-    guard !sources.isEmpty else {
+    guard !sources.isEmpty || metas.contains(where: { database.loadChatRoom(room: $0.room, kind: $0.kind) != nil }) else {
       throw HaiyinError.invalidArgument("「\(thread.title)」没有聊天记录可删")
     }
 
@@ -1316,7 +1380,8 @@ public enum ChatStore {
       try fm.moveItem(atPath: src, toPath: target)
       moved.append(rel)
     }
-    for meta in [thread.meta].compactMap({ $0 }) + thread.legacyRooms {
+    for meta in metas {
+      try database.deleteChatRoom(room: meta.room, kind: meta.kind)
       clearReadReceipts(room: meta.room, kind: meta.kind)
     }
     return TrashResult(title: thread.title, trashDir: dest, moved: moved)
