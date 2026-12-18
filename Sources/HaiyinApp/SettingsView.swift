@@ -2710,6 +2710,8 @@ private struct GeneralSettingsPane: View {
 
         InboxSettingsPane()
 
+        DataTransferSection()
+
         VStack(alignment: .leading, spacing: 12) {
           HStack {
             VStack(alignment: .leading, spacing: 2) {
