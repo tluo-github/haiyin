@@ -6,4 +6,3 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T151 | 适配 MemberVisualTests 到动态自由角色模型，规格见 `docs/tasks/T151.md` | Codex | 进行中 |
