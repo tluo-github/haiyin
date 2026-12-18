@@ -109,7 +109,7 @@ struct NewSessionSheet: View {
 
   // 更多选项（默认收起，不干扰主流程）
   @State private var showMore = false
-  @State private var role: AgentRole = .worker
+  @State private var role: AgentRole = .none
   @State private var customRuleIds: Set<String> = []
   @State private var rulesTouched = false
   @State private var codexYolo = false
@@ -236,8 +236,20 @@ struct NewSessionSheet: View {
     return "\(toolName) · \(presetName)"
   }
 
+  private var currentProjectName: String? {
+    let p = project.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !p.isEmpty { return p }
+    let base = Paths.expand(path.trimmingCharacters(in: .whitespacesAndNewlines))
+    guard !base.isEmpty else { return nil }
+    if let ws = configStore.config.workspaces.first(where: { $0.fullPath == base }) {
+      return ws.name
+    }
+    let last = URL(fileURLWithPath: base).lastPathComponent
+    return last.isEmpty ? nil : last
+  }
+
   private var availablePresets: [LaunchPreset] {
-    presetStore.enabledPresets(for: tool)
+    presetStore.roles(forProject: currentProjectName, tool: tool)
   }
 
   private var activePreset: LaunchPreset? {
@@ -440,13 +452,14 @@ struct NewSessionSheet: View {
   private var roleSummaryHint: String {
     if let p = activePreset {
       let docs = effectiveDocs.map(\.fileName)
+      let scopePrefix = p.project.map { "「\($0)」专属角色 · " } ?? ""
       if docs.isEmpty && p.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        return "使用「\(p.name)」预设"
+        return "\(scopePrefix)使用「\(p.name)」角色"
       }
       if !docs.isEmpty {
-        return "自动附带守则：\(docs.joined(separator: "、"))"
+        return "\(scopePrefix)自动附带守则：\(docs.joined(separator: "、"))"
       }
-      return p.summary.isEmpty ? "自动附带「\(p.name)」精简提示词" : p.summary
+      return scopePrefix + (p.summary.isEmpty ? "自动附带「\(p.name)」开场提示词" : p.summary)
     }
     if rulesTouched && !effectiveDocs.isEmpty {
       return "已手动附带守则：\(effectiveDocs.map(\.fileName).joined(separator: "、"))"
@@ -856,14 +869,19 @@ struct NewSessionSheet: View {
     .help(usage?.tooltip ?? profileName.map { "内部档案：\($0)" } ?? title)
   }
 
-  // MARK: - 第二核心：设角色（一键切换，直达管理）
+  // MARK: - 第二核心：选角色（按当前项目置前专属角色 + 全局角色 + 自由对话）
 
   private var roleSection: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack {
-        Text("角色预设")
+        Text("角色")
           .font(.caption.weight(.semibold))
           .foregroundStyle(.secondary)
+        if let proj = currentProjectName, availablePresets.contains(where: { $0.project != nil }) {
+          Text("已置前「\(proj)」专属")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.tertiary)
+        }
         Spacer()
         Button {
           dismiss()
@@ -880,15 +898,16 @@ struct NewSessionSheet: View {
       }
 
       FlowLayout(spacing: 6) {
-        roleChip(id: "", title: "自由对话", icon: "bubble.left", tint: .secondary)
         ForEach(availablePresets) { p in
           roleChip(
             id: p.id,
             title: p.name,
-            icon: p.role.icon,
-            tint: MemberVisual.roleTint(p.role)
+            icon: p.roleIcon,
+            tint: p.tint,
+            projectTag: p.project != nil ? "专属" : nil
           )
         }
+        roleChip(id: "", title: "自由对话（无角色）", icon: "bubble.left", tint: .secondary, projectTag: nil)
       }
 
       Text(roleSummaryHint)
@@ -898,15 +917,16 @@ struct NewSessionSheet: View {
     }
   }
 
-  private func roleChip(id: String, title: String, icon: String, tint: Color) -> some View {
+  private func roleChip(id: String, title: String, icon: String, tint: Color, projectTag: String?) -> some View {
     let active = selectedPresetId == id
     return Button {
       selectedPresetId = id
       rulesTouched = false
       if let p = activePreset {
-        role = p.role
+        role = CollabRole(rawValue: p.id) ?? p.role
         codexYolo = p.codexYolo
       } else {
+        role = .none
         codexYolo = false
       }
       if !workplaceTouched { workplace = defaultWorkplace }
@@ -915,15 +935,23 @@ struct NewSessionSheet: View {
       HStack(spacing: 4.5) {
         Image(systemName: icon)
           .font(.system(size: 10.5))
-          .foregroundStyle(active ? tint : .secondary)
+          .foregroundStyle(active ? tint : tint.opacity(0.75))
         Text(title)
           .font(.caption.weight(active ? .semibold : .regular))
           .foregroundStyle(active ? .primary : .secondary)
+        if let projectTag {
+          Text(projectTag)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 0.5)
+            .background(Capsule().fill(tint.opacity(0.14)))
+        }
       }
       .padding(.horizontal, 9)
       .padding(.vertical, 5)
-      .background(Capsule().fill(active ? DS.selectedFill : DS.surface))
-      .overlay(Capsule().strokeBorder(active ? Color.accentColor.opacity(0.6) : DS.border, lineWidth: active ? 1 : 0.75))
+      .background(Capsule().fill(active ? tint.opacity(0.14) : DS.surface))
+      .overlay(Capsule().strokeBorder(active ? tint.opacity(0.6) : DS.border, lineWidth: active ? 1 : 0.75))
     }
     .buttonStyle(.plain)
   }
@@ -1257,15 +1285,25 @@ struct NewSessionSheet: View {
       }
 
       if configStore.config.multiAgentCollab {
+        let dynamicRoles = presetStore.selectableRoles(forProject: currentProjectName)
         HStack(spacing: 10) {
           VStack(alignment: .leading, spacing: 3) {
-            Text("协作身份").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Text("成员角色").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             Picker("", selection: $role) {
-              ForEach(AgentRole.selectable, id: \.self) { Text($0.label).tag($0) }
+              Text("无角色（普通）").tag(AgentRole.none)
+              if !dynamicRoles.isEmpty {
+                Divider()
+                ForEach(dynamicRoles) { item in
+                  Text(item.name).tag(CollabRole(item.id))
+                }
+              }
+              if role != .none && !dynamicRoles.contains(where: { $0.id == role.rawValue }) {
+                Text(MemberVisual.roleLabel(role) ?? role.rawValue).tag(role)
+              }
             }
             .pickerStyle(.menu)
             .labelsHidden()
-            .frame(width: 130)
+            .frame(width: 136)
           }
           VStack(alignment: .leading, spacing: 3) {
             Text("开发端口").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
@@ -1407,8 +1445,9 @@ struct NewSessionSheet: View {
 
     if let r = initialRole {
       role = r
-      if let def = presetStore.defaultPreset(for: r, tool: tool) {
+      if let def = presetStore.defaultPreset(for: r, tool: tool, project: currentProjectName) {
         selectedPresetId = def.id
+        role = CollabRole(rawValue: def.id) ?? def.role
         codexYolo = def.codexYolo
       }
       if !workplaceTouched { workplace = defaultWorkplace }
@@ -1441,12 +1480,13 @@ struct NewSessionSheet: View {
     }
 
     let savedPreset = AILaunchPrefs.preferredPresetID(scope: sc)
-    if let p = presetStore.preset(id: savedPreset), p.enabled && p.supports(tool: tool) {
+    if let p = availablePresets.first(where: { $0.id == savedPreset }) {
       selectedPresetId = p.id
-      role = p.role
+      role = CollabRole(rawValue: p.id) ?? p.role
       codexYolo = p.codexYolo
     } else {
       selectedPresetId = ""
+      role = .none
       codexYolo = false
     }
     rulesTouched = false
@@ -1459,6 +1499,7 @@ struct NewSessionSheet: View {
 
     if let p = activePreset, !p.supports(tool: tool) {
       selectedPresetId = ""
+      role = .none
       if !registerTouched { register = Self.defaultRegister(for: activePreset) }
     }
     if tool == "codex", let p = activePreset {

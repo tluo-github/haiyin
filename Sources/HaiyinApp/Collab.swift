@@ -230,9 +230,12 @@ struct AgentRow: Identifiable, Hashable {
     return (tool == "claude" && conf != nil) ? .brain : .worker
   }
 
-  var isBrain: Bool { role == .brain }
-  /// Codex 工人必须新开会话（不 resume），以吃到项目级配置和 YOLO mode
-  var isCodexWorker: Bool { tool == "codex" && role == .worker }
+  var isBrain: Bool { RoleStore.isBrain(role) }
+  /// Codex 工人（或开启 codexYolo 的角色）必须新开会话（不 resume），以吃到项目级配置和 YOLO mode
+  var isCodexWorker: Bool {
+    guard tool == "codex" else { return false }
+    return RoleStore.get(id: role.rawValue)?.codexYolo ?? (role == .worker)
+  }
 
   var title: String {
     if let c = conf {
@@ -1030,7 +1033,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
                  preset: LaunchPreset? = nil, extraPrompt: String? = nil, useDefaultPreset: Bool = true,
                  overrideDocs: [RuleDoc]? = nil, overrideCodexYolo: Bool? = nil) {
     let expanded = Paths.expand(path)
-    let resolvedPreset = preset ?? (useDefaultPreset ? PresetStore.shared.defaultPreset(for: role, tool: tool) : nil)
+    let resolvedPreset = preset ?? (useDefaultPreset ? PresetStore.shared.defaultPreset(for: role, tool: tool, project: project) : nil)
     if register {
       let roleName = resolvedPreset?.name ?? (useDefaultPreset ? role.label : "自由对话")
       AgentStore.upsert(tool: tool, role: role, path: expanded, project: project, task: task, label: label ?? roleName, account: account, model: model, port: port)

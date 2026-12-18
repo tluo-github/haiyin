@@ -686,29 +686,16 @@ struct OnboardingView: View {
       if !store.config.enabledPacks.contains("通用") {
         store.config.enabledPacks.append("通用")
       }
-      // 如果是全新用户（尚未自定义预设），把 3 个办公模板加入预设库，且不删除已有预设
+      // 如果是全新用户（尚未自定义角色），把 3 个办公模板加入角色库，且不删除已有角色
       let presetStore = PresetStore.shared
+      presetStore.reload()
       let hasOfficePreset = presetStore.presets.contains {
         ["报表核对", "公文与汇报", "会议纪要"].contains($0.name)
       }
       if !hasOfficePreset {
         for tpl in LaunchPreset.templates where ["tpl-report-check", "tpl-writing", "tpl-meeting"].contains(tpl.id) {
-          presetStore.presets.append(
-            LaunchPreset(
-              id: UUID().uuidString.lowercased(),
-              name: tpl.name,
-              summary: tpl.summary,
-              enabled: true,
-              role: tpl.role,
-              prompt: tpl.prompt,
-              ruleFiles: tpl.ruleFiles,
-              tools: ["claude", "agy", "codex"],
-              codexYolo: tpl.codexYolo,
-              isDefaultForRole: false
-            )
-          )
+          presetStore.addFromTemplate(tpl)
         }
-        presetStore.save()
       }
     } else {
       // 开发与多 AI 协作模式：启用所有已发现动作包

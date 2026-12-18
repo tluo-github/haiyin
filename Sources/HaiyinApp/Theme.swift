@@ -96,6 +96,10 @@ enum DS {
   /// 验收员用琥珀色，海印助手用靛蓝色
   static let roleQA = adaptive(light: rgba(166, 92, 0), dark: rgba(251, 191, 36))
   static let roleAssistant = adaptive(light: rgba(79, 70, 205), dark: rgba(165, 180, 252))
+  /// T148 扩展角色色（对齐 HaiyinCore.RoleColor 7 色语义盘，浅色压得住白底，暗夜柔和提亮）
+  static let roleEmerald = adaptive(light: rgba(21, 128, 61), dark: rgba(74, 222, 128))
+  static let rolePurple = adaptive(light: rgba(126, 34, 206), dark: rgba(192, 132, 252))
+  static let roleSlate = adaptive(light: rgba(71, 85, 105), dark: rgba(148, 163, 184))
   /// 没有身份（none）的成员：认不出工具时用中性灰
   static let roleNone = adaptive(light: rgba(118, 118, 128), dark: rgba(152, 152, 162))
   /// 没有身份的成员按工具上色（12-14 站长定，推翻 T20「普通一律中性灰」）：Claude 暖橙棕、Codex 蓝灰、agy 蓝紫，都压低饱和度，不和状态色抢眼

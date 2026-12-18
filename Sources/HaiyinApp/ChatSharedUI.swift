@@ -173,38 +173,52 @@ struct MemberVisual {
     }
   }
 
-  /// 角色语义色
+  /// 角色语义色（优先读 RoleStore / PresetStore 自定义颜色，映射到双主题自适应色盘）
   static func roleTint(_ role: CollabRole) -> Color {
+    if role == .none { return DS.roleNone }
+    if let preset = PresetStore.shared.preset(id: role.rawValue) {
+      return preset.tint
+    }
+    if let record = RoleStore.get(id: role.rawValue),
+       let parsed = RoleColor(rawValue: RoleColor.normalize(record.color)) {
+      return parsed.tint
+    }
     switch role {
-    case .brain: DS.roleBrain
-    case .worker: DS.roleWorker
-    case .qa: DS.roleQA
-    case .none: DS.roleNone
-    default: RoleStore.isBrain(role) ? DS.roleBrain : DS.roleWorker
+    case .brain: return DS.roleBrain
+    case .worker: return DS.roleWorker
+    case .qa: return DS.roleQA
+    default: return RoleStore.isBrain(role) ? DS.roleBrain : DS.roleWorker
     }
   }
 
-  /// 角色中文标签
+  /// 角色中文标签（优先读 RoleStore / PresetStore 自定义名称）
   static func roleLabel(_ role: CollabRole) -> String? {
-    role == .none ? nil : role.label
+    guard role != .none else { return nil }
+    if let name = PresetStore.shared.preset(id: role.rawValue)?.name, !name.isEmpty {
+      return name
+    }
+    return RoleStore.displayLabel(for: role)
   }
 
   /// 按协作角色 + 工具生成统一视觉配置
   static func forRole(_ role: CollabRole, tool: String) -> MemberVisual {
     let badge = toolSymbol(tool)
     let help = toolName(tool)
+    let tint = roleTint(role)
     switch role {
     case .brain:
-      return MemberVisual(symbol: "brain", tint: DS.roleBrain, badge: badge, badgeHelp: help)
+      return MemberVisual(symbol: "brain", tint: tint, badge: badge, badgeHelp: help)
     case .worker:
-      return MemberVisual(symbol: "hammer.fill", tint: DS.roleWorker, badge: badge, badgeHelp: help)
+      return MemberVisual(symbol: "hammer.fill", tint: tint, badge: badge, badgeHelp: help)
     case .qa:
-      return MemberVisual(symbol: role.icon, tint: roleTint(role), badge: badge, badgeHelp: help)
+      return MemberVisual(symbol: role.icon, tint: tint, badge: badge, badgeHelp: help)
     case .none:
       // 普通会话（无协作身份）：按工具上色直接画工具图标，不重复挂右下角小图标（12-14 起不再一律灰）
       return MemberVisual(symbol: badge ?? "terminal", tint: toolTint(tool), badgeHelp: help)
     default:
-      return MemberVisual(symbol: role.icon, tint: roleTint(role), badge: badge, badgeHelp: help)
+      let isBrain = PresetStore.shared.preset(id: role.rawValue)?.isBrain ?? RoleStore.isBrain(role)
+      let sym = isBrain ? "brain" : role.icon
+      return MemberVisual(symbol: sym, tint: tint, badge: badge, badgeHelp: help)
     }
   }
 

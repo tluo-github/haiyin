@@ -91,17 +91,29 @@ struct SessionInspectorPane: View {
       VStack(alignment: .leading, spacing: 8) {
         // 角色（协作模式支持直接切换）
         if multiCollab {
+          let roleOptions = PresetStore.shared.selectableRoles(forProject: row.project.isEmpty ? nil : row.project)
           InspectorInfoRow(label: "角色") {
             Menu {
-              ForEach(AgentRole.selectable, id: \.self) { r in
+              ForEach(roleOptions) { item in
+                let targetRole = CollabRole(item.id)
                 Button {
-                  collab.setRole(row, to: r)
+                  collab.setRole(row, to: targetRole)
                 } label: {
-                  if collabRole == r {
-                    Label(r.label, systemImage: "checkmark")
+                  if collabRole == targetRole {
+                    Label(item.name, systemImage: "checkmark")
                   } else {
-                    Text(r.label)
+                    Text(item.project.map { "\(item.name)（\($0)）" } ?? item.name)
                   }
+                }
+              }
+              Divider()
+              Button {
+                collab.setRole(row, to: .none)
+              } label: {
+                if collabRole == .none {
+                  Label("普通（无角色）", systemImage: "checkmark")
+                } else {
+                  Text("普通（无角色）")
                 }
               }
             } label: {

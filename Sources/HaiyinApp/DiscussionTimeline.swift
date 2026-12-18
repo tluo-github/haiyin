@@ -1093,7 +1093,7 @@ private struct TimelineNodeBadge: View {
         Circle()
           .strokeBorder(ringColor, lineWidth: 2)
           .frame(width: 28, height: 28)
-        AIToolGlyph(tool: node.tool, accent: ringColor, isBrain: node.lane == 0 || node.role == .brain)
+        AIToolGlyph(tool: node.tool, accent: ringColor, isBrain: node.lane == 0 || RoleStore.isBrain(node.role))
       }
       .overlay(alignment: .bottomTrailing) {
         if node.kind == .merge {

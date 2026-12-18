@@ -1758,7 +1758,7 @@ enum ResultsAggregator {
         }
         let m = memberById[primary] ?? memberByName[primary]
         let role = m?.role ?? (primary.lowercased().contains("brain") ? .brain : .worker)
-        let isBrain = role == .brain
+        let isBrain = RoleStore.isBrain(role)
         return (
           m?.id ?? primary,
           m?.name ?? primary,
@@ -1773,7 +1773,7 @@ enum ResultsAggregator {
       if agentRaw.isEmpty {
         let brainMember = memberById[byRaw]
           ?? memberByName[byRaw]
-          ?? members.first(where: { $0.role == .brain && $0.project == project })
+          ?? members.first(where: { RoleStore.isBrain($0.role) && $0.project == project })
         let brainId = brainMember?.id ?? (byRaw.isEmpty ? "brain-\(project)" : byRaw)
         let display = brainMember?.name ?? (byRaw.isEmpty ? "大脑" : byRaw)
         let tool = brainMember?.tool ?? inferTool(from: brainId)
@@ -1782,7 +1782,7 @@ enum ResultsAggregator {
 
       let m = memberById[agentRaw] ?? memberByName[agentRaw]
       let role = m?.role ?? .worker
-      let isBrain = role == .brain
+      let isBrain = RoleStore.isBrain(role)
       return (
         m?.id ?? agentRaw,
         m?.name ?? agentRaw,
