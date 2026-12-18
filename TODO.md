@@ -6,3 +6,7 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
+| T146 | Skill 软链同步支持 OpenCode（`~/.config/opencode/skills`），规格见 `docs/tasks/T146.md` | Codex | 进行中 |
+| T147 | 动态角色核心与 CLI（SQLite `roles` 表 + 自由角色 ID + 迁移 `presets.json`），规格见 `docs/tasks/T147.md` | agy | 进行中 |
+| T148 | App 角色管理 UI + 合并预设 + 新会话按项目选角色 | 待派 | 待 T147 合并 |
+| T149 | 数据库配置导出 / 导入（CLI + 设置页，便于跨 Mac 迁移） | 待派 | 待 T147 合并 |
