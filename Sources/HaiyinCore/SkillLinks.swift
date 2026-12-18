@@ -4,8 +4,9 @@ import Foundation
 /// 管理装到各家 AI 的 Skill 软链接：
 /// - Codex / Gemini CLI / agy 共用 `~/.agents/skills/<名字>`
 /// - Claude Code 使用 `~/.claude/skills/<名字>`
-/// - 清单记录在 `~/Documents/海印/config/skills.json`（`HaiyinPaths.skillRegistryFile`，路径以 `~/` 开头保存，读时展开；只认我们建的软链接，绝不碰两处目录里的其他内容如 `synced/`）
-/// - 仅在环境变量 `HAIYIN_SKILL_HOME` 非空时覆盖家目录，供隔离测试使用
+/// - OpenCode 使用 `~/.config/opencode/skills/<名字>`
+/// - 清单记录在 `~/.haiyin/haiyin.sqlite` 的 `skills` 表（路径以 `~/` 开头保存，读时展开；首次自动从旧 `skills.json` 迁移一次；只认我们建的软链接，绝不碰目录里的其他内容如 `synced/`）
+/// - 仅在环境变量 `HAIYIN_SKILL_HOME` 非空时覆盖家目录，供隔离测试使用（使用 `<HAIYIN_SKILL_HOME>/.haiyin/haiyin.sqlite`）
 public enum SkillLinks {
   public static let homeOverrideEnvKey = "HAIYIN_SKILL_HOME"
 
@@ -30,7 +31,7 @@ public enum SkillLinks {
     }
   }
 
-  /// 持久化到 `~/Documents/海印/config/skills.json` 的登记项（`sourcePath` 存 `~/` 开头路径，读时展开）
+  /// 持久化到 SQLite `skills` 表的登记项（`sourcePath` 存 `~/` 开头路径，读时展开）
   public struct RegistryEntry: Codable, Hashable, Sendable {
     public var name: String
     public var sourcePath: String
@@ -173,6 +174,26 @@ public enum SkillLinks {
     return HaiyinPaths.skillRegistryFile
   }
 
+  /// 当前生效的 SQLite 数据库路径（`HAIYIN_SKILL_HOME` 隔离模式下使用 `<home>/.haiyin/haiyin.sqlite`）
+  public static func databasePath(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    if let raw = env[homeOverrideEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+      let home = URL(fileURLWithPath: HaiyinPaths.expand(raw)).standardizedFileURL.path
+      return home + "/.haiyin/haiyin.sqlite"
+    }
+    return HaiyinPaths.databaseFile
+  }
+
+  /// 若目标数据库尚未完成首次技能迁移，从当前环境对应的旧 `skills.json` 自动导入（只迁一次，不删原文件）
+  @discardableResult
+  public static func migrateLegacyRegistryIfNeeded(
+    database: HaiyinDatabase,
+    env: [String: String] = ProcessInfo.processInfo.environment
+  ) -> Bool {
+    (try? database.migrateSkillsIfNeeded {
+      readLegacyRegistryEntries(env: env)
+    }) ?? false
+  }
+
   /// 按当前生效的家目录展开 `~/` 路径
   public static func expandPath(_ raw: String, env: [String: String] = ProcessInfo.processInfo.environment) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -236,7 +257,7 @@ public enum SkillLinks {
     try validateSkillName(resolvedName)
 
     // 3. 检查清单中是否已有同名但指向不同原件的登记
-    var entries = loadRegistry(env: env)
+    let entries = loadRegistry(env: env)
     if let existing = entries.first(where: { $0.name == resolvedName }),
        !pathsReferToSameTarget(existing.sourcePath, sourcePath) {
       throw HaiyinError.invalidArgument(
@@ -280,19 +301,10 @@ public enum SkillLinks {
       throw error
     }
 
-    // 6. 更新清单（原子写入）
+    // 6. 更新清单（写入 SQLite）
     let now = HaiyinTime.nowISO()
-    if let idx = entries.firstIndex(where: { $0.name == resolvedName }) {
-      entries[idx].sourcePath = sourcePath
-      entries[idx].installedAt = now
-    } else {
-      entries.append(RegistryEntry(name: resolvedName, sourcePath: sourcePath, installedAt: now))
-      entries.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-    try saveRegistry(entries, env: env)
-
-    let entry = entries.first(where: { $0.name == resolvedName })
-      ?? RegistryEntry(name: resolvedName, sourcePath: sourcePath, installedAt: now)
+    let entry = RegistryEntry(name: resolvedName, sourcePath: sourcePath, installedAt: now)
+    try upsertRegistryEntry(entry, env: env)
     return inspect(entry: entry, env: env)
   }
 
@@ -305,7 +317,7 @@ public enum SkillLinks {
     let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
     try validateSkillName(name)
 
-    var entries = loadRegistry(env: env)
+    let entries = loadRegistry(env: env)
     guard let idx = entries.firstIndex(where: { $0.name == name }) else {
       throw HaiyinError.invalidArgument("未找到由海印安装的 Skill「\(name)」（为保护原有文件，仅卸载已登记的软链接）")
     }
@@ -330,8 +342,7 @@ public enum SkillLinks {
     )
     let removedOpenCode = try removeManagedSymlink(at: openCodeLink, expectedSource: entry.sourcePath, label: prettyPath(openCodeLink, env: env), notes: &notes)
 
-    entries.remove(at: idx)
-    try saveRegistry(entries, env: env)
+    try deleteRegistryEntry(name: entry.name, env: env)
 
     return UnlinkResult(
       name: entry.name,
@@ -365,7 +376,7 @@ public enum SkillLinks {
       throw HaiyinError.invalidArgument("所选文件夹里没有找到 SKILL.md：\(newSource)")
     }
 
-    var entries = loadRegistry(env: env)
+    let entries = loadRegistry(env: env)
     guard let idx = entries.firstIndex(where: { $0.name == name }) else {
       throw HaiyinError.invalidArgument("未找到已登记的技能「\(name)」")
     }
@@ -419,10 +430,9 @@ public enum SkillLinks {
       throw error
     }
 
-    entries[idx].sourcePath = newSource
-    entries[idx].installedAt = HaiyinTime.nowISO()
-    try saveRegistry(entries, env: env)
-    return inspect(entry: entries[idx], env: env)
+    let updated = RegistryEntry(name: name, sourcePath: newSource, installedAt: HaiyinTime.nowISO())
+    try upsertRegistryEntry(updated, env: env)
+    return inspect(entry: updated, env: env)
   }
 
   /// 同步海印自带技能（如 `haiyin-skill`）到登记表与两处 AI 软链；
@@ -485,20 +495,18 @@ public enum SkillLinks {
     syncSymlink(at: claudeLink)
     syncSymlink(at: openCodeLink)
 
-    var entries = loadRegistry(env: env)
+    let entries = loadRegistry(env: env)
     let now = HaiyinTime.nowISO()
-    if let idx = entries.firstIndex(where: { $0.name == name }) {
-      if !pathsReferToSameTarget(entries[idx].sourcePath, sourcePath) {
-        entries[idx].sourcePath = sourcePath
-        entries[idx].installedAt = now
-        try saveRegistry(entries, env: env)
+    if var existing = entries.first(where: { $0.name == name }) {
+      if !pathsReferToSameTarget(existing.sourcePath, sourcePath) {
+        existing.sourcePath = sourcePath
+        existing.installedAt = now
+        try upsertRegistryEntry(existing, env: env)
       }
-      return inspect(entry: entries[idx], env: env)
+      return inspect(entry: existing, env: env)
     } else {
       let entry = RegistryEntry(name: name, sourcePath: sourcePath, installedAt: now)
-      entries.append(entry)
-      entries.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-      try saveRegistry(entries, env: env)
+      try upsertRegistryEntry(entry, env: env)
       return inspect(entry: entry, env: env)
     }
   }
@@ -869,31 +877,92 @@ public enum SkillLinks {
     }
   }
 
-  private static func loadRegistry(env: [String: String]) -> [RegistryEntry] {
-    let path = registryFilePath(env: env)
-    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
-      return []
+  private static func openDatabase(env: [String: String]) throws -> HaiyinDatabase {
+    if let raw = env[homeOverrideEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+      let home = URL(fileURLWithPath: HaiyinPaths.expand(raw)).standardizedFileURL.path
+      return try HaiyinDatabase.open(path: home + "/.haiyin/haiyin.sqlite")
     }
-    if let file = try? JSONDecoder().decode(RegistryFile.self, from: data) {
-      return file.skills.map { entry in
-        var expanded = entry
-        expanded.sourcePath = expandPath(entry.sourcePath, env: env)
-        return expanded
+    return try HaiyinDatabase.shared()
+  }
+
+  /// 首次迁移时检查的旧 `skills.json` 候选路径（隔离模式下严格限定在隔离目录内，绝不读真实家目录）
+  private static func legacyRegistryCandidatePaths(env: [String: String]) -> [String] {
+    let rawCandidates: [String]
+    if let raw = env[homeOverrideEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+      let home = URL(fileURLWithPath: HaiyinPaths.expand(raw)).standardizedFileURL.path
+      rawCandidates = [
+        home + "/.haiyin/skills.json",
+        home + "/Documents/海印/config/skills.json",
+      ]
+    } else if let baseOverride = env["HAIYIN_BASE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !baseOverride.isEmpty {
+      rawCandidates = [
+        HaiyinPaths.skillRegistryFile,
+        HaiyinPaths.documentsDir + "/config/skills.json",
+      ]
+    } else {
+      rawCandidates = [
+        HaiyinPaths.skillRegistryFile,
+        HaiyinPaths.home + "/Documents/海印/config/skills.json",
+      ]
+    }
+    var seen = Set<String>()
+    return rawCandidates.compactMap { path in
+      let std = (path as NSString).standardizingPath
+      return seen.insert(std).inserted ? std : nil
+    }
+  }
+
+  private static func readLegacyRegistryEntries(env: [String: String]) -> [RegistryEntry] {
+    var collected: [RegistryEntry] = []
+    var seenNames = Set<String>()
+    let decoder = JSONDecoder()
+    for path in legacyRegistryCandidatePaths(env: env) {
+      guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+            let file = try? decoder.decode(RegistryFile.self, from: data) else {
+        continue
+      }
+      for entry in file.skills {
+        guard seenNames.insert(entry.name).inserted else { continue }
+        var normalized = entry
+        let expanded = expandPath(entry.sourcePath, env: env)
+        normalized.sourcePath = prettyPath(expanded, env: env)
+        collected.append(normalized)
       }
     }
-    return []
+    return collected
+  }
+
+  private static func loadRegistry(env: [String: String]) -> [RegistryEntry] {
+    guard let db = try? openDatabase(env: env) else {
+      return []
+    }
+    migrateLegacyRegistryIfNeeded(database: db, env: env)
+    return db.loadSkills().map { entry in
+      var expanded = entry
+      expanded.sourcePath = expandPath(entry.sourcePath, env: env)
+      return expanded
+    }
+  }
+
+  private static func upsertRegistryEntry(_ entry: RegistryEntry, env: [String: String]) throws {
+    let db = try openDatabase(env: env)
+    var stored = entry
+    stored.sourcePath = prettyPath(entry.sourcePath, env: env)
+    try db.upsertSkill(stored)
+  }
+
+  private static func deleteRegistryEntry(name: String, env: [String: String]) throws {
+    let db = try openDatabase(env: env)
+    try db.deleteSkill(name: name)
   }
 
   private static func saveRegistry(_ entries: [RegistryEntry], env: [String: String]) throws {
+    let db = try openDatabase(env: env)
     let portable = entries.map { entry in
       var stored = entry
       stored.sourcePath = prettyPath(entry.sourcePath, env: env)
       return stored
     }
-    let payload = RegistryFile(version: 1, skills: portable)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    let data = try encoder.encode(payload)
-    try HaiyinPaths.atomicWrite(data, to: registryFilePath(env: env))
+    try db.replaceSkills(portable)
   }
 }

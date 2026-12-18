@@ -126,7 +126,7 @@ public struct SessionDailyTokenRow: Equatable, Hashable, Sendable {
 }
 
 /// 海印运行时 SQLite 数据库（`~/.haiyin/haiyin.sqlite`，WAL 模式，零第三方依赖）。
-/// 管理五张核心表：`events`、`members`、`session_files`、`session_daily_tokens`、`roles`。
+/// 管理六张核心表：`events`、`members`、`session_files`、`session_daily_tokens`、`roles`、`skills`。
 public final class HaiyinDatabase: @unchecked Sendable {
   private static let log = Logger(subsystem: "local.luotao.haiyin", category: "HaiyinDatabase")
   private static let registryLock = NSLock()
@@ -173,7 +173,7 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private var db: OpaquePointer?
   private var localWriteCounter: Int64 = 0
 
-  private static let schemaVersion = "2"
+  private static let schemaVersion = "3"
 
   private init(path: String) throws {
     self.path = path
@@ -302,6 +302,12 @@ public final class HaiyinDatabase: @unchecked Sendable {
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_roles_project ON roles(project);
+
+      CREATE TABLE IF NOT EXISTS skills (
+        name TEXT PRIMARY KEY,
+        source_path TEXT NOT NULL,
+        installed_at TEXT NOT NULL
+      );
       """)
     try setMetaLocked("schema_version", value: Self.schemaVersion)
   }
@@ -1172,5 +1178,139 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private func decodeStringArrayJSON(_ raw: String?) -> [String]? {
     guard let raw, let data = raw.data(using: .utf8) else { return nil }
     return try? JSONDecoder().decode([String].self, from: data)
+  }
+
+  // MARK: - 5. Skills 表（技能登记表）
+
+  public func isSkillsMigrated() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return getMetaLocked("skills_migrated") == "1"
+  }
+
+  /// 若尚未迁移，在立即事务中原子检查 `skills_migrated` 与 `skills` 表是否为空；
+  /// 仅当未迁移且表为空时导入历史登记项，并始终记录 `skills_migrated = 1`（只迁一次）。
+  @discardableResult
+  public func migrateSkillsIfNeeded(_ loader: () -> [SkillLinks.RegistryEntry]) throws -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if getMetaLocked("skills_migrated") == "1" { return false }
+    let candidates = loader()
+    return try inImmediateTransactionLocked {
+      if self.getMetaLocked("skills_migrated") == "1" { return false }
+      let migrated: Bool
+      if self.skillCountLocked() == 0, !candidates.isEmpty {
+        for entry in candidates {
+          try self.upsertSkillLocked(entry)
+        }
+        migrated = true
+      } else {
+        migrated = false
+      }
+      try self.setMetaLocked("skills_migrated", value: "1")
+      return migrated
+    }
+  }
+
+  public func skillCount() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return skillCountLocked()
+  }
+
+  private func skillCountLocked() -> Int {
+    guard let stmt = try? prepareLocked("SELECT COUNT(*) FROM skills;") else { return 0 }
+    defer { sqlite3_finalize(stmt) }
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+    return Int(sqlite3_column_int64(stmt, 0))
+  }
+
+  /// 读取 `skills` 表全部登记项（库中 `source_path` 保持 `~/` 开头，由 `SkillLinks` 展开）。
+  public func loadSkills() -> [SkillLinks.RegistryEntry] {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("""
+      SELECT name, source_path, installed_at
+      FROM skills
+      ORDER BY name COLLATE NOCASE ASC, name ASC;
+      """) else { return [] }
+    defer { sqlite3_finalize(stmt) }
+    var out: [SkillLinks.RegistryEntry] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      guard let name = columnString(stmt, index: 0),
+            let sourcePath = columnString(stmt, index: 1) else { continue }
+      let installedAt = columnString(stmt, index: 2) ?? HaiyinTime.nowISO()
+      out.append(SkillLinks.RegistryEntry(name: name, sourcePath: sourcePath, installedAt: installedAt))
+    }
+    return out
+  }
+
+  public func upsertSkill(_ entry: SkillLinks.RegistryEntry) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      try self.upsertSkillLocked(entry)
+    }
+  }
+
+  public func deleteSkill(name: String) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      let stmt = try self.prepareLocked("DELETE FROM skills WHERE name = ?1;")
+      defer { sqlite3_finalize(stmt) }
+      sqlite3_bind_text(stmt, 1, name, -1, sqliteTransient)
+      let rc = sqlite3_step(stmt)
+      guard rc == SQLITE_DONE else {
+        throw HaiyinError.invalidArgument("删除技能 \(name) 失败(\(rc))")
+      }
+    }
+  }
+
+  public func replaceSkills(_ entries: [SkillLinks.RegistryEntry]) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      try self.execLocked("DELETE FROM skills;")
+      for entry in entries {
+        try self.upsertSkillLocked(entry)
+      }
+      try self.setMetaLocked("skills_migrated", value: "1")
+    }
+  }
+
+  /// 导入技能登记表；`replace == true` 时清空旧表后写入，否则按 `name` 合并更新。
+  @discardableResult
+  public func importSkills(_ entries: [SkillLinks.RegistryEntry], replace: Bool) throws -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return try inImmediateTransactionLocked {
+      if replace {
+        try self.execLocked("DELETE FROM skills;")
+      }
+      for entry in entries {
+        try self.upsertSkillLocked(entry)
+      }
+      try self.setMetaLocked("skills_migrated", value: "1")
+      return entries.count
+    }
+  }
+
+  private func upsertSkillLocked(_ entry: SkillLinks.RegistryEntry) throws {
+    let stmt = try prepareLocked("""
+      INSERT INTO skills(name, source_path, installed_at)
+      VALUES(?1, ?2, ?3)
+      ON CONFLICT(name) DO UPDATE SET
+        source_path = excluded.source_path,
+        installed_at = excluded.installed_at;
+      """)
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, entry.name, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 2, entry.sourcePath, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 3, entry.installedAt, -1, sqliteTransient)
+    let rc = sqlite3_step(stmt)
+    guard rc == SQLITE_DONE else {
+      throw HaiyinError.invalidArgument("写入技能 \(entry.name) 失败(\(rc))")
+    }
   }
 }

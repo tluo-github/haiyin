@@ -43,7 +43,7 @@ final class RoleStoreTests: XCTestCase {
 
   func testDatabaseSchemaAndRoleCRUD() throws {
     let db = try HaiyinDatabase.shared()
-    XCTAssertEqual(db.schemaVersionValue(), "2")
+    XCTAssertEqual(db.schemaVersionValue(), "3")
 
     // 首次读取自动写入内置 brain / worker
     let initial = RoleStore.list(db: db)
