@@ -5,7 +5,7 @@ import SQLite3
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 /// 存储在 SQLite `events` 表中的事件记录（兼容原有 `HaiyinEventRecord` + 行号 ID）
-public struct StoredHaiyinEvent: Equatable, Hashable, Sendable {
+public struct StoredHaiyinEvent: Codable, Equatable, Hashable, Sendable {
   public var id: Int
   public var ts: String
   public var tsEpoch: Double
@@ -503,8 +503,8 @@ public final class HaiyinDatabase: @unchecked Sendable {
   }
 
   /// 读取协作事件（默认按 id 升序；给定 limit 时返回最新的 limit 条并保持升序）
-  public func loadEvents(limit: Int? = nil) -> [StoredHaiyinEvent] {
-    migrateEventsIfNeeded()
+  public func loadEvents(limit: Int? = nil, migrateLegacyFile: Bool = true) -> [StoredHaiyinEvent] {
+    if migrateLegacyFile { migrateEventsIfNeeded() }
     lock.lock()
     defer { lock.unlock() }
 
@@ -970,6 +970,88 @@ public final class HaiyinDatabase: @unchecked Sendable {
     }
   }
 
+  /// 导入角色；覆盖模式仅删除包中不存在的非内置角色。
+  @discardableResult
+  public func importRoles(_ roles: [RoleRecord], replaceNonBuiltin: Bool) throws -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return try inImmediateTransactionLocked {
+      if replaceNonBuiltin {
+        let incomingIds = Set(roles.map(\.id))
+        let existing = try self.prepareLocked("SELECT id, is_builtin FROM roles;")
+        defer { sqlite3_finalize(existing) }
+        var deleteIds: [String] = []
+        while sqlite3_step(existing) == SQLITE_ROW {
+          guard let raw = sqlite3_column_text(existing, 0) else { continue }
+          let id = String(cString: raw)
+          let isBuiltin = sqlite3_column_int(existing, 1) != 0 || RoleRecord.builtinIds.contains(id)
+          if !isBuiltin && !incomingIds.contains(id) { deleteIds.append(id) }
+        }
+        for id in deleteIds {
+          let stmt = try self.prepareLocked("DELETE FROM roles WHERE id = ?1;")
+          sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+          let rc = sqlite3_step(stmt)
+          sqlite3_finalize(stmt)
+          guard rc == SQLITE_DONE else { throw HaiyinError.invalidArgument("删除角色 \(id) 失败(\(rc))") }
+        }
+      }
+      for incoming in roles {
+        var role = incoming
+        if RoleRecord.builtinIds.contains(role.id) || self.loadRoleLocked(id: role.id)?.isBuiltin == true {
+          role.isBuiltin = true
+        }
+        try self.upsertRoleLocked(role)
+      }
+      return roles.count
+    }
+  }
+
+  /// 幂等导入事件，按迁移协议定义的六个字段判断重复。
+  @discardableResult
+  public func importEvents(_ events: [StoredHaiyinEvent]) throws -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return try inImmediateTransactionLocked {
+      var inserted = 0
+      for event in events {
+        let exists = try self.prepareLocked("""
+          SELECT 1 FROM events
+          WHERE ts = ?1 AND kind = ?2 AND project IS ?3 AND task IS ?4 AND agent IS ?5 AND text IS ?6
+          LIMIT 1;
+          """)
+        sqlite3_bind_text(exists, 1, event.ts, -1, sqliteTransient)
+        sqlite3_bind_text(exists, 2, event.kind, -1, sqliteTransient)
+        self.bindOptionalText(exists, index: 3, value: event.project)
+        self.bindOptionalText(exists, index: 4, value: event.task)
+        self.bindOptionalText(exists, index: 5, value: event.agent)
+        self.bindOptionalText(exists, index: 6, value: event.text)
+        let duplicate = sqlite3_step(exists) == SQLITE_ROW
+        sqlite3_finalize(exists)
+        if duplicate { continue }
+
+        let stmt = try self.prepareLocked("""
+          INSERT INTO events(ts, ts_epoch, day, kind, project, task, agent, by_name, commit_hash, text)
+          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
+          """)
+        sqlite3_bind_text(stmt, 1, event.ts, -1, sqliteTransient)
+        sqlite3_bind_double(stmt, 2, event.tsEpoch)
+        sqlite3_bind_text(stmt, 3, event.day, -1, sqliteTransient)
+        sqlite3_bind_text(stmt, 4, event.kind, -1, sqliteTransient)
+        self.bindOptionalText(stmt, index: 5, value: event.project)
+        self.bindOptionalText(stmt, index: 6, value: event.task)
+        self.bindOptionalText(stmt, index: 7, value: event.agent)
+        self.bindOptionalText(stmt, index: 8, value: event.by)
+        self.bindOptionalText(stmt, index: 9, value: event.commit)
+        self.bindOptionalText(stmt, index: 10, value: event.text)
+        let rc = sqlite3_step(stmt)
+        sqlite3_finalize(stmt)
+        guard rc == SQLITE_DONE else { throw HaiyinError.invalidArgument("导入事件失败(\(rc))") }
+        inserted += 1
+      }
+      return inserted
+    }
+  }
+
   public func deleteRole(id: String) throws {
     let cleanId = RoleStore.normalizeId(id)
     lock.lock()
@@ -1031,6 +1113,18 @@ public final class HaiyinDatabase: @unchecked Sendable {
     guard rc == SQLITE_DONE else {
       throw HaiyinError.invalidArgument("写入角色 \(role.id) 失败(\(rc))")
     }
+  }
+
+  private func loadRoleLocked(id: String) -> RoleRecord? {
+    guard let stmt = try? prepareLocked("""
+      SELECT id, name, summary, project, color, is_brain, rule_files_json, prompt,
+             tools_json, codex_yolo, enabled, is_builtin, sort_order, updated_at
+      FROM roles WHERE id = ?1;
+      """) else { return nil }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+    return decodeRoleRow(stmt)
   }
 
   private func decodeRoleRow(_ stmt: OpaquePointer) -> RoleRecord {

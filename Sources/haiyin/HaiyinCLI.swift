@@ -45,6 +45,8 @@ enum HaiyinCLI {
         try handleMember(rest)
       case "role":
         try handleRole(rest)
+      case "db":
+        try handleDb(rest)
       case "watch":
         try handleWatch(rest)
       case "mq":
@@ -103,6 +105,33 @@ enum HaiyinCLI {
   }
 
   // MARK: - who
+
+  private static func handleDb(_ args: [String]) throws {
+    guard let action = args.first else {
+      throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "db") ?? "haiyin db <export|import>")
+    }
+    let options = Array(args.dropFirst())
+    let paths = options.filter { !$0.hasPrefix("--") }
+    guard paths.count == 1 else {
+      throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "db", subcommand: action) ?? HaiyinHelp.detail(for: "db") ?? "")
+    }
+    switch action {
+    case "export":
+      guard options.allSatisfy({ $0 == paths[0] || $0 == "--roles-only" }) else {
+        throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "db", subcommand: "export") ?? "")
+      }
+      let summary = try DataTransfer.export(to: paths[0], rolesOnly: options.contains("--roles-only"))
+      print("已导出 \(summary.roleCount) 个角色、\(summary.eventCount) 条事件：\(paths[0])")
+    case "import":
+      guard options.allSatisfy({ $0 == paths[0] || $0 == "--replace" }) else {
+        throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "db", subcommand: "import") ?? "")
+      }
+      let summary = try DataTransfer.import(from: paths[0], replaceRoles: options.contains("--replace"))
+      print("已导入 \(summary.importedRoleCount) 个角色、\(summary.insertedEventCount) 条新事件。")
+    default:
+      throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "db") ?? "haiyin db <export|import>")
+    }
+  }
 
   private static func handleWho(_ args: [String]) throws {
     let jsonMode = args.contains("--json")

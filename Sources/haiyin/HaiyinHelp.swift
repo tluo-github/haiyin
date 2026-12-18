@@ -1001,6 +1001,44 @@ enum HaiyinHelp {
 
     // 其他
     CommandEntry(
+      "db",
+      group: .other,
+      summary: "导出或导入本地角色配置与事件历史",
+      detail: """
+      用法：
+        haiyin db <子命令> [参数]
+
+      导出或导入本地 SQLite 数据库中的角色配置与可选事件历史。
+
+      子命令：
+        export  导出 JSON 迁移包（可只导出角色）
+        import  导入 JSON 迁移包（可覆盖非内置角色）
+
+      说明与注意：
+        运行 haiyin db <子命令> -h 查看详细用法。
+      """,
+      subcommands: [
+        SubcommandEntry("export", detail: """
+        用法：
+          haiyin db export <输出路径.json> [--roles-only]
+
+        导出本机 SQLite 中的全部角色与事件历史。
+
+        选项：
+          --roles-only  仅导出角色配置，不包含事件历史
+        """),
+        SubcommandEntry("import", detail: """
+        用法：
+          haiyin db import <输入路径.json> [--replace]
+
+        导入 JSON 迁移包；默认合并，按事件内容去重。
+
+        选项：
+          --replace  覆盖非内置角色；内置 brain / worker 始终保留
+        """),
+      ]
+    ),
+    CommandEntry(
       "log",
       group: .other,
       summary: "追加一条协作事件到 ~/.haiyin/events.jsonl",
