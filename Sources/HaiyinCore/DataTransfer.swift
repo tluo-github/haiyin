@@ -7,30 +7,47 @@ public struct HaiyinExportBundle: Codable, Sendable {
   public var appVersion: String?
   public var roles: [RoleRecord]
   public var events: [StoredHaiyinEvent]?
+  public var skills: [SkillLinks.RegistryEntry]?
 
   public init(
     version: Int = 1,
     exportedAt: String,
     appVersion: String? = nil,
     roles: [RoleRecord],
-    events: [StoredHaiyinEvent]?
+    events: [StoredHaiyinEvent]?,
+    skills: [SkillLinks.RegistryEntry]? = nil
   ) {
     self.version = version
     self.exportedAt = exportedAt
     self.appVersion = appVersion
     self.roles = roles
     self.events = events
+    self.skills = skills
   }
 }
 
 public struct ExportSummary: Equatable, Sendable {
   public let roleCount: Int
   public let eventCount: Int
+  public let skillCount: Int
+
+  public init(roleCount: Int, eventCount: Int, skillCount: Int = 0) {
+    self.roleCount = roleCount
+    self.eventCount = eventCount
+    self.skillCount = skillCount
+  }
 }
 
 public struct ImportSummary: Equatable, Sendable {
   public let importedRoleCount: Int
   public let insertedEventCount: Int
+  public let skillCount: Int
+
+  public init(importedRoleCount: Int, insertedEventCount: Int, skillCount: Int = 0) {
+    self.importedRoleCount = importedRoleCount
+    self.insertedEventCount = insertedEventCount
+    self.skillCount = skillCount
+  }
 }
 
 public enum DataTransferError: LocalizedError {
@@ -45,7 +62,7 @@ public enum DataTransferError: LocalizedError {
   }
 }
 
-/// 导出、导入可跨设备迁移的 SQLite 角色配置与可选事件历史。
+/// 导出、导入可跨设备迁移的 SQLite 角色配置、技能登记表与可选事件历史。
 public enum DataTransfer {
   public static let currentVersion = 1
 
@@ -56,13 +73,18 @@ public enum DataTransfer {
     db: HaiyinDatabase? = nil
   ) throws -> ExportSummary {
     let database = try db ?? HaiyinDatabase.shared()
+    if db == nil {
+      SkillLinks.migrateLegacyRegistryIfNeeded(database: database)
+    }
     let events = rolesOnly ? nil : database.loadEvents(migrateLegacyFile: false)
+    let skills = database.loadSkills()
     let bundle = HaiyinExportBundle(
       version: currentVersion,
       exportedAt: ISO8601DateFormatter().string(from: Date()),
       appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
       roles: database.loadRoles(),
-      events: events
+      events: events,
+      skills: skills
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -70,7 +92,7 @@ public enum DataTransfer {
     let url = URL(fileURLWithPath: HaiyinPaths.expand(filePath))
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try data.write(to: url, options: .atomic)
-    return ExportSummary(roleCount: bundle.roles.count, eventCount: events?.count ?? 0)
+    return ExportSummary(roleCount: bundle.roles.count, eventCount: events?.count ?? 0, skillCount: skills.count)
   }
 
   @discardableResult
@@ -88,6 +110,7 @@ public enum DataTransfer {
     let database = try db ?? HaiyinDatabase.shared()
     let roleCount = try database.importRoles(bundle.roles, replaceNonBuiltin: replaceRoles)
     let eventCount = try bundle.events.map(database.importEvents) ?? 0
-    return ImportSummary(importedRoleCount: roleCount, insertedEventCount: eventCount)
+    let skillCount = try bundle.skills.map { try database.importSkills($0, replace: replaceRoles) } ?? 0
+    return ImportSummary(importedRoleCount: roleCount, insertedEventCount: eventCount, skillCount: skillCount)
   }
 }

@@ -13,6 +13,7 @@ final class SkillSystemTests: XCTestCase {
   }
 
   override func tearDownWithError() throws {
+    HaiyinDatabase.resetConnections()
     if let tmp {
       try? FileManager.default.removeItem(at: tmp)
     }
@@ -413,5 +414,64 @@ final class SkillSystemTests: XCTestCase {
     XCTAssertNil(bySkill.card)
     let skillPrompt = manifest.prompt(directory: materialDir.path, skill: bySkill.skill, card: bySkill.card)
     XCTAssertTrue(skillPrompt.contains("请使用 bank-treasury-troubleshoot 技能处理这些材料"))
+  }
+
+  // MARK: - 7. SQLite skills 表持久化与旧 skills.json 首次一次性迁移（T154）
+
+  func testSQLitePersistenceAndOneTimeLegacyJSONMigration() throws {
+    // 1. 准备旧 ~/Documents/海印/config/skills.json（位于隔离目录内）
+    let legacySkillDir = tmp.appendingPathComponent("Code/legacy-skill")
+    try FileManager.default.createDirectory(at: legacySkillDir, withIntermediateDirectories: true)
+    try "---\nname: legacy-skill\ndescription: 旧技能\n---\n"
+      .write(to: legacySkillDir.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+
+    let legacyPath = SkillLinks.registryFilePath(env: env)
+    let legacyJSON = """
+    {
+      "version": 1,
+      "skills": [
+        {
+          "name": "legacy-skill",
+          "sourcePath": "~/Code/legacy-skill",
+          "installedAt": "2026-12-01T08:00:00+08:00"
+        }
+      ]
+    }
+    """
+    try HaiyinPaths.atomicWrite(Data(legacyJSON.utf8), to: legacyPath)
+
+    // 2. 首次读取自动迁移至隔离 SQLite skills 表，原文件保持不动
+    let migratedList = SkillLinks.list(env: env)
+    XCTAssertEqual(migratedList.map(\.name), ["legacy-skill"])
+    XCTAssertEqual(migratedList[0].sourcePath, legacySkillDir.standardizedFileURL.path)
+    XCTAssertEqual(migratedList[0].installedAt, "2026-12-01T08:00:00+08:00")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: legacyPath), "迁移后旧 skills.json 应保留不删")
+
+    let db = try HaiyinDatabase.open(path: SkillLinks.databasePath(env: env))
+    XCTAssertEqual(db.schemaVersionValue(), "3")
+    XCTAssertTrue(db.isSkillsMigrated())
+    XCTAssertEqual(db.skillCount(), 1)
+    XCTAssertEqual(db.loadSkills().first?.sourcePath, "~/Code/legacy-skill")
+
+    // 3. 新增技能写入 SQLite（不写旧 JSON），并测试重新连接后持久存在
+    let newSkillDir = tmp.appendingPathComponent("Code/new-skill")
+    try FileManager.default.createDirectory(at: newSkillDir, withIntermediateDirectories: true)
+    try "---\nname: new-skill\ndescription: 新技能\n---\n"
+      .write(to: newSkillDir.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+    let linked = try SkillLinks.link(sourcePath: newSkillDir.path, env: env)
+    XCTAssertEqual(linked.status, .ok)
+    XCTAssertEqual(db.skillCount(), 2)
+    XCTAssertEqual(db.loadSkills().map(\.name), ["legacy-skill", "new-skill"])
+
+    // 关闭缓存重开 SQLite，确认持久落盘
+    HaiyinDatabase.resetConnections()
+    let reopened = try HaiyinDatabase.open(path: SkillLinks.databasePath(env: env))
+    XCTAssertEqual(reopened.loadSkills().map(\.sourcePath), ["~/Code/legacy-skill", "~/Code/new-skill"])
+
+    // 4. 卸载所有技能后，即使旧 skills.json 仍存在，也不会再次迁移复活（只迁一次）
+    _ = try SkillLinks.unlink(name: "legacy-skill", env: env)
+    _ = try SkillLinks.unlink(name: "new-skill", env: env)
+    XCTAssertEqual(reopened.skillCount(), 0)
+    XCTAssertTrue(SkillLinks.list(env: env).isEmpty, "只迁一次，不应从旧 skills.json 复活已卸载技能")
   }
 }

@@ -25,6 +25,7 @@ final class DataLayoutTests: XCTestCase {
   }
 
   override func tearDownWithError() throws {
+    HaiyinDatabase.resetConnections()
     for (key, value) in saved {
       if let value { setenv(key, value, 1) } else { unsetenv(key) }
     }
@@ -187,11 +188,15 @@ final class DataLayoutTests: XCTestCase {
 
     let linked = try SkillLinks.link(sourcePath: skillDir, env: env)
     XCTAssertEqual(linked.status, .ok)
-    // 落盘到 config/skills.json 且路径以 ~/ 开头
-    let regPath = SkillLinks.registryFilePath(env: env)
-    XCTAssertEqual(regPath, fakeHome + "/Documents/海印/config/skills.json")
-    let rawJSON = try read(regPath)
-    XCTAssertTrue(rawJSON.contains("\"~/Code/my-skill\""), "应存成 ~/ 开头路径：\(rawJSON)")
+    // 落盘到隔离 SQLite skills 表且路径以 ~/ 开头，不再写入旧 config/skills.json
+    let dbPath = SkillLinks.databasePath(env: env)
+    XCTAssertEqual(dbPath, URL(fileURLWithPath: fakeHome).standardizedFileURL.path + "/.haiyin/haiyin.sqlite")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: SkillLinks.registryFilePath(env: env)))
+    let db = try HaiyinDatabase.open(path: dbPath)
+    let stored = db.loadSkills()
+    XCTAssertEqual(stored.count, 1)
+    XCTAssertEqual(stored[0].name, "my-skill")
+    XCTAssertEqual(stored[0].sourcePath, "~/Code/my-skill", "应存成 ~/ 开头路径：\(stored[0].sourcePath)")
 
     // 读回时自动展开为完整路径
     let listed = SkillLinks.list(env: env)
@@ -204,7 +209,7 @@ final class DataLayoutTests: XCTestCase {
     XCTAssertEqual(missingList.count, 1, "不删登记")
     XCTAssertEqual(missingList[0].status, .broken)
     XCTAssertEqual(missingList[0].status.label, "未找到")
-    XCTAssertTrue(try read(regPath).contains("my-skill"), "登记表原样保留")
+    XCTAssertEqual(db.loadSkills().map(\.name), ["my-skill"], "SQLite 登记表原样保留")
   }
 
   private func write(_ text: String, to path: String) throws {

@@ -33,27 +33,44 @@ final class DataTransferTests: XCTestCase {
     RoleRecord(id: id, name: "角色 \(id)", summary: "简介 \(id)", isBuiltin: builtin)
   }
 
-  private func seed(_ db: HaiyinDatabase, roles: [RoleRecord], events: [HaiyinEventRecord] = []) throws {
+  private func skill(_ name: String, path: String? = nil, installedAt: String = "2026-12-01T10:00:00Z") -> SkillLinks.RegistryEntry {
+    SkillLinks.RegistryEntry(name: name, sourcePath: path ?? "~/Code/\(name)", installedAt: installedAt)
+  }
+
+  private func seed(
+    _ db: HaiyinDatabase,
+    roles: [RoleRecord],
+    events: [HaiyinEventRecord] = [],
+    skills: [SkillLinks.RegistryEntry] = []
+  ) throws {
     for role in roles { try db.upsertRole(role) }
     for event in events { try db.appendEvent(event) }
+    for entry in skills { try db.upsertSkill(entry) }
   }
 
   func testExportThenImportIntoEmptyDatabase() throws {
     let source = try database("source")
     try seed(source, roles: [role("brain", builtin: true), role("worker", builtin: true), role("qa")], events: [
       HaiyinEventRecord(ts: "2026-12-01T10:00:00Z", kind: "dispatch", project: "demo", task: "T149", agent: "worker", text: "开始")
+    ], skills: [
+      skill("haiyin-skill", path: "~/Code/haiyin/Resources/skills/haiyin-skill"),
+      skill("deployment", path: "~/Code/deployment"),
     ])
     let file = directory.appendingPathComponent("backup.json").path
     let exported = try DataTransfer.export(to: file, db: source)
     XCTAssertEqual(exported.roleCount, 3)
     XCTAssertEqual(exported.eventCount, 1)
+    XCTAssertEqual(exported.skillCount, 2)
 
     let target = try database("target")
     let imported = try DataTransfer.import(from: file, db: target)
     XCTAssertEqual(imported.importedRoleCount, 3)
     XCTAssertEqual(imported.insertedEventCount, 1)
+    XCTAssertEqual(imported.skillCount, 2)
     XCTAssertEqual(Set(target.loadRoles().map(\.id)), ["brain", "worker", "qa"])
     XCTAssertEqual(target.loadEvents().map(\.text), ["开始"])
+    XCTAssertEqual(target.loadSkills().map(\.name), ["deployment", "haiyin-skill"])
+    XCTAssertEqual(target.loadSkills().first(where: { $0.name == "deployment" })?.sourcePath, "~/Code/deployment")
   }
 
   func testRolesOnlyExportOmitsEvents() throws {
@@ -121,5 +138,75 @@ final class DataTransferTests: XCTestCase {
     XCTAssertThrowsError(try DataTransfer.import(from: future.path, db: target)) { error in
       XCTAssertTrue(error.localizedDescription.contains("不支持的导出包版本"))
     }
+  }
+
+  func testSkillsMergeAndReplaceImport() throws {
+    let source = try database("source-skills")
+    try seed(source, roles: [role("qa")], skills: [
+      skill("shared-skill", path: "~/Code/new-shared", installedAt: "2026-12-18T10:00:00Z"),
+      skill("incoming-skill", path: "~/Code/incoming"),
+    ])
+    let file = directory.appendingPathComponent("skills-bundle.json").path
+    let exported = try DataTransfer.export(to: file, db: source)
+    XCTAssertEqual(exported.skillCount, 2)
+
+    // 合并模式：保留本机独有技能，更新同名技能
+    let mergeTarget = try database("merge-target")
+    try seed(mergeTarget, roles: [], skills: [
+      skill("shared-skill", path: "~/Code/old-shared", installedAt: "2026-11-01T00:00:00Z"),
+      skill("local-only", path: "~/Code/local-only"),
+    ])
+    let mergeSummary = try DataTransfer.import(from: file, replaceRoles: false, db: mergeTarget)
+    XCTAssertEqual(mergeSummary.skillCount, 2)
+    XCTAssertEqual(Set(mergeTarget.loadSkills().map(\.name)), ["shared-skill", "incoming-skill", "local-only"])
+    XCTAssertEqual(mergeTarget.loadSkills().first(where: { $0.name == "shared-skill" })?.sourcePath, "~/Code/new-shared")
+
+    // 覆盖模式：清除导入包中没有的本机技能
+    let replaceTarget = try database("replace-target")
+    try seed(replaceTarget, roles: [], skills: [
+      skill("shared-skill", path: "~/Code/old-shared"),
+      skill("local-only", path: "~/Code/local-only"),
+    ])
+    let replaceSummary = try DataTransfer.import(from: file, replaceRoles: true, db: replaceTarget)
+    XCTAssertEqual(replaceSummary.skillCount, 2)
+    XCTAssertEqual(Set(replaceTarget.loadSkills().map(\.name)), ["shared-skill", "incoming-skill"])
+    XCTAssertEqual(replaceTarget.loadSkills().first(where: { $0.name == "shared-skill" })?.sourcePath, "~/Code/new-shared")
+  }
+
+  func testLegacyV1BundleWithoutSkillsImportsCleanlyAndPreservesLocalSkills() throws {
+    let legacyJSON = """
+    {
+      "version": 1,
+      "exportedAt": "2026-12-10T00:00:00Z",
+      "roles": [
+        {
+          "id": "qa",
+          "name": "验收员",
+          "summary": "独立验收",
+          "color": "cyan",
+          "isBrain": false,
+          "ruleFiles": ["QA.md"],
+          "prompt": "",
+          "tools": ["claude"],
+          "codexYolo": true,
+          "enabled": true,
+          "isBuiltin": false,
+          "sortOrder": 10,
+          "updatedAt": "2026-12-10T00:00:00Z"
+        }
+      ],
+      "events": null
+    }
+    """
+    let file = directory.appendingPathComponent("legacy-v1.json").path
+    try Data(legacyJSON.utf8).write(to: URL(fileURLWithPath: file))
+
+    let target = try database("legacy-target")
+    try seed(target, roles: [], skills: [skill("local-keep", path: "~/Code/local-keep")])
+    let summary = try DataTransfer.import(from: file, replaceRoles: true, db: target)
+    XCTAssertEqual(summary.importedRoleCount, 1)
+    XCTAssertEqual(summary.insertedEventCount, 0)
+    XCTAssertEqual(summary.skillCount, 0)
+    XCTAssertEqual(target.loadSkills().map(\.name), ["local-keep"], "旧 v1 包不含 skills 字段时不应清空本机已有技能")
   }
 }
