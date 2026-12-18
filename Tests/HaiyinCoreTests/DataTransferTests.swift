@@ -37,6 +37,12 @@ final class DataTransferTests: XCTestCase {
     SkillLinks.RegistryEntry(name: name, sourcePath: path ?? "~/Code/\(name)", installedAt: installedAt)
   }
 
+  private func ask(_ id: String, question: String? = nil) -> HaiyinAsk {
+    HaiyinAsk(id: id, project: "demo", task: "T155", asker: "大脑",
+              createdAt: "2026-12-18T10:00:00Z", question: question ?? "问题 \(id)",
+              options: ["甲", "乙"], images: [], multi: false)
+  }
+
   private func seed(
     _ db: HaiyinDatabase,
     roles: [RoleRecord],
@@ -73,15 +79,37 @@ final class DataTransferTests: XCTestCase {
     XCTAssertEqual(target.loadSkills().first(where: { $0.name == "deployment" })?.sourcePath, "~/Code/deployment")
   }
 
+  func testAsksExportImportMergeAndReplace() throws {
+    let source = try database("ask-source")
+    try source.upsertAsk(ask("Q1"))
+    try source.upsertAsk(ask("Q2"))
+    let file = directory.appendingPathComponent("asks.json").path
+    let exported = try DataTransfer.export(to: file, db: source)
+    XCTAssertEqual(exported.askCount, 2)
+
+    let bundle = try JSONDecoder().decode(HaiyinExportBundle.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+    XCTAssertEqual(bundle.asks?.count, 2)
+
+    let target = try database("ask-target")
+    try target.upsertAsk(ask("Qlocal"))
+    XCTAssertEqual(try DataTransfer.import(from: file, db: target).askCount, 2)
+    XCTAssertEqual(Set(target.loadAsks().map(\.id)), ["Q1", "Q2", "Qlocal"])
+
+    XCTAssertEqual(try DataTransfer.import(from: file, replaceRoles: true, db: target).askCount, 2)
+    XCTAssertEqual(Set(target.loadAsks().map(\.id)), ["Q1", "Q2"])
+  }
+
   func testRolesOnlyExportOmitsEvents() throws {
     let source = try database("source")
     try seed(source, roles: [role("qa")], events: [HaiyinEventRecord(kind: "done", text: "完成")])
+    try source.upsertAsk(ask("Q1"))
     let file = directory.appendingPathComponent("roles.json").path
     let summary = try DataTransfer.export(to: file, rolesOnly: true, db: source)
     XCTAssertEqual(summary.roleCount, 1)
     XCTAssertEqual(summary.eventCount, 0)
     let bundle = try JSONDecoder().decode(HaiyinExportBundle.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
     XCTAssertNil(bundle.events)
+    XCTAssertNil(bundle.asks)
   }
 
   func testMergeImportKeepsLocalRolesAndUpdatesMatchingID() throws {

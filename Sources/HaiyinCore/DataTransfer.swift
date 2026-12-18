@@ -8,6 +8,7 @@ public struct HaiyinExportBundle: Codable, Sendable {
   public var roles: [RoleRecord]
   public var events: [StoredHaiyinEvent]?
   public var skills: [SkillLinks.RegistryEntry]?
+  public var asks: [HaiyinAsk]?
 
   public init(
     version: Int = 1,
@@ -15,7 +16,8 @@ public struct HaiyinExportBundle: Codable, Sendable {
     appVersion: String? = nil,
     roles: [RoleRecord],
     events: [StoredHaiyinEvent]?,
-    skills: [SkillLinks.RegistryEntry]? = nil
+    skills: [SkillLinks.RegistryEntry]? = nil,
+    asks: [HaiyinAsk]? = nil
   ) {
     self.version = version
     self.exportedAt = exportedAt
@@ -23,6 +25,7 @@ public struct HaiyinExportBundle: Codable, Sendable {
     self.roles = roles
     self.events = events
     self.skills = skills
+    self.asks = asks
   }
 }
 
@@ -30,11 +33,13 @@ public struct ExportSummary: Equatable, Sendable {
   public let roleCount: Int
   public let eventCount: Int
   public let skillCount: Int
+  public let askCount: Int
 
-  public init(roleCount: Int, eventCount: Int, skillCount: Int = 0) {
+  public init(roleCount: Int, eventCount: Int, skillCount: Int = 0, askCount: Int = 0) {
     self.roleCount = roleCount
     self.eventCount = eventCount
     self.skillCount = skillCount
+    self.askCount = askCount
   }
 }
 
@@ -42,11 +47,13 @@ public struct ImportSummary: Equatable, Sendable {
   public let importedRoleCount: Int
   public let insertedEventCount: Int
   public let skillCount: Int
+  public let askCount: Int
 
-  public init(importedRoleCount: Int, insertedEventCount: Int, skillCount: Int = 0) {
+  public init(importedRoleCount: Int, insertedEventCount: Int, skillCount: Int = 0, askCount: Int = 0) {
     self.importedRoleCount = importedRoleCount
     self.insertedEventCount = insertedEventCount
     self.skillCount = skillCount
+    self.askCount = askCount
   }
 }
 
@@ -62,7 +69,7 @@ public enum DataTransferError: LocalizedError {
   }
 }
 
-/// 导出、导入可跨设备迁移的 SQLite 角色配置、技能登记表与可选事件历史。
+/// 导出、导入可跨设备迁移的 SQLite 角色配置、拍板事项、技能登记表与可选事件历史。
 public enum DataTransfer {
   public static let currentVersion = 1
 
@@ -77,6 +84,7 @@ public enum DataTransfer {
       SkillLinks.migrateLegacyRegistryIfNeeded(database: database)
     }
     let events = rolesOnly ? nil : database.loadEvents(migrateLegacyFile: false)
+    let asks = rolesOnly ? nil : database.loadAsks()
     let skills = database.loadSkills()
     let bundle = HaiyinExportBundle(
       version: currentVersion,
@@ -84,7 +92,8 @@ public enum DataTransfer {
       appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
       roles: database.loadRoles(),
       events: events,
-      skills: skills
+      skills: skills,
+      asks: asks
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -92,7 +101,8 @@ public enum DataTransfer {
     let url = URL(fileURLWithPath: HaiyinPaths.expand(filePath))
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try data.write(to: url, options: .atomic)
-    return ExportSummary(roleCount: bundle.roles.count, eventCount: events?.count ?? 0, skillCount: skills.count)
+    return ExportSummary(roleCount: bundle.roles.count, eventCount: events?.count ?? 0,
+                         skillCount: skills.count, askCount: asks?.count ?? 0)
   }
 
   @discardableResult
@@ -111,6 +121,8 @@ public enum DataTransfer {
     let roleCount = try database.importRoles(bundle.roles, replaceNonBuiltin: replaceRoles)
     let eventCount = try bundle.events.map(database.importEvents) ?? 0
     let skillCount = try bundle.skills.map { try database.importSkills($0, replace: replaceRoles) } ?? 0
-    return ImportSummary(importedRoleCount: roleCount, insertedEventCount: eventCount, skillCount: skillCount)
+    let askCount = try bundle.asks.map { try database.importAsks($0, replace: replaceRoles) } ?? 0
+    return ImportSummary(importedRoleCount: roleCount, insertedEventCount: eventCount,
+                         skillCount: skillCount, askCount: askCount)
   }
 }
