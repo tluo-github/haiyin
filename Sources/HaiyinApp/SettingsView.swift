@@ -2,10 +2,10 @@ import AccountCore
 import AppKit
 import HaiyinCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
   case presets
-  case rules
   case accounts
   case workspaces
   case packs
@@ -17,7 +17,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .presets: "角色"
-    case .rules: "守则文件"
     case .accounts: "账号与模型源"
     case .workspaces: "工作区"
     case .packs: "技能"
@@ -29,7 +28,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
   var icon: String {
     switch self {
     case .presets: "square.stack.3d.up"
-    case .rules: "doc.text"
     case .accounts: "person.badge.key"
     case .workspaces: "folder"
     case .packs: "puzzlepiece.extension"
@@ -51,8 +49,6 @@ struct SettingsView: View {
     }
     return .presets
   }()
-  @State private var targetRuleDoc: RuleDoc = .brain
-
   private var visibleSections: [SettingsSection] {
     embedded ? SettingsSection.allCases.filter { $0 != .accounts } : SettingsSection.allCases
   }
@@ -64,12 +60,7 @@ struct SettingsView: View {
       Group {
         switch section {
         case .presets:
-          PresetsSettingsPane(onOpenRuleFile: { doc in
-            targetRuleDoc = doc
-            withAnimation(.easeInOut(duration: 0.14)) { section = .rules }
-          })
-        case .rules:
-          RuleFilesSettingsPane(selected: $targetRuleDoc)
+          PresetsSettingsPane()
         case .accounts:
           AccountsSettingsPane()
         case .workspaces:
@@ -162,8 +153,6 @@ private struct SettingsFrameModifier: ViewModifier {
 // MARK: - 一、角色管理（直连 HaiyinCore.RoleStore / SQLite roles 表，合二为一替代旧预设与固定身份）
 
 private struct PresetsSettingsPane: View {
-  var onOpenRuleFile: (RuleDoc) -> Void
-
   @State private var store = PresetStore.shared
   @State private var ruleStore = RuleStore.shared
   @State private var configStore = ConfigStore.shared
@@ -678,66 +667,81 @@ private struct PresetsSettingsPane: View {
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(DS.subtleFill))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
 
-            // 附带守则文件（动态列出所有守则 .md + 支持引用外部本地 .md）
+            // 附带守则文件
             VStack(alignment: .leading, spacing: 8) {
               HStack {
                 fieldLabel("附带守则文件（可选）")
                 Spacer()
-                Button("+ 引用本地 .md") {
-                  if let picked = chooseFiles(directories: false, files: true, multiple: false)?.first {
-                    let pretty = Paths.pretty(picked)
-                    var next = currentRole
-                    if !next.ruleFiles.contains(pretty) {
-                      next.ruleFiles.append(pretty)
-                      binding.wrappedValue = next
-                    }
+                Button("+ 添加守则 .md") {
+                  let panel = NSOpenPanel()
+                  panel.allowsMultipleSelection = false
+                  panel.canChooseDirectories = false
+                  panel.canChooseFiles = true
+                  panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+                  panel.directoryURL = URL(fileURLWithPath: Paths.expand("~/Downloads"))
+                  NSApp.activate()
+                  guard panel.runModal() == .OK, let picked = panel.url else { return }
+                  let pretty = Paths.pretty(picked.path)
+                  var next = currentRole
+                  if !next.ruleFiles.contains(where: { Paths.pretty(Paths.expand($0)) == pretty }) {
+                    next.ruleFiles.append(pretty)
+                    binding.wrappedValue = next
                   }
                 }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                Text("·").font(.caption).foregroundStyle(.tertiary)
-                Button("查看 / 编辑原文件 →") {
-                  let firstDoc = currentRole.orderedRuleDocs.first(where: { !$0.isExternal })
-                    ?? ruleStore.docs.first ?? RuleDoc.docs(for: currentRole.role).first ?? .brain
-                  onOpenRuleFile(firstDoc)
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(Color.accentColor)
+                  .buttonStyle(.plain)
+                  .font(.caption)
+                  .foregroundStyle(Color.accentColor)
               }
 
-              let allDocs = combinedRuleDocs(for: currentRole)
-              FlowLayout(spacing: 8) {
-                ForEach(allDocs) { doc in
-                  let on = currentRole.ruleFiles.contains(doc.id)
-                  Button {
-                    var next = currentRole
-                    if on {
-                      next.ruleFiles.removeAll { $0 == doc.id }
-                    } else {
-                      next.ruleFiles.append(doc.id)
+              let docs = currentRole.orderedRuleDocs
+              if docs.isEmpty {
+                Text("未附带守则文件，可点击右上角添加项目 docs/rules/*.md")
+                  .font(.caption)
+                  .foregroundStyle(.tertiary)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(.vertical, 4)
+              } else {
+                VStack(spacing: 0) {
+                  ForEach(Array(docs.enumerated()), id: \.element.id) { index, doc in
+                    HStack(spacing: 10) {
+                      VStack(alignment: .leading, spacing: 3) {
+                        Text(doc.fileName)
+                          .font(.callout.weight(.medium))
+                          .lineLimit(1)
+                        Text(doc.tildePath)
+                          .font(.system(size: 11, design: .monospaced))
+                          .foregroundStyle(.secondary)
+                          .lineLimit(1)
+                          .truncationMode(.middle)
+                      }
+                      if !FileManager.default.fileExists(atPath: doc.path) {
+                        Text("未找到")
+                          .font(.caption2.weight(.medium))
+                          .foregroundStyle(.orange)
+                      }
+                      Spacer(minLength: 4)
+                      Button("打开") {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: doc.path))
+                      }
+                      .buttonStyle(.bordered)
+                      .controlSize(.small)
+                      Button("移除", role: .destructive) {
+                        var next = currentRole
+                        next.ruleFiles.removeAll { RuleDoc.normalizeId($0) == doc.id }
+                        binding.wrappedValue = next
+                      }
+                      .buttonStyle(.bordered)
+                      .controlSize(.small)
                     }
-                    binding.wrappedValue = next
-                  } label: {
-                    HStack(spacing: 6) {
-                      Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(on ? Color.green : .secondary)
-                      Text(doc.title)
-                        .font(.system(size: 12, weight: on ? .semibold : .regular))
-                        .foregroundStyle(.primary)
-                      Text(doc.fileName)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                    .padding(.vertical, 8)
+                    if index < docs.count - 1 {
+                      Rectangle().fill(DS.divider).frame(height: 1)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(on ? Color.green.opacity(0.09) : DS.subtleFill))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(on ? Color.green.opacity(0.45) : DS.border, lineWidth: 1))
                   }
-                  .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 10)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(DS.subtleFill))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
               }
             }
 
@@ -867,15 +871,6 @@ private struct PresetsSettingsPane: View {
     } catch {
       idError = error.localizedDescription
     }
-  }
-
-  private func combinedRuleDocs(for preset: LaunchPreset) -> [RuleDoc] {
-    var docs = ruleStore.docs
-    let known = Set(docs.map(\.id))
-    for extra in preset.ruleFiles where !known.contains(extra) {
-      docs.append(RuleDoc(id: extra))
-    }
-    return docs
   }
 
   private func agentToggleCard(item: (id: String, name: String, icon: String), preset: Binding<LaunchPreset>) -> some View {
@@ -1082,363 +1077,6 @@ private struct NewRoleSheet: View {
       dismiss()
     } catch {
       errorMessage = error.localizedDescription
-    }
-  }
-}
-
-// MARK: - 二、守则文件（动态 .md 守则库，保留原有三份并支持自由新建/删除）
-
-private struct RuleFilesSettingsPane: View {
-  @Binding var selected: RuleDoc
-  @Environment(\.colorScheme) private var scheme
-
-  @State private var ruleStore = RuleStore.shared
-  @State private var drafts: [String: String] = [:]
-  @State private var snapshots: [String: RuleDoc.Snapshot] = [:]
-  @State private var externalChanged: Set<String> = []
-  @State private var previewMode = true
-  @State private var statusHint: String?
-  @State private var errorMessage: String?
-  @State private var showNewAlert = false
-  @State private var newRuleTitle = ""
-
-  private var currentText: String { drafts[selected.id] ?? "" }
-  private var currentSnapshot: RuleDoc.Snapshot {
-    snapshots[selected.id] ?? RuleDoc.Snapshot(text: "", exists: false, modifiedAt: nil)
-  }
-  private var isDirty: Bool { currentText != currentSnapshot.text }
-
-  private func isDirty(_ doc: RuleDoc) -> Bool {
-    guard let draft = drafts[doc.id], let snap = snapshots[doc.id] else { return false }
-    return draft != snap.text
-  }
-
-  private var lineCount: Int {
-    currentText.isEmpty ? 0 : currentText.components(separatedBy: .newlines).count
-  }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      topBar
-      Rectangle().fill(DS.divider).frame(height: 1)
-      subInfoBar
-
-      if externalChanged.contains(selected.id) { externalBanner }
-      if let err = errorMessage { errorBanner(err) }
-
-      editorArea
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DS.readingPane)
-
-      Rectangle().fill(DS.divider).frame(height: 1)
-      bottomBar
-    }
-    .onAppear {
-      ruleStore.reload()
-      if !ruleStore.docs.contains(selected), let first = ruleStore.docs.first {
-        selected = first
-      }
-      loadAll(overwriteDirty: false)
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-      ruleStore.reload()
-      syncFromDisk()
-    }
-    .onChange(of: selected) { _, _ in
-      errorMessage = nil
-      statusHint = nil
-      syncFromDisk(only: selected)
-    }
-    .alert("新建守则 / 背景文档", isPresented: $showNewAlert) {
-      TextField("例如：关于我、报表核对口径、运维红线", text: $newRuleTitle)
-      Button("取消", role: .cancel) { newRuleTitle = "" }
-      Button("创建") {
-        let title = newRuleTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        newRuleTitle = ""
-        guard !title.isEmpty else { return }
-        do {
-          let doc = try ruleStore.create(title: title)
-          reload(doc, force: true)
-          selected = doc
-          previewMode = false
-          statusHint = "已创建 \(doc.fileName)"
-        } catch {
-          errorMessage = "创建失败：\(error.localizedDescription)"
-        }
-      }
-    } message: {
-      Text("新建的 Markdown 文件将保存在 \(Paths.pretty(AgentPaths.rulesDir))/ 下，可在任意角色预设中勾选附带。")
-    }
-  }
-
-  private var topBar: some View {
-    HStack(spacing: 10) {
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) {
-          ForEach(ruleStore.docs) { doc in
-            ruleTabButton(doc)
-          }
-        }
-      }
-
-      Button {
-        newRuleTitle = ""
-        showNewAlert = true
-      } label: {
-        Label("新建", systemImage: "plus")
-          .font(.caption.weight(.medium))
-      }
-      .buttonStyle(.bordered)
-      .controlSize(.small)
-      .instantTooltip("新建一份守则文档", placement: .bottomTrailing)
-
-      Picker("", selection: $previewMode) {
-        Text("编辑").tag(false)
-        Text("预览").tag(true)
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .frame(width: 112)
-
-      Button {
-        let fm = FileManager.default
-        let target: String
-        if fm.fileExists(atPath: selected.path) {
-          target = selected.path
-        } else if fm.fileExists(atPath: AgentPaths.rulesDir) {
-          target = AgentPaths.rulesDir
-        } else {
-          target = HaiyinPaths.documentsDir
-        }
-        Terminal.reveal(target)
-      } label: {
-        Image(systemName: "folder")
-      }
-      .buttonStyle(.bordered)
-      .controlSize(.small)
-      .instantTooltip("在访达中显示原文件", placement: .bottomTrailing)
-    }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 10)
-    .background(DS.surface)
-  }
-
-  private func ruleTabButton(_ doc: RuleDoc) -> some View {
-    let active = selected.id == doc.id
-    let dirty = isDirty(doc)
-    return Button {
-      withAnimation(.easeInOut(duration: 0.14)) { selected = doc }
-    } label: {
-      HStack(spacing: 7) {
-        Image(systemName: doc.icon)
-          .font(.system(size: 12, weight: active ? .semibold : .regular))
-          .foregroundStyle(active ? (doc.id == "BRAIN.md" ? .orange : Color.accentColor) : .secondary)
-        VStack(alignment: .leading, spacing: 1) {
-          HStack(spacing: 4) {
-            Text(doc.title)
-              .font(.system(size: 12.5, weight: active ? .semibold : .medium))
-              .foregroundStyle(active ? .primary : .secondary)
-            if dirty {
-              Circle().fill(Color.orange).frame(width: 6, height: 6)
-            }
-          }
-          Text(doc.fileName)
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundStyle(.tertiary)
-        }
-      }
-      .padding(.horizontal, 11)
-      .padding(.vertical, 6)
-      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(active ? DS.selectedFill : Color.clear))
-      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(active ? DS.borderStrong : Color.clear, lineWidth: 1))
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .contextMenu {
-      Button("在访达显示") { Terminal.reveal(doc.path) }
-      if !doc.isProtected && !doc.isExternal {
-        Divider()
-        Button("删除这份守则", role: .destructive) {
-          do {
-            try ruleStore.delete(doc)
-            if selected.id == doc.id, let first = ruleStore.docs.first {
-              selected = first
-            }
-          } catch {
-            errorMessage = "删除失败：\(error.localizedDescription)"
-          }
-        }
-      }
-    }
-  }
-
-  private var subInfoBar: some View {
-    HStack(spacing: 8) {
-      Text(selected.summary).font(.caption).foregroundStyle(.secondary)
-      Spacer()
-      Text("唯一数据源：\(selected.tildePath)")
-        .font(.system(size: 11, design: .monospaced))
-        .foregroundStyle(.tertiary)
-        .textSelection(.enabled)
-    }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 7)
-    .background(DS.listBg)
-    .overlay(alignment: .bottom) { Rectangle().fill(DS.divider).frame(height: 1) }
-  }
-
-  private var externalBanner: some View {
-    HStack(spacing: 8) {
-      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-      Text("磁盘上的 \(selected.fileName) 已被外部修改，当前保留你的未保存草稿。").font(.caption)
-      Spacer()
-      Button("载入磁盘版本") { reload(selected, force: true) }
-        .buttonStyle(.bordered)
-        .controlSize(.mini)
-    }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 7)
-    .background(Color.orange.opacity(0.1))
-  }
-
-  private func errorBanner(_ message: String) -> some View {
-    HStack(spacing: 8) {
-      Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-      Text(message).font(.caption)
-      Spacer()
-      Button("关闭") { errorMessage = nil }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-    }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 7)
-    .background(Color.red.opacity(0.1))
-  }
-
-  @ViewBuilder
-  private var editorArea: some View {
-    if previewMode {
-      if MarkRead.webDir != nil {
-        MarkdownView(
-          text: currentText.isEmpty ? "（当前文件为空）" : currentText,
-          file: selected.path,
-          theme: scheme == .dark ? "night" : "github-light"
-        ) { _ in }
-      } else {
-        ScrollView {
-          ChatMarkdown(text: currentText.isEmpty ? "（当前文件为空）" : currentText)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(22)
-        }
-      }
-    } else {
-      PlainRuleEditor(
-        text: Binding(
-          get: { drafts[selected.id] ?? "" },
-          set: { newVal in
-            drafts[selected.id] = newVal
-            statusHint = nil
-          }
-        )
-      )
-    }
-  }
-
-  private var bottomBar: some View {
-    HStack(spacing: 10) {
-      HStack(spacing: 8) {
-        if isDirty {
-          Text("未保存修改")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(Color.orange.opacity(0.12)))
-        } else if !currentSnapshot.exists {
-          Text("文件尚未创建（保存后自动生成）").font(.caption).foregroundStyle(.secondary)
-        } else if let hint = statusHint {
-          Text(hint).font(.caption).foregroundStyle(.green)
-        } else if let mod = currentSnapshot.modifiedAt {
-          Text("磁盘更新于 \(mod.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
-        }
-        Text("·").font(.caption).foregroundStyle(.tertiary)
-        Text("\(lineCount) 行 · \(currentText.count) 字").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
-      }
-      Spacer()
-      Button("重新读取") { reload(selected, force: true) }.buttonStyle(.bordered).controlSize(.small)
-      if isDirty {
-        Button("还原") {
-          drafts[selected.id] = currentSnapshot.text
-          externalChanged.remove(selected.id)
-          statusHint = "已还原为磁盘内容"
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-      }
-      Button("保存") { save(selected) }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
-        .keyboardShortcut("s", modifiers: [.command])
-        .disabled(!isDirty && currentSnapshot.exists)
-    }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 10)
-    .background(DS.surface)
-  }
-
-  private func loadAll(overwriteDirty: Bool) {
-    for doc in ruleStore.docs { reload(doc, force: overwriteDirty) }
-  }
-
-  private func reload(_ doc: RuleDoc, force: Bool) {
-    let snap = RuleDoc.load(doc)
-    snapshots[doc.id] = snap
-    if force || drafts[doc.id] == nil || !isDirty(doc) {
-      drafts[doc.id] = snap.text
-      externalChanged.remove(doc.id)
-    }
-    if force {
-      statusHint = "已从磁盘重新读取"
-      errorMessage = nil
-    }
-  }
-
-  private func syncFromDisk(only target: RuleDoc? = nil) {
-    let list = target.map { [$0] } ?? ruleStore.docs
-    for doc in list {
-      let latest = RuleDoc.load(doc)
-      let prev = snapshots[doc.id]
-      if prev == nil {
-        snapshots[doc.id] = latest
-        if drafts[doc.id] == nil { drafts[doc.id] = latest.text }
-        continue
-      }
-      if latest.text != prev?.text {
-        if isDirty(doc) {
-          snapshots[doc.id] = latest
-          externalChanged.insert(doc.id)
-        } else {
-          snapshots[doc.id] = latest
-          drafts[doc.id] = latest.text
-          externalChanged.remove(doc.id)
-        }
-      } else {
-        snapshots[doc.id] = latest
-      }
-    }
-  }
-
-  private func save(_ doc: RuleDoc) {
-    let content = drafts[doc.id] ?? ""
-    do {
-      try RuleDoc.save(content, to: doc)
-      let latest = RuleDoc.load(doc)
-      snapshots[doc.id] = latest
-      drafts[doc.id] = latest.text
-      externalChanged.remove(doc.id)
-      errorMessage = nil
-      statusHint = "已保存 \(Date().formatted(date: .omitted, time: .shortened))"
-    } catch {
-      errorMessage = "保存 \(doc.fileName) 失败：\(error.localizedDescription)"
     }
   }
 }
