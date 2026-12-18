@@ -16,7 +16,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
   var id: String { rawValue }
   var title: String {
     switch self {
-    case .presets: "角色预设"
+    case .presets: "角色"
     case .rules: "守则文件"
     case .accounts: "账号与模型源"
     case .workspaces: "工作区"
@@ -159,7 +159,7 @@ private struct SettingsFrameModifier: ViewModifier {
   }
 }
 
-// MARK: - 一、角色预设（延续双栏卡片，支持自由勾选任意守则 .md 与通用模板库）
+// MARK: - 一、角色管理（直连 HaiyinCore.RoleStore / SQLite roles 表，合二为一替代旧预设与固定身份）
 
 private struct PresetsSettingsPane: View {
   var onOpenRuleFile: (RuleDoc) -> Void
@@ -172,15 +172,49 @@ private struct PresetsSettingsPane: View {
   @State private var previewTool = "claude"
   @State private var importHint: String?
   @State private var showCommand = false
+  @State private var draftIdText = ""
+  @State private var idError: String?
+  @State private var showNewRoleSheet = false
 
   private var filtered: [LaunchPreset] {
     let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !q.isEmpty else { return store.presets }
     return store.presets.filter {
       $0.name.lowercased().contains(q)
+      || $0.id.lowercased().contains(q)
+      || ($0.project?.lowercased().contains(q) ?? false)
       || $0.summary.lowercased().contains(q)
       || $0.prompt.lowercased().contains(q)
     }
+  }
+
+  private var globalRoles: [LaunchPreset] {
+    filtered.filter { ($0.project ?? "").isEmpty }
+  }
+
+  /// 按项目名分组的项目专属角色
+  private var projectRoleGroups: [(project: String, roles: [LaunchPreset])] {
+    var order: [String] = []
+    var grouped: [String: [LaunchPreset]] = [:]
+    for item in filtered {
+      guard let p = item.project, !p.isEmpty else { continue }
+      if grouped[p] == nil { order.append(p) }
+      grouped[p, default: []].append(item)
+    }
+    return order.map { ($0, grouped[$0] ?? []) }
+  }
+
+  /// 已登记工作区名称列表（去重保序）
+  private var workspaceNames: [String] {
+    var seen = Set<String>()
+    var out: [String] = []
+    for ws in configStore.config.workspaces {
+      let n = ws.name.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !n.isEmpty, seen.insert(n).inserted {
+        out.append(n)
+      }
+    }
+    return out
   }
 
   private var current: LaunchPreset? {
@@ -191,16 +225,16 @@ private struct PresetsSettingsPane: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       VStack(alignment: .leading, spacing: 4) {
-        Text("角色预设")
+        Text("角色")
           .font(.system(size: 22, weight: .bold))
-        Text("管理新开 AI 会话时按需附带的精简提示词与守则文档；不选预设时默认为零注入的「自由对话」。")
+        Text("统一管理全局与项目专属角色的颜色、大脑能力、守则与开场提示词；新会话不选角色时默认为零注入的「自由对话」。")
           .font(.callout)
           .foregroundStyle(.secondary)
       }
 
       HStack(alignment: .top, spacing: 16) {
         listCard
-          .frame(width: 268)
+          .frame(width: 276)
           .frame(maxHeight: .infinity)
 
         detailCard
@@ -212,28 +246,44 @@ private struct PresetsSettingsPane: View {
       store.reload()
       ruleStore.reload()
       if selectedId == nil { selectedId = store.presets.first?.id }
+      syncDraftId(for: current)
     }
+    .onChange(of: selectedId) { _, _ in
+      syncDraftId(for: current)
+    }
+    .sheet(isPresented: $showNewRoleSheet) {
+      NewRoleSheet(workspaceNames: workspaceNames) { created in
+        selectedId = created.id
+        syncDraftId(for: created)
+      }
+    }
+  }
+
+  private func syncDraftId(for role: LaunchPreset?) {
+    draftIdText = role?.id ?? ""
+    idError = nil
   }
 
   private var listCard: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 8) {
-        Text("预设")
+        Text("角色")
           .font(.system(size: 14, weight: .semibold))
         Text("\(store.presets.count) 个")
           .font(.caption)
           .foregroundStyle(.secondary)
         Spacer()
         Menu {
-          Button("空白角色预设") {
+          Button("自定义新建角色…") {
+            showNewRoleSheet = true
+          }
+          Button("快速新建空白角色") {
             let p = store.addNew(role: .worker)
             selectedId = p.id
           }
-          if configStore.config.multiAgentCollab {
-            Button("新建大脑预设") {
-              let p = store.addNew(role: .brain)
-              selectedId = p.id
-            }
+          Button("快速新建大脑角色") {
+            let p = store.addNew(isBrain: true, role: .brain)
+            selectedId = p.id
           }
           Divider()
           Menu("从模板库新建") {
@@ -254,8 +304,7 @@ private struct PresetsSettingsPane: View {
           .padding(.vertical, 5)
           .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.green))
         } primaryAction: {
-          let p = store.addNew(role: .worker)
-          selectedId = p.id
+          showNewRoleSheet = true
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -264,15 +313,32 @@ private struct PresetsSettingsPane: View {
       .padding(.top, 14)
       .padding(.bottom, 10)
 
-      TextField("搜索预设", text: $searchText)
+      TextField("搜索角色名、ID 或项目", text: $searchText)
         .textFieldStyle(.roundedBorder)
         .padding(.horizontal, 14)
         .padding(.bottom, 10)
 
       ScrollView {
-        LazyVStack(spacing: 4) {
-          ForEach(filtered) { p in
-            presetRow(p)
+        LazyVStack(alignment: .leading, spacing: 4) {
+          if !globalRoles.isEmpty {
+            roleGroupHeader("全局角色", count: globalRoles.count)
+            ForEach(globalRoles) { p in
+              roleRow(p)
+            }
+          }
+          ForEach(projectRoleGroups, id: \.project) { group in
+            roleGroupHeader("项目 · \(group.project)", count: group.roles.count)
+              .padding(.top, globalRoles.isEmpty && group.project == projectRoleGroups.first?.project ? 0 : 6)
+            ForEach(group.roles) { p in
+              roleRow(p)
+            }
+          }
+          if filtered.isEmpty {
+            Text("没有匹配的角色")
+              .font(.caption)
+              .foregroundStyle(.tertiary)
+              .frame(maxWidth: .infinity, alignment: .center)
+              .padding(.vertical, 24)
           }
         }
         .padding(.horizontal, 10)
@@ -288,7 +354,7 @@ private struct PresetsSettingsPane: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(Color.accentColor)
           Spacer()
-          Button("打开文件") { Terminal.reveal(PresetStore.filePath) }
+          Button("定位数据库") { Terminal.reveal(PresetStore.databasePath) }
             .buttonStyle(.plain)
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -296,7 +362,7 @@ private struct PresetsSettingsPane: View {
         if let hint = importHint {
           Text(hint).font(.caption2).foregroundStyle(.secondary)
         } else {
-          Text("配置存于 \(Paths.pretty(PresetStore.filePath))，不改动原守则 md。")
+          Text("角色存于本地数据库 roles 表，不改动原守则 md。")
             .font(.caption2)
             .foregroundStyle(.tertiary)
         }
@@ -307,7 +373,21 @@ private struct PresetsSettingsPane: View {
     .surfaceCard(radius: 12)
   }
 
-  private func presetRow(_ p: LaunchPreset) -> some View {
+  private func roleGroupHeader(_ title: String, count: Int) -> some View {
+    HStack(spacing: 6) {
+      Text(title)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.secondary)
+      Text("\(count)")
+        .font(.system(size: 10, weight: .medium).monospacedDigit())
+        .foregroundStyle(.tertiary)
+      Spacer()
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 4)
+  }
+
+  private func roleRow(_ p: LaunchPreset) -> some View {
     let active = current?.id == p.id
     return Button {
       selectedId = p.id
@@ -317,24 +397,28 @@ private struct PresetsSettingsPane: View {
     } label: {
       HStack(alignment: .top, spacing: 8) {
         Circle()
-          .fill(p.enabled ? Color.green : Color.secondary.opacity(0.35))
-          .frame(width: 7, height: 7)
+          .fill(p.enabled ? p.tint : p.tint.opacity(0.32))
+          .frame(width: 8, height: 8)
           .padding(.top, 5)
         VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 6) {
-            Text(p.name.isEmpty ? "未命名预设" : p.name)
+          HStack(spacing: 5) {
+            Text(p.name.isEmpty ? "未命名角色" : p.name)
               .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(.primary)
+              .foregroundStyle(p.enabled ? .primary : .secondary)
               .lineLimit(1)
-            Spacer(minLength: 4)
-            if configStore.config.multiAgentCollab {
-              Text(p.role.label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(MemberVisual.roleTint(p.role))
+            if p.isBrain {
+              Text("大脑")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(p.tint)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(Capsule().fill(MemberVisual.roleTint(p.role).opacity(0.12)))
+                .background(Capsule().fill(p.tint.opacity(0.14)))
             }
+            Spacer(minLength: 4)
+            Text(p.id)
+              .font(.system(size: 10, design: .monospaced))
+              .foregroundStyle(.tertiary)
+              .lineLimit(1)
           }
           if !p.summary.isEmpty {
             Text(p.summary)
@@ -346,11 +430,15 @@ private struct PresetsSettingsPane: View {
         }
       }
       .padding(.horizontal, 10)
-      .padding(.vertical, 9)
+      .padding(.vertical, 8)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         RoundedRectangle(cornerRadius: 9, style: .continuous)
-          .fill(active ? Color.green.opacity(0.12) : Color.clear)
+          .fill(active ? DS.selectedFill : Color.clear)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .strokeBorder(active ? p.tint.opacity(0.35) : Color.clear, lineWidth: 1)
       )
       .contentShape(Rectangle())
     }
@@ -364,19 +452,31 @@ private struct PresetsSettingsPane: View {
         get: { store.preset(id: p.id) ?? p },
         set: { store.update($0) }
       )
+      let currentRole = binding.wrappedValue
       VStack(spacing: 0) {
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
+            // 顶部标题栏
             HStack(alignment: .center, spacing: 10) {
-              VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                  Text(binding.wrappedValue.name.isEmpty ? "未命名预设" : binding.wrappedValue.name)
+              IconTile(symbol: currentRole.roleIcon, color: currentRole.tint, size: 34)
+              VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                  Text(currentRole.name.isEmpty ? "未命名角色" : currentRole.name)
                     .font(.system(size: 18, weight: .bold))
-                  if configStore.config.multiAgentCollab && binding.wrappedValue.isDefaultForRole {
-                    Chip(text: "\(binding.wrappedValue.role.label)默认", tint: .green)
+                  Text(currentRole.id)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(DS.subtleFill))
+                  if currentRole.isBuiltin {
+                    Chip(text: "内置", tint: .secondary)
+                  }
+                  if currentRole.isBrain {
+                    Chip(text: "调度大脑", tint: currentRole.tint)
                   }
                 }
-                Text(binding.wrappedValue.enabled ? "已启用 · 新建会话时可选用" : "已停用")
+                Text(currentRole.enabled ? "已启用 · 新建会话与切换身份时可选用" : "已停用")
                   .font(.caption)
                   .foregroundStyle(.secondary)
               }
@@ -385,17 +485,12 @@ private struct PresetsSettingsPane: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
               Menu {
-                if configStore.config.multiAgentCollab {
-                  Button("设为「\(binding.wrappedValue.role.label)」默认预设") {
-                    store.setDefaultForRole(p.id)
-                  }
-                }
-                Button("复制预设") {
-                  let copy = store.duplicate(binding.wrappedValue)
+                Button("复制角色") {
+                  let copy = store.duplicate(currentRole)
                   selectedId = copy.id
                 }
                 Divider()
-                Button("删除预设", role: .destructive) {
+                Button("删除角色", role: .destructive) {
                   let idx = store.presets.firstIndex(where: { $0.id == p.id })
                   store.delete(p.id)
                   if let idx, !store.presets.isEmpty {
@@ -404,7 +499,7 @@ private struct PresetsSettingsPane: View {
                     selectedId = store.presets.first?.id
                   }
                 }
-                .disabled(store.presets.count <= 1)
+                .disabled(currentRole.isBuiltin || RoleRecord.builtinIds.contains(currentRole.id))
               } label: {
                 Image(systemName: "ellipsis.circle")
                   .font(.system(size: 16))
@@ -414,62 +509,174 @@ private struct PresetsSettingsPane: View {
               .fixedSize()
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-              fieldLabel("名称")
-              styledTextField("例如：报表核对 / 调度大脑 / 公文起草", text: binding.name)
+            // 名称 + 英文 ID
+            HStack(alignment: .top, spacing: 14) {
+              VStack(alignment: .leading, spacing: 6) {
+                fieldLabel("角色名称")
+                styledTextField("例如：调度大脑 / 运维值班 / 前端工人", text: binding.name)
+              }
+              .frame(maxWidth: .infinity)
+
+              VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                  fieldLabel("英文 ID")
+                  if currentRole.isBuiltin || RoleRecord.builtinIds.contains(currentRole.id) {
+                    Text("内置不可改")
+                      .font(.caption2)
+                      .foregroundStyle(.tertiary)
+                  }
+                }
+                if currentRole.isBuiltin || RoleRecord.builtinIds.contains(currentRole.id) {
+                  HStack {
+                    Text(currentRole.id)
+                      .font(.system(size: 13, design: .monospaced))
+                      .foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: "lock.fill")
+                      .font(.system(size: 11))
+                      .foregroundStyle(.tertiary)
+                  }
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 8)
+                  .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill.opacity(0.6)))
+                  .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+                } else {
+                  HStack(spacing: 6) {
+                    TextField("小写字母/数字/-/_", text: $draftIdText)
+                      .textFieldStyle(.plain)
+                      .font(.system(size: 13, design: .monospaced))
+                      .padding(.horizontal, 10)
+                      .padding(.vertical, 8)
+                      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+                      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(idError != nil ? DS.stateError.opacity(0.6) : DS.border, lineWidth: 1))
+                      .onSubmit { applyDraftId(for: currentRole) }
+                    if RoleStore.normalizeId(draftIdText) != currentRole.id {
+                      Button("应用") { applyDraftId(for: currentRole) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                  }
+                  if let idError {
+                    Text(idError)
+                      .font(.caption2)
+                      .foregroundStyle(DS.stateError)
+                  }
+                }
+              }
+              .frame(width: 220)
             }
 
+            // 简介
             VStack(alignment: .leading, spacing: 6) {
-              fieldLabel("说明")
-              styledTextField("一句话描述这个预设用于什么场景", text: binding.summary)
+              fieldLabel("简介")
+              styledTextField("一句话描述这个角色的职责或适用场景", text: binding.summary)
             }
 
-            HStack(alignment: .center, spacing: 18) {
-              if configStore.config.multiAgentCollab {
-                VStack(alignment: .leading, spacing: 6) {
-                  fieldLabel("协作角色")
-                  Picker("", selection: binding.role) {
-                    ForEach(AgentRole.selectable, id: \.self) { Text($0.label).tag($0) }
+            // 所属项目 + 头像颜色
+            HStack(alignment: .top, spacing: 18) {
+              VStack(alignment: .leading, spacing: 6) {
+                fieldLabel("所属项目")
+                HStack(spacing: 8) {
+                  Picker("", selection: Binding<String>(
+                    get: { currentRole.project ?? "" },
+                    set: { next in
+                      var updated = currentRole
+                      updated.project = next.isEmpty ? nil : next
+                      binding.wrappedValue = updated
+                    }
+                  )) {
+                    Text("全部项目（全局）").tag("")
+                    if !workspaceNames.isEmpty {
+                      Divider()
+                      ForEach(workspaceNames, id: \.self) { ws in
+                        Text(ws).tag(ws)
+                      }
+                    }
+                    if let p = currentRole.project, !p.isEmpty, !workspaceNames.contains(p) {
+                      Divider()
+                      Text(p).tag(p)
+                    }
                   }
                   .pickerStyle(.menu)
                   .labelsHidden()
-                  .frame(width: 160)
-                }
-              }
+                  .frame(width: 190)
 
-              if binding.wrappedValue.supports(tool: "codex") {
-                VStack(alignment: .leading, spacing: 6) {
-                  fieldLabel("Codex 权限")
-                  Toggle("新开会话启用 YOLO mode（不 resume、不弹批准框）", isOn: binding.codexYolo)
-                    .font(.callout)
+                  if currentRole.project != nil {
+                    Button("设为全局") {
+                      var updated = currentRole
+                      updated.project = nil
+                      binding.wrappedValue = updated
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                  }
                 }
-              }
-              Spacer()
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-              HStack {
-                fieldLabel("精简提示词")
-                Spacer()
-                Text("保持精简即可，留空则只注入下方勾选的守则文件")
+                Text("绑定项目后，在该项目新开会话时会自动置前展示。")
                   .font(.caption2)
                   .foregroundStyle(.tertiary)
               }
-              ZStack(alignment: .topLeading) {
-                PlainRuleEditor(text: binding.prompt, inset: NSSize(width: 10, height: 8))
-                  .frame(minHeight: 110, maxHeight: 160)
-                if binding.wrappedValue.prompt.isEmpty {
-                  Text("写下每次新开这个角色时想交代的精简要求（可留空）…")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 10)
-                    .allowsHitTesting(false)
+
+              VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                  fieldLabel("头像颜色")
+                  Text(currentRole.color.displayName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 9) {
+                  ForEach(RoleColor.allCases, id: \.self) { c in
+                    let picked = currentRole.color == c
+                    Button {
+                      var updated = currentRole
+                      updated.color = c
+                      binding.wrappedValue = updated
+                    } label: {
+                      ZStack {
+                        Circle()
+                          .fill(c.tint)
+                          .frame(width: 22, height: 22)
+                        if picked {
+                          Circle()
+                            .strokeBorder(Color.primary.opacity(0.75), lineWidth: 2)
+                            .frame(width: 28, height: 28)
+                          Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                        }
+                      }
+                      .frame(width: 28, height: 28)
+                      .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(c.displayName)
+                  }
                 }
               }
-              .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
-              .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+              Spacer(minLength: 0)
             }
+
+            // 调度大脑开关 + Codex 权限
+            VStack(alignment: .leading, spacing: 8) {
+              Toggle(isOn: binding.isBrain) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("作为调度大脑（置顶并接收 role:brain 通知）")
+                    .font(.callout.weight(.medium))
+                  Text("开启后，此角色会话在左侧列表置顶展示，并纳入大脑路由与收件箱机制。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+              }
+              .disabled(currentRole.id == "brain")
+
+              if currentRole.supports(tool: "codex") {
+                Toggle("Codex 新开会话启用 YOLO mode（不 resume、不弹批准框）", isOn: binding.codexYolo)
+                  .font(.callout)
+              }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(DS.subtleFill))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
 
             // 附带守则文件（动态列出所有守则 .md + 支持引用外部本地 .md）
             VStack(alignment: .leading, spacing: 8) {
@@ -479,7 +686,7 @@ private struct PresetsSettingsPane: View {
                 Button("+ 引用本地 .md") {
                   if let picked = chooseFiles(directories: false, files: true, multiple: false)?.first {
                     let pretty = Paths.pretty(picked)
-                    var next = binding.wrappedValue
+                    var next = currentRole
                     if !next.ruleFiles.contains(pretty) {
                       next.ruleFiles.append(pretty)
                       binding.wrappedValue = next
@@ -491,8 +698,8 @@ private struct PresetsSettingsPane: View {
                 .foregroundStyle(.secondary)
                 Text("·").font(.caption).foregroundStyle(.tertiary)
                 Button("查看 / 编辑原文件 →") {
-                  let firstDoc = binding.wrappedValue.orderedRuleDocs.first(where: { !$0.isExternal })
-                    ?? ruleStore.docs.first ?? RuleDoc.docs(for: binding.wrappedValue.role).first ?? .brain
+                  let firstDoc = currentRole.orderedRuleDocs.first(where: { !$0.isExternal })
+                    ?? ruleStore.docs.first ?? RuleDoc.docs(for: currentRole.role).first ?? .brain
                   onOpenRuleFile(firstDoc)
                 }
                 .buttonStyle(.plain)
@@ -500,12 +707,12 @@ private struct PresetsSettingsPane: View {
                 .foregroundStyle(Color.accentColor)
               }
 
-              let allDocs = combinedRuleDocs(for: binding.wrappedValue)
+              let allDocs = combinedRuleDocs(for: currentRole)
               FlowLayout(spacing: 8) {
                 ForEach(allDocs) { doc in
-                  let on = binding.wrappedValue.ruleFiles.contains(doc.id)
+                  let on = currentRole.ruleFiles.contains(doc.id)
                   Button {
-                    var next = binding.wrappedValue
+                    var next = currentRole
                     if on {
                       next.ruleFiles.removeAll { $0 == doc.id }
                     } else {
@@ -534,6 +741,44 @@ private struct PresetsSettingsPane: View {
               }
             }
 
+            // 开场提示词
+            VStack(alignment: .leading, spacing: 6) {
+              HStack {
+                fieldLabel("开场提示词")
+                Spacer()
+                Text("保持精简即可，留空则只注入上方勾选的守则文件")
+                  .font(.caption2)
+                  .foregroundStyle(.tertiary)
+              }
+              ZStack(alignment: .topLeading) {
+                PlainRuleEditor(text: binding.prompt, inset: NSSize(width: 10, height: 8))
+                  .frame(minHeight: 105, maxHeight: 155)
+                if currentRole.prompt.isEmpty {
+                  Text("写下每次新开这个角色时想交代的精简要求（可留空）…")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+                    .allowsHitTesting(false)
+                }
+              }
+              .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
+              .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+            }
+
+            // 适用工具（4 个工具：Claude / agy / Codex / OpenCode）
+            VStack(alignment: .leading, spacing: 8) {
+              fieldLabel("适用工具")
+              Text("仅在已勾选的工具新建会话时展示并使用此角色。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(LaunchPreset.allTools, id: \.id) { item in
+                  agentToggleCard(item: item, preset: binding)
+                }
+              }
+            }
+
             // 启动提示词预览
             VStack(alignment: .leading, spacing: 6) {
               HStack {
@@ -546,7 +791,7 @@ private struct PresetsSettingsPane: View {
                 .frame(width: 148)
               }
 
-              Text(binding.wrappedValue.renderedPreview(for: previewTool))
+              Text(currentRole.renderedPreview(for: previewTool))
                 .font(.system(size: 12.5))
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
@@ -559,8 +804,8 @@ private struct PresetsSettingsPane: View {
                 let cmd = Clix.launchCommand(
                   tool: previewTool,
                   account: nil,
-                  role: binding.wrappedValue.role,
-                  preset: binding.wrappedValue
+                  role: currentRole.role,
+                  preset: currentRole
                 )
                 HStack(alignment: .top, spacing: 8) {
                   CodeBox(text: cmd)
@@ -578,19 +823,6 @@ private struct PresetsSettingsPane: View {
               .font(.caption)
               .foregroundStyle(.secondary)
             }
-
-            // 适用 Agent
-            VStack(alignment: .leading, spacing: 8) {
-              fieldLabel("适用 Agent")
-              Text("仅在已选择的工具新建会话时显示并使用此预设。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-              HStack(spacing: 10) {
-                ForEach(LaunchPreset.allTools, id: \.id) { item in
-                  agentToggleCard(item: item, preset: binding)
-                }
-              }
-            }
           }
           .padding(20)
         }
@@ -598,12 +830,18 @@ private struct PresetsSettingsPane: View {
         Rectangle().fill(DS.divider).frame(height: 1)
 
         HStack {
-          Text("修改自动保存，新建 AI 会话时即时生效。")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          if let err = store.lastError {
+            Label(err, systemImage: "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(DS.stateError)
+          } else {
+            Text("修改自动保存到本地数据库，新建会话与 CLI 即时生效。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
           Spacer()
-          Button("复制为新预设") {
-            let copy = store.duplicate(binding.wrappedValue)
+          Button("复制为新角色") {
+            let copy = store.duplicate(currentRole)
             selectedId = copy.id
           }
           .buttonStyle(.bordered)
@@ -614,9 +852,20 @@ private struct PresetsSettingsPane: View {
       }
       .surfaceCard(radius: 12)
     } else {
-      ContentUnavailableView("还没有角色预设", systemImage: "square.stack.3d.up",
-                             description: Text("点击左侧「+ 新建」创建你的第一个启动预设"))
+      ContentUnavailableView("还没有角色", systemImage: "square.stack.3d.up",
+                             description: Text("点击左侧「+ 新建」创建你的第一个角色"))
         .surfaceCard(radius: 12)
+    }
+  }
+
+  private func applyDraftId(for role: LaunchPreset) {
+    do {
+      let updated = try store.renameId(from: role.id, to: draftIdText, updating: role)
+      idError = nil
+      selectedId = updated.id
+      draftIdText = updated.id
+    } catch {
+      idError = error.localizedDescription
     }
   }
 
@@ -631,7 +880,7 @@ private struct PresetsSettingsPane: View {
 
   private func agentToggleCard(item: (id: String, name: String, icon: String), preset: Binding<LaunchPreset>) -> some View {
     let selected = preset.wrappedValue.tools.contains(item.id)
-    let tint: Color = item.id == "claude" ? .orange : (item.id == "agy" ? .blue : .green)
+    let tint: Color = MemberVisual.toolTint(item.id)
     return Button {
       var next = preset.wrappedValue
       if selected {
@@ -685,10 +934,154 @@ private struct PresetsSettingsPane: View {
     guard panel.runModal() == .OK, let url = panel.url else { return }
     do {
       let n = try store.importJSON(from: url.path)
-      importHint = "已导入 \(n) 个预设"
+      importHint = "已导入 \(n) 个角色"
       selectedId = store.presets.last?.id
     } catch {
       importHint = "导入失败：\(error.localizedDescription)"
+    }
+  }
+}
+
+/// 新建角色弹窗（支持指定英文 ID、中文名称、所属项目、头像颜色与调度大脑开关）
+private struct NewRoleSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  var workspaceNames: [String]
+  var onCreated: (LaunchPreset) -> Void
+
+  @State private var store = PresetStore.shared
+  @State private var name = ""
+  @State private var idText = ""
+  @State private var summary = ""
+  @State private var project = ""
+  @State private var color: RoleColor = .cyan
+  @State private var isBrain = false
+  @State private var errorMessage: String?
+
+  private var cleanId: String { RoleStore.normalizeId(idText) }
+  private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("新建角色")
+        .font(.system(size: 17, weight: .bold))
+
+      VStack(alignment: .leading, spacing: 5) {
+        Text("角色名称").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        TextField("例如：前端专家 / 运维值班 / 海印大脑", text: $name)
+          .textFieldStyle(.roundedBorder)
+      }
+
+      VStack(alignment: .leading, spacing: 5) {
+        Text("英文 ID（用于 CLI `--role` 与成员身份标识）")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.secondary)
+        TextField("例如：frontend / ops / haiyin-brain（小写字母、数字、-、_）", text: $idText)
+          .textFieldStyle(.roundedBorder)
+          .font(.system(size: 13, design: .monospaced))
+      }
+
+      VStack(alignment: .leading, spacing: 5) {
+        Text("简介（可选）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        TextField("一句话描述角色职责", text: $summary)
+          .textFieldStyle(.roundedBorder)
+      }
+
+      HStack(alignment: .top, spacing: 16) {
+        VStack(alignment: .leading, spacing: 5) {
+          Text("所属项目").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          Picker("", selection: $project) {
+            Text("全部项目（全局）").tag("")
+            if !workspaceNames.isEmpty {
+              Divider()
+              ForEach(workspaceNames, id: \.self) { ws in
+                Text(ws).tag(ws)
+              }
+            }
+          }
+          .pickerStyle(.menu)
+          .labelsHidden()
+          .frame(width: 170)
+        }
+
+        VStack(alignment: .leading, spacing: 5) {
+          Text("头像颜色 · \(color.displayName)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          HStack(spacing: 7) {
+            ForEach(RoleColor.allCases, id: \.self) { c in
+              let picked = color == c
+              Button { color = c } label: {
+                ZStack {
+                  Circle().fill(c.tint).frame(width: 20, height: 20)
+                  if picked {
+                    Circle().strokeBorder(Color.primary.opacity(0.75), lineWidth: 1.8).frame(width: 25, height: 25)
+                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                  }
+                }
+                .frame(width: 25, height: 25)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+      }
+
+      Toggle("作为调度大脑（置顶并接收 role:brain 通知）", isOn: $isBrain)
+        .font(.callout)
+        .onChange(of: isBrain) { _, on in
+          if on && color == .cyan { color = .rose }
+        }
+
+      if let errorMessage {
+        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+          .font(.caption)
+          .foregroundStyle(DS.stateError)
+      }
+
+      HStack {
+        Spacer()
+        Button("取消") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Button("创建角色") { create() }
+          .buttonStyle(.borderedProminent)
+          .keyboardShortcut(.defaultAction)
+          .disabled(cleanName.isEmpty || cleanId.isEmpty)
+      }
+      .padding(.top, 4)
+    }
+    .padding(20)
+    .frame(width: 450)
+  }
+
+  private func create() {
+    guard RoleStore.isValidRoleId(cleanId) else {
+      errorMessage = "角色 ID「\(idText)」不合法：只允许小写字母、数字、下划线或连字符，且不能为 none"
+      return
+    }
+    if store.presets.contains(where: { $0.id == cleanId }) {
+      errorMessage = "角色 ID「\(cleanId)」已存在，请换一个"
+      return
+    }
+    let nextOrder = (store.presets.map(\.sortOrder).max() ?? -1) + 1
+    let newRole = LaunchPreset(
+      id: cleanId,
+      name: cleanName,
+      summary: summary.trimmingCharacters(in: .whitespacesAndNewlines),
+      project: project.isEmpty ? nil : project,
+      color: color,
+      isBrain: isBrain,
+      ruleFiles: isBrain ? ["BRAIN.md"] : [],
+      prompt: "",
+      tools: RoleRecord.defaultTools,
+      codexYolo: false,
+      enabled: true,
+      isBuiltin: false,
+      sortOrder: nextOrder
+    )
+    do {
+      let saved = try store.upsert(newRole)
+      onCreated(saved)
+      dismiss()
+    } catch {
+      errorMessage = error.localizedDescription
     }
   }
 }

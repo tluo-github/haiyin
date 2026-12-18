@@ -1193,10 +1193,19 @@ private struct AgentListRow: View {
       }
       Divider()
       if multiCollab {
-        ForEach(AgentRole.selectable, id: \.self) { role in
-          Button { collab.setRole(row, to: role) } label: {
-            Label(row.conf?.role == role.rawValue ? "✓ 当前：\(role.label)" : "设为\(role.label)", systemImage: role.icon)
+        let roleOptions = PresetStore.shared.selectableRoles(forProject: row.project.isEmpty ? nil : row.project)
+        let currentRole = MemberVisual.collabRole(for: row, multiCollab: true)
+        ForEach(roleOptions) { item in
+          let targetRole = CollabRole(item.id)
+          Button { collab.setRole(row, to: targetRole) } label: {
+            Label(
+              currentRole == targetRole ? "✓ 当前：\(item.name)" : "设为\(item.name)",
+              systemImage: item.roleIcon
+            )
           }
+        }
+        Button { collab.setRole(row, to: .none) } label: {
+          Label(currentRole == .none ? "✓ 当前：普通" : "设为普通（无角色）", systemImage: "person")
         }
         Divider()
       }
@@ -1641,16 +1650,28 @@ struct AgentDetail: View {
         .lineLimit(1)
 
       if multiCollab {
+        let roleOptions = PresetStore.shared.selectableRoles(forProject: row.project.isEmpty ? nil : row.project)
         Menu {
-          ForEach(AgentRole.selectable, id: \.self) { r in
+          ForEach(roleOptions) { item in
+            let targetRole = CollabRole(item.id)
             Button {
-              collab.setRole(row, to: r)
+              collab.setRole(row, to: targetRole)
             } label: {
-              if collabRole == r {
-                Label(r.label, systemImage: "checkmark")
+              if collabRole == targetRole {
+                Label(item.name, systemImage: "checkmark")
               } else {
-                Text(r.label)
+                Text(item.project.map { "\(item.name)（\($0)）" } ?? item.name)
               }
+            }
+          }
+          Divider()
+          Button {
+            collab.setRole(row, to: .none)
+          } label: {
+            if collabRole == .none {
+              Label("普通（无角色）", systemImage: "checkmark")
+            } else {
+              Text("普通（无角色）")
             }
           }
         } label: {

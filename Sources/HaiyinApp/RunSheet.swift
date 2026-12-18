@@ -34,13 +34,25 @@ struct RunSheet: View {
   }
   private var action: HaiyinAction? { desk.actions.first { $0.id == actionID } ?? request.action }
 
+  private var inferredProject: String? {
+    guard let rawCwd = action?.cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCwd.isEmpty else {
+      return nil
+    }
+    let expanded = Paths.expand(rawCwd)
+    if let ws = ConfigStore.shared.config.workspaces.first(where: { $0.fullPath == expanded }) {
+      return ws.name
+    }
+    let last = URL(fileURLWithPath: expanded).lastPathComponent
+    return last.isEmpty ? nil : last
+  }
+
   private var activePreset: LaunchPreset? {
     guard !aiPresetID.isEmpty else { return nil }
     return presetStore.preset(id: aiPresetID)
   }
 
   private var availablePresets: [LaunchPreset] {
-    presetStore.enabledPresets(for: aiTool)
+    presetStore.roles(forProject: inferredProject, tool: aiTool)
   }
 
   private var currentProfiles: [Clix.Profile] {
@@ -130,6 +142,7 @@ struct RunSheet: View {
     .frame(width: 640, height: sheetHeight)
     .animation(.easeInOut(duration: 0.16), value: showAIAdvanced)
     .onAppear {
+      presetStore.reload()
       files = request.files
       if let a = request.action { select(a) } else if let first = candidates.first { select(first) }
       if Clix.isInstalled && !profilesLoaded {
@@ -399,22 +412,22 @@ struct RunSheet: View {
               .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
           }
 
-          // 角色预设 / 守则
+          // 角色 / 守则
           HStack(spacing: 10) {
-            Text("附带守则/预设").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text("附带角色/守则").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Picker("", selection: $aiPresetID) {
               Text("不附带（推荐，只发业务提示词）").tag("")
               if !availablePresets.isEmpty {
                 Divider()
                 ForEach(availablePresets) { p in
-                  Text("\(p.name)（\(p.role.label)）").tag(p.id)
+                  Text(p.project.map { "\(p.name)（\($0)专属）" } ?? p.name).tag(p.id)
                 }
               }
             }
             .labelsHidden()
             .frame(maxWidth: 250)
             Spacer()
-            Button("配置预设…") { dismiss(); desk.openSettingsTab(.presets) }
+            Button("管理角色…") { dismiss(); desk.openSettingsTab(.presets) }
               .buttonStyle(.plain)
               .font(.caption)
               .foregroundStyle(Color.accentColor)
@@ -439,9 +452,9 @@ struct RunSheet: View {
       pieces.append("无预埋上下文")
     }
     if let p = activePreset {
-      pieces.append("守则预设：\(p.name)")
+      pieces.append("角色：\(p.name)")
     } else {
-      pieces.append("不附带开发守则")
+      pieces.append("不附带角色守则")
     }
     return pieces.joined(separator: " · ")
   }

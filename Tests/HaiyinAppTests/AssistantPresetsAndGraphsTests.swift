@@ -6,27 +6,66 @@ final class AssistantPresetsAndGraphsTests: XCTestCase {
 
   // MARK: - 预设与守则：T68 撤除内置海印助手预设 + T75 去掉 COMMON.md，一角色一守则
 
-  func testFreshInstallExcludesRemovedAssistantPreset() {
+  func testFreshInstallExcludesRemovedAssistantPreset() throws {
     let tmp = FileManager.default.temporaryDirectory
       .appendingPathComponent("desk-presets-fresh-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: tmp) }
-    let file = tmp.appendingPathComponent("presets.json").path
+    let prevBase = ProcessInfo.processInfo.environment["HAIYIN_BASE_DIR"]
+    let prevDocs = ProcessInfo.processInfo.environment["HAIYIN_DOCS_DIR"]
+    setenv("HAIYIN_BASE_DIR", tmp.appendingPathComponent("base").path, 1)
+    setenv("HAIYIN_DOCS_DIR", tmp.appendingPathComponent("docs").path, 1)
+    HaiyinDatabase.resetConnections()
+    RoleStore.resetCache()
+    defer {
+      HaiyinDatabase.resetConnections()
+      RoleStore.resetCache()
+      if let prevBase { setenv("HAIYIN_BASE_DIR", prevBase, 1) } else { unsetenv("HAIYIN_BASE_DIR") }
+      if let prevDocs { setenv("HAIYIN_DOCS_DIR", prevDocs, 1) } else { unsetenv("HAIYIN_DOCS_DIR") }
+      try? FileManager.default.removeItem(at: tmp)
+    }
+    try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    let db = try HaiyinDatabase.shared()
+    let emptyPresetsFile = tmp.appendingPathComponent("presets.json").path
 
-    let store = PresetStore(filePath: file)
+    let store = PresetStore(db: db, presetsFile: emptyPresetsFile)
     XCTAssertNil(store.presets.first { $0.id == "default-assistant" }, "新装不再包含内置海印助手预设")
-    XCTAssertEqual(store.presets.map(\.id), ["default-brain", "default-worker", "default-qa"])
-    XCTAssertEqual(store.preset(id: "default-brain")?.ruleFiles, ["BRAIN.md"], "调度大脑默认只附带 BRAIN.md")
-    XCTAssertEqual(store.preset(id: "default-worker")?.ruleFiles, ["WORKER.md"], "开发工人默认只附带 WORKER.md")
-    XCTAssertEqual(store.preset(id: "default-qa")?.ruleFiles, ["QA.md"], "验收员默认只附带 QA.md")
+    XCTAssertEqual(store.presets.map(\.id), ["brain", "worker"])
+    XCTAssertEqual(store.preset(id: "brain")?.ruleFiles, ["BRAIN.md"], "调度大脑默认只附带 BRAIN.md")
+    XCTAssertEqual(store.preset(id: "worker")?.ruleFiles, ["WORKER.md"], "开发工人默认只附带 WORKER.md")
     XCTAssertFalse(
       store.presets.contains { $0.ruleFiles.contains("COMMON.md") },
-      "默认预设不应再附带 COMMON.md"
+      "默认角色不应再附带 COMMON.md"
     )
     XCTAssertFalse(LaunchPreset.templates.contains { $0.id == "tpl-assistant" })
     XCTAssertFalse(
       LaunchPreset.templates.contains { $0.ruleFiles.contains("COMMON.md") },
       "内置角色模板不应再附带 COMMON.md"
     )
+
+    // 验证按项目筛选角色：该项目专属置前 + 全局角色，排除其他项目专属，并按工具过滤
+    _ = try store.upsert(LaunchPreset(
+      id: "haiyin-ui",
+      name: "海印界面专家",
+      project: "haiyin",
+      color: .purple,
+      isBrain: false,
+      tools: ["claude", "opencode"],
+      sortOrder: 10
+    ))
+    _ = try store.upsert(LaunchPreset(
+      id: "other-ops",
+      name: "其他项目运维",
+      project: "other-proj",
+      color: .amber,
+      isBrain: false,
+      tools: ["claude"],
+      sortOrder: 11
+    ))
+    let haiyinClaude = store.roles(forProject: "haiyin", tool: "claude")
+    XCTAssertEqual(haiyinClaude.map(\.id), ["haiyin-ui", "brain", "worker"])
+    let haiyinCodex = store.roles(forProject: "haiyin", tool: "codex")
+    XCTAssertEqual(haiyinCodex.map(\.id), ["brain", "worker"])
+    let haiyinOpenCode = store.roles(forProject: "haiyin", tool: "opencode")
+    XCTAssertEqual(haiyinOpenCode.map(\.id), ["haiyin-ui", "brain", "worker"])
 
     // 一角色一守则的兜底映射也不含 COMMON.md
     XCTAssertEqual(RuleDoc.docs(for: .brain).map(\.id), ["BRAIN.md"])
