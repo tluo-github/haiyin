@@ -43,6 +43,8 @@ enum HaiyinCLI {
         try handleTab(rest)
       case "member":
         try handleMember(rest)
+      case "role":
+        try handleRole(rest)
       case "watch":
         try handleWatch(rest)
       case "mq":
@@ -281,7 +283,7 @@ enum HaiyinCLI {
     guard let project, words.count == 1 else { throw HaiyinError.invalidArgument(usage) }
     let members = MemberStore.load()
     let current = ITermBridge.currentSessionIdFromEnv().flatMap { sid in members.first { $0.sessionId == sid } }
-    let brains = members.filter { $0.project == project && $0.role == .brain }
+    let brains = members.filter { $0.project == project && RoleStore.isBrain($0.role) }
     let asker = values["--from"]?.last ?? current?.name ?? (brains.count == 1 ? brains[0].name : nil)
     guard let asker else { throw HaiyinError.invalidArgument("无法确定提问人，请用 --from 指定大脑名字") }
     let ask = try AskStore.create(project: project, task: values["--task"]?.last, asker: asker,
@@ -631,16 +633,20 @@ enum HaiyinCLI {
   // MARK: - member（维护成员登记，取代手改 members.json）
 
   private static func parseRole(_ value: String) throws -> CollabRole {
-    guard let role = CollabRole(rawValue: value.lowercased()) else {
-      throw HaiyinError.invalidArgument("--role 只能是 " + CollabRole.allCases.map(\.rawValue).joined(separator: "、"))
+    let clean = RoleStore.normalizeId(value)
+    if clean == CollabRole.none.rawValue {
+      return .none
     }
-    return role
+    guard RoleStore.isValidRoleId(clean) else {
+      throw HaiyinError.invalidArgument("--role「\(value)」不合法：只允许小写字母、数字、下划线或连字符（如 brain、worker、zhen-brain 或 none）")
+    }
+    return CollabRole(clean)
   }
 
   private static func handleMember(_ args: [String]) throws {
     let usage = """
     用法：
-      haiyin member set <成员或分屏ID> [--name <显示名>] [--id <新ID>] [--role brain|worker|qa|none] [--project <项目>] [--task <任务号>] [--account <账号>] [--json]
+      haiyin member set <成员或分屏ID> [--name <显示名>] [--id <新ID>] [--role <角色ID|none>] [--project <项目>] [--task <任务号>] [--account <账号>] [--json]
       haiyin member forget <成员> [--json]
     """
     guard let sub = args.first else { throw HaiyinError.invalidArgument(usage) }
@@ -684,6 +690,245 @@ enum HaiyinCLI {
     default:
       throw HaiyinError.invalidArgument(usage)
     }
+  }
+
+  // MARK: - role（动态协作角色管理，持久化于 SQLite roles 表）
+
+  private static var roleUsage: String {
+    HaiyinHelp.detail(for: "role") ?? ""
+  }
+
+  private static func handleRole(_ args: [String]) throws {
+    guard let sub = args.first else {
+      throw HaiyinError.invalidArgument(roleUsage)
+    }
+    let rest = Array(args.dropFirst())
+
+    switch sub {
+    case "list", "ls":
+      let parsed = try parseRoleOptions(
+        rest,
+        singleFlags: ["--project"],
+        multiFlags: [],
+        boolFlags: ["--json"]
+      )
+      let project = parsed.single["--project"]
+      let roles = RoleStore.list(project: project)
+      if parsed.flags.contains("--json") {
+        try printJSON(roles)
+        return
+      }
+      if roles.isEmpty {
+        print("当前没有已登记角色。")
+        return
+      }
+      for r in roles {
+        let scope = r.project ?? "全局"
+        let brainTag = r.isBrain ? "大脑" : "普通"
+        let builtinTag = r.isBuiltin ? " · 内置" : ""
+        let rules = r.ruleFiles.isEmpty ? "无守则" : "守则:" + r.ruleFiles.joined(separator: ",")
+        let disabledTag = r.enabled ? "" : " [已停用]"
+        print("\(r.id)\t\(r.name)\t[\(scope) · \(brainTag) · \(r.color)\(builtinTag)]\(disabledTag)\t\(rules)")
+      }
+
+    case "add":
+      let parsed = try parseRoleOptions(
+        rest,
+        singleFlags: ["--name", "--summary", "--project", "--color", "--prompt", "--tools"],
+        multiFlags: ["--rule"],
+        boolFlags: ["--brain", "--codex-yolo", "--no-codex-yolo", "--json"]
+      )
+      guard let rawId = parsed.positionals.first else {
+        throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "role", subcommand: "add") ?? roleUsage)
+      }
+      let cleanId = RoleStore.normalizeId(rawId)
+      guard RoleStore.isValidRoleId(cleanId) else {
+        throw HaiyinError.invalidArgument("角色 ID「\(rawId)」不合法：只允许小写字母、数字、下划线或连字符，且不能为 none")
+      }
+      if RoleStore.get(id: cleanId) != nil {
+        throw HaiyinError.invalidArgument("角色「\(cleanId)」已存在，请改用 haiyin role edit \(cleanId)")
+      }
+      guard let name = parsed.single["--name"]?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+        throw HaiyinError.invalidArgument("缺少必填参数 --name <中文名>")
+      }
+      let color: String
+      if let rawColor = parsed.single["--color"] {
+        guard RoleColor.isValid(rawColor) else {
+          let allowed = RoleColor.allCases.map(\.rawValue).joined(separator: "、")
+          throw HaiyinError.invalidArgument("不支持的颜色「\(rawColor)」，可选：\(allowed)")
+        }
+        color = RoleColor.normalize(rawColor)
+      } else {
+        color = parsed.flags.contains("--brain") ? RoleColor.rose.rawValue : RoleColor.defaultColor.rawValue
+      }
+      let tools: [String] = {
+        guard let raw = parsed.single["--tools"] else { return RoleRecord.defaultTools }
+        let items = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return items.isEmpty ? RoleRecord.defaultTools : items
+      }()
+      let isBrain = parsed.flags.contains("--brain")
+      let codexYolo: Bool = {
+        if parsed.flags.contains("--codex-yolo") { return true }
+        if parsed.flags.contains("--no-codex-yolo") { return false }
+        return !isBrain
+      }()
+      let nextOrder = (RoleStore.list().map(\.sortOrder).max() ?? -1) + 1
+      let rec = try RoleStore.upsert(RoleRecord(
+        id: cleanId,
+        name: name,
+        summary: parsed.single["--summary"] ?? "",
+        project: parsed.single["--project"],
+        color: color,
+        isBrain: isBrain,
+        ruleFiles: parsed.multi["--rule"] ?? [],
+        prompt: parsed.single["--prompt"] ?? "",
+        tools: tools,
+        codexYolo: codexYolo,
+        enabled: true,
+        isBuiltin: false,
+        sortOrder: nextOrder
+      ))
+      if parsed.flags.contains("--json") {
+        try printJSON(rec)
+      } else {
+        let scope = rec.project ?? "全局"
+        print("已新增角色：\(rec.id)（\(rec.name)，\(scope)，\(rec.isBrain ? "大脑" : "普通")，\(rec.color)）")
+      }
+
+    case "edit":
+      let parsed = try parseRoleOptions(
+        rest,
+        singleFlags: ["--name", "--summary", "--project", "--color", "--prompt", "--tools"],
+        multiFlags: ["--rule"],
+        boolFlags: ["--brain", "--no-brain", "--clear-rules", "--codex-yolo", "--no-codex-yolo", "--enable", "--disable", "--json"]
+      )
+      guard let rawId = parsed.positionals.first else {
+        throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "role", subcommand: "edit") ?? roleUsage)
+      }
+      let cleanId = RoleStore.normalizeId(rawId)
+      guard var rec = RoleStore.get(id: cleanId) else {
+        throw HaiyinError.invalidArgument("找不到角色「\(cleanId)」，可用 haiyin role list 查看")
+      }
+      if parsed.flags.contains("--brain") && parsed.flags.contains("--no-brain") {
+        throw HaiyinError.invalidArgument("--brain 与 --no-brain 不能同时使用")
+      }
+      if let name = parsed.single["--name"] {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw HaiyinError.invalidArgument("--name 不能为空") }
+        rec.name = trimmed
+      }
+      if let summary = parsed.single["--summary"] {
+        rec.summary = summary
+      }
+      if let proj = parsed.single["--project"] {
+        let trimmed = proj.trimmingCharacters(in: .whitespacesAndNewlines)
+        rec.project = (trimmed.isEmpty || trimmed.lowercased() == "global") ? nil : trimmed
+      }
+      if let rawColor = parsed.single["--color"] {
+        guard RoleColor.isValid(rawColor) else {
+          let allowed = RoleColor.allCases.map(\.rawValue).joined(separator: "、")
+          throw HaiyinError.invalidArgument("不支持的颜色「\(rawColor)」，可选：\(allowed)")
+        }
+        rec.color = RoleColor.normalize(rawColor)
+      }
+      if parsed.flags.contains("--brain") { rec.isBrain = true }
+      if parsed.flags.contains("--no-brain") { rec.isBrain = false }
+      if parsed.flags.contains("--clear-rules") {
+        rec.ruleFiles = []
+      } else if let rules = parsed.multi["--rule"] {
+        rec.ruleFiles = rules
+      }
+      if let prompt = parsed.single["--prompt"] {
+        rec.prompt = prompt
+      }
+      if let rawTools = parsed.single["--tools"] {
+        let items = rawTools.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !items.isEmpty { rec.tools = items }
+      }
+      if parsed.flags.contains("--codex-yolo") { rec.codexYolo = true }
+      if parsed.flags.contains("--no-codex-yolo") { rec.codexYolo = false }
+      if parsed.flags.contains("--enable") { rec.enabled = true }
+      if parsed.flags.contains("--disable") { rec.enabled = false }
+
+      let saved = try RoleStore.upsert(rec)
+      if parsed.flags.contains("--json") {
+        try printJSON(saved)
+      } else {
+        let scope = saved.project ?? "全局"
+        print("已更新角色：\(saved.id)（\(saved.name)，\(scope)，\(saved.isBrain ? "大脑" : "普通")，\(saved.color)）")
+      }
+
+    case "rm", "delete", "remove":
+      let parsed = try parseRoleOptions(
+        rest,
+        singleFlags: [],
+        multiFlags: [],
+        boolFlags: ["--json"]
+      )
+      guard let rawId = parsed.positionals.first else {
+        throw HaiyinError.invalidArgument(HaiyinHelp.detail(for: "role", subcommand: "rm") ?? roleUsage)
+      }
+      let cleanId = RoleStore.normalizeId(rawId)
+      try RoleStore.delete(id: cleanId)
+      if parsed.flags.contains("--json") {
+        struct RoleDeleteResult: Codable {
+          var deleted: String
+        }
+        try printJSON(RoleDeleteResult(deleted: cleanId))
+      } else {
+        print("已删除角色：\(cleanId)")
+      }
+
+    default:
+      throw HaiyinError.invalidArgument(roleUsage)
+    }
+  }
+
+  private struct ParsedRoleArgs {
+    var positionals: [String] = []
+    var single: [String: String] = [:]
+    var multi: [String: [String]] = [:]
+    var flags: Set<String> = []
+  }
+
+  private static func parseRoleOptions(
+    _ args: [String],
+    singleFlags: Set<String>,
+    multiFlags: Set<String>,
+    boolFlags: Set<String>
+  ) throws -> ParsedRoleArgs {
+    var out = ParsedRoleArgs()
+    var i = 0
+    while i < args.count {
+      let a = args[i]
+      if a == "--" {
+        out.positionals.append(contentsOf: args[(i + 1)...])
+        break
+      }
+      if singleFlags.contains(a) {
+        guard i + 1 < args.count else { throw HaiyinError.invalidArgument("\(a) 后面要跟一个值") }
+        out.single[a] = args[i + 1]
+        i += 2
+        continue
+      }
+      if multiFlags.contains(a) {
+        guard i + 1 < args.count else { throw HaiyinError.invalidArgument("\(a) 后面要跟一个值") }
+        out.multi[a, default: []].append(args[i + 1])
+        i += 2
+        continue
+      }
+      if boolFlags.contains(a) {
+        out.flags.insert(a)
+        i += 1
+        continue
+      }
+      if a.hasPrefix("--") {
+        throw HaiyinError.invalidArgument("未知选项：\(a)")
+      }
+      out.positionals.append(a)
+      i += 1
+    }
+    return out
   }
 
   // MARK: - start（大脑一条命令开工人：定位仓库 → 建/复用副本 → iTerm 新标签启动 → 登记成员）
@@ -762,10 +1007,7 @@ enum HaiyinCLI {
 
     let effectiveOpening: String = {
       if !openingTask.isEmpty { return openingTask }
-      switch role {
-      case .qa: return "请按 \(HaiyinPaths.pretty(HaiyinPaths.ruleFile("QA.md"))) 开场"
-      default: return ""
-      }
+      return RoleStore.defaultOpeningPrompt(for: role)
     }()
     let result = try launch(tool: tool, projectArg: projectArg, role: role, values: values,
                             openingTask: effectiveOpening, dryRun: dryRun)
@@ -1270,7 +1512,7 @@ enum HaiyinCLI {
     func reportStatus(_ t: StatusChange) throws {
       if let explicit = explicitAgents {
         guard explicit.contains(t.id) || explicit.contains(t.name) else { return }
-      } else if !watchAll && (t.role == .brain || t.tool == .unknown) {
+      } else if !watchAll && (RoleStore.isBrain(t.role) || t.tool == .unknown) {
         return
       }
       let old = t.from

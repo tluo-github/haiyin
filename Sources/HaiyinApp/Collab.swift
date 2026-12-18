@@ -33,6 +33,7 @@ extension CollabRole {
     case .worker: "hammer"
     case .qa: "checkmark.seal.fill"
     case .none: "person"
+    default: RoleStore.isBrain(self) ? "brain.head.profile" : "person.crop.circle"
     }
   }
 }

@@ -35,7 +35,7 @@ public enum MQHookBridge {
   /// 是否为经 `haiyin start` 开出的非大脑派活成员（投产员等 `role == .none` 且非自动命名、非收件会话也算）。
   public static func isDispatched(_ m: MemberRecord) -> Bool {
     m.autoNamed != true
-      && m.role != .brain
+      && !RoleStore.isBrain(m.role)
       && !m.id.hasPrefix(m.tool.rawValue + "-inbox-")
   }
 
@@ -195,7 +195,7 @@ public enum MQHookBridge {
     var failed: [UInt64] = []
     if record.event == "Stop",
        (finalState == .done || finalState == .idle),
-       agent.role != .brain,
+       !RoleStore.isBrain(agent.role),
        let paneId = record.paneId, !paneId.isEmpty {
       let pushRes = flushPendingMentionsToWorker(
         agent: agent,

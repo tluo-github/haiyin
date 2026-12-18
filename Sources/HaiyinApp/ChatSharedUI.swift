@@ -180,6 +180,7 @@ struct MemberVisual {
     case .worker: DS.roleWorker
     case .qa: DS.roleQA
     case .none: DS.roleNone
+    default: RoleStore.isBrain(role) ? DS.roleBrain : DS.roleWorker
     }
   }
 
@@ -202,6 +203,8 @@ struct MemberVisual {
     case .none:
       // 普通会话（无协作身份）：按工具上色直接画工具图标，不重复挂右下角小图标（12-14 起不再一律灰）
       return MemberVisual(symbol: badge ?? "terminal", tint: toolTint(tool), badgeHelp: help)
+    default:
+      return MemberVisual(symbol: role.icon, tint: roleTint(role), badge: badge, badgeHelp: help)
     }
   }
 

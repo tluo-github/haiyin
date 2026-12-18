@@ -437,7 +437,7 @@ enum HaiyinHelp {
       subcommands: [
         SubcommandEntry("set", detail: """
         用法：
-          haiyin member set <成员或分屏ID> [--name <显示名>] [--id <新ID>] [--role brain|worker|qa|none] [--project <项目>] [--task <任务号>] [--account <账号>] [--json]
+          haiyin member set <成员或分屏ID> [--name <显示名>] [--id <新ID>] [--role <角色ID|none>] [--project <项目>] [--task <任务号>] [--account <账号>] [--json]
 
         修改成员登记信息。
         """),
@@ -453,6 +453,83 @@ enum HaiyinHelp {
       ]
     ),
 
+    CommandEntry(
+      "role",
+      group: .collab,
+      summary: "管理动态协作角色（list / add / edit / rm）",
+      detail: """
+      用法：
+        haiyin role <子命令> [参数]
+
+      管理协作角色定义（持久化在 ~/.haiyin/haiyin.sqlite 的 roles 表）。
+
+      子命令：
+        list  列出全部角色或指定项目专属 + 全局角色（别名：ls）
+        add   新增自定义角色（可设专属项目、颜色、大脑能力、守则与开场提示）
+        edit  修改已有角色属性（内置 brain / worker 也可编辑）
+        rm    删除自定义角色，内置 brain / worker 不可删除（别名：delete / remove）
+
+      说明与注意：
+        角色 ID 只允许小写字母、数字、下划线或连字符（[a-z0-9_-]）。运行 haiyin role <子命令> -h 查看详细用法。
+      """,
+      subcommands: [
+        SubcommandEntry("list", aliases: ["ls"], detail: """
+        用法：
+          haiyin role list [--project <项目>] [--json]
+
+        列出角色定义（指定 --project 时项目专属置前，后跟全局角色）。
+
+        选项：
+          --project <项目>  按项目筛选（返回该项目专属 + 全局角色）
+          --json            以 JSON 格式输出
+        """),
+        SubcommandEntry("add", detail: """
+        用法：
+          haiyin role add <id> --name <中文名> [--summary <简介>] [--project <项目>] [--color <颜色>] [--brain] [--rule <文件>]... [--prompt <文本>] [--tools <工具列表>] [--json]
+
+        新增一个动态协作角色。
+
+        选项：
+          --name <中文名>     必填，角色显示名
+          --summary <简介>    角色说明
+          --project <项目>    绑定项目名（不填则全局通用）
+          --color <颜色>      语义色名：rose / cyan / indigo / amber / emerald / purple / slate
+          --brain             赋予大脑能力（享受大脑置顶与 role:brain 路由）
+          --rule <文件>       绑定守则文件，可重复传入多个
+          --prompt <文本>     默认开场提示词
+          --tools <工具列表>  逗号分隔支持的工具名（默认 claude,agy,codex,opencode）
+          --json              以 JSON 格式输出
+        """),
+        SubcommandEntry("edit", detail: """
+        用法：
+          haiyin role edit <id> [--name <中文名>] [--summary <简介>] [--project <项目|global>] [--color <颜色>] [--brain|--no-brain] [--rule <文件>]... [--clear-rules] [--prompt <文本>] [--tools <工具列表>] [--json]
+
+        修改已有角色定义。
+
+        选项：
+          --name <中文名>       修改显示名
+          --summary <简介>      修改说明
+          --project <项目>      修改所属项目（填 global 或空串改回全局）
+          --color <颜色>        语义色名：rose / cyan / indigo / amber / emerald / purple / slate
+          --brain / --no-brain  开启或关闭大脑能力
+          --rule <文件>         替换守则文件列表，可重复传入多个
+          --clear-rules         清空已绑定的守则文件
+          --prompt <文本>       修改默认开场提示词
+          --tools <工具列表>    逗号分隔支持的工具名
+          --json                以 JSON 格式输出
+        """),
+        SubcommandEntry("rm", aliases: ["delete", "remove"], detail: """
+        用法：
+          haiyin role rm <id> [--json]
+
+        删除指定自定义角色（内置 brain 与 worker 不可删除）。
+
+        选项：
+          --json  以 JSON 格式输出
+        """),
+      ]
+    ),
+
     // 开会话与终端
     CommandEntry(
       "start",
@@ -461,7 +538,7 @@ enum HaiyinHelp {
       detail: """
       用法：
         haiyin start <claude|codex|agy> --project <项目名或路径> [--task <如 T9>] [--account <账号或邮箱>]
-                     [--model <模型ID>] [--role worker|brain|qa|none] [--name <显示名>] [--id <成员ID>]
+                     [--model <模型ID>] [--role <角色ID|none>] [--name <显示名>] [--id <成员ID>]
                      [--dry-run] [--json] [--] ["<开场任务>"]
 
       一条命令开工人/大脑/验收员（建副本、开标签并登记）。
@@ -471,7 +548,7 @@ enum HaiyinHelp {
         --task <任务号>   自动建/复用副本 ~/Documents/海印/worktrees/<项目>/<任务>-<工具>（分支 <工具>/<任务>）
         --account <账号>  指定多账号邮箱或档案名（可用 haiyin account list 查看）
         --model <模型ID>  照传给各家 CLI（Claude Code / agy 用 --model，Codex 用 -m），不联网校验；who 里显示「模型:<ID>」
-        --role <身份>     worker（默认）/ brain / qa / none；--role qa 未给开场任务时默认「请按 ~/Documents/海印/config/rules/QA.md 开场」
+        --role <身份>     worker（默认）/ brain / qa / none 或任意合法角色 ID（[a-z0-9_-]）；未给开场任务时按 roles 表守则与提示词生成开场白
         --name <显示名>   成员显示名
         --id <成员ID>     成员唯一 ID（缺省按工具与任务/项目自动生成）
         --dry-run         只算路径、命令与启动脚本，不开窗口、不建副本、不改 members.json

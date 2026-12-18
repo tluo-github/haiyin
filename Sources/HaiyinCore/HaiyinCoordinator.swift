@@ -680,7 +680,7 @@ public enum HaiyinCoordinator {
       to: resolvedTargets.map(\.name),
       body: topic,
       delivered: false,
-      inbox: resolvedTargets.filter { $0.role == .brain }.map(\.name),
+      inbox: resolvedTargets.filter { RoleStore.isBrain($0.role) }.map(\.name),
       mentions: resolvedTargets.map(\.name)
     )
 
@@ -880,11 +880,15 @@ public enum HaiyinCoordinator {
     watched: () -> Set<String> = ProcessScanner.watchedInboxes
   ) -> [String] {
     guard !typeToBrain else { return [] }
-    let brains = targets.filter { $0.role == .brain }
+    let roles = RoleStore.list()
+    let brains = targets.filter { RoleStore.isBrain($0.role, roles: roles) }
     guard !brains.isEmpty else { return [] }
     let active = watched()
     return brains.filter { brain in
-      if active.contains(brain.id) || active.contains(brain.name) || active.contains("role:brain") {
+      if active.contains(brain.id)
+          || active.contains(brain.name)
+          || active.contains("role:brain")
+          || active.contains("role:\(brain.role.rawValue)") {
         return true
       }
       if let proj = brain.project, !proj.isEmpty, active.contains("brain:\(proj)") {
@@ -911,7 +915,7 @@ public enum HaiyinCoordinator {
   ) throws -> SayOutcome {
     // 发言速率限制：同一发言人在同一群里 60 秒内最多 4 条（可在 config.json 调），不看对方有没有回复；
     // 人类（user）与大脑（role == brain）完全不受限。
-    let isRateLimitExempt = sender.name == "user" || sender.presence?.role == .brain
+    let isRateLimitExempt = sender.name == "user" || (sender.presence.map { RoleStore.isBrain($0.role) } == true)
     if !isRateLimitExempt {
       let rateConfig = ChatStore.loadRateLimitConfig()
       if let waitSeconds = ChatStore.rateLimitWaitSeconds(
@@ -1064,7 +1068,7 @@ public enum HaiyinCoordinator {
     func scriptTimeout(_ cap: TimeInterval) -> TimeInterval { max(1, min(cap, remaining())) }
 
     for target in targets {
-      if target.role == .brain, message.inbox?.contains(target.name) == true {
+      if RoleStore.isBrain(target.role), message.inbox?.contains(target.name) == true {
         reports.append(DeliveryReport(
           target: target.name,
           delivered: false,
@@ -1188,7 +1192,7 @@ public enum HaiyinCoordinator {
           allowEnterRetry: resetBeforeSend || target.stateSource == "hook",
           deadline: deadline
         )
-        if target.role == .brain && !typeToBrain {
+        if RoleStore.isBrain(target.role) && !typeToBrain {
           let reason = "对方没挂收件箱，已改为打字投递"
           report.note = [reason, report.note].compactMap { $0 }.joined(separator: "，")
         }

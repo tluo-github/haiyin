@@ -683,7 +683,10 @@ public enum ChatStore {
       if let hit = members.first(where: { $0.id.lowercased() == low || $0.name.lowercased() == low }) {
         addTarget(hit.id)
         if hit.name != hit.id { addTarget(hit.name) }
-        if hit.role == .brain {
+        if hit.role != .none {
+          addTarget("role:\(hit.role.rawValue)")
+        }
+        if RoleStore.isBrain(hit.role) {
           addTarget("role:brain")
           if let rp = cleanRoomProject, !rp.isEmpty { addTarget("brain:\(rp)") }
           if let ep = effectiveProject, !ep.isEmpty { addTarget("brain:\(ep)") }

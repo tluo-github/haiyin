@@ -99,6 +99,8 @@ struct RuleDoc: Identifiable, Hashable, Codable {
     case .worker: [.worker]
     case .qa: [.qa]
     case .none: []
+    default:
+      (RoleStore.get(id: role.rawValue)?.ruleFiles ?? []).map { RuleDoc(id: RuleDoc.normalizeId($0)) }
     }
   }
 
