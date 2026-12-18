@@ -6,4 +6,3 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T156 | `groups` 群聊消息进 SQLite `chat_rooms` / `chat_messages` 表并纳入导出/导入，规格见 `docs/tasks/T156.md` | Codex | 进行中 |
