@@ -2,7 +2,7 @@ import XCTest
 @testable import HaiyinApp
 
 final class MemberVisualTests: XCTestCase {
-  func testQARoleLabelAndRemovedAssistantRoleFallsBackToNone() {
+  func testRoleLabelsAndCustomDynamicRole() {
     let qaConf = AgentConf(id: "qa", tool: "codex", role: "qa", path: "/test")
     let qaRow = AgentRow(id: "qa", conf: qaConf, tool: qaConf.tool, path: qaConf.path, project: "测试", state: .idle)
     XCTAssertFalse(qaRow.isCodexWorker)
@@ -13,11 +13,15 @@ final class MemberVisualTests: XCTestCase {
     XCTAssertEqual(MemberVisual.collabRole(for: qaRow, multiCollab: false), .none)
     XCTAssertNil(MemberVisual.forAgentRow(qaRow, multiCollab: false).badge)
 
-    // 历史成员如果还标着已撤除的 assistant，界面自动按普通会话（none）处理，不露出旧标签
-    let legacyConf = AgentConf(id: "assistant", tool: "codex", role: "assistant", path: "/test")
-    let legacyRow = AgentRow(id: "assistant", conf: legacyConf, tool: legacyConf.tool, path: legacyConf.path, project: "测试", state: .idle)
-    XCTAssertEqual(legacyRow.role, .none)
-    XCTAssertEqual(MemberVisual.collabRole(for: legacyRow, multiCollab: true), .none)
+    let customConf = AgentConf(id: "designer", tool: "codex", role: "designer", path: "/test")
+    let customRow = AgentRow(id: "designer", conf: customConf, tool: customConf.tool, path: customConf.path, project: "测试", state: .idle)
+    XCTAssertEqual(customRow.role.rawValue, "designer")
+    XCTAssertEqual(MemberVisual.collabRole(for: customRow, multiCollab: true).rawValue, "designer")
+    XCTAssertEqual(MemberVisual.collabRole(for: customRow, multiCollab: false), .none)
+
+    let emptyConf = AgentConf(id: "empty", tool: "codex", role: "", path: "/test")
+    let emptyRow = AgentRow(id: "empty", conf: emptyConf, tool: emptyConf.tool, path: emptyConf.path, project: "测试", state: .idle)
+    XCTAssertEqual(MemberVisual.collabRole(for: emptyRow, multiCollab: true), .none)
     XCTAssertNil(MemberVisual.roleLabel(.none))
   }
 
