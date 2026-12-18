@@ -434,12 +434,17 @@ public final class MQStore: @unchecked Sendable {
   }
 
   private static func brainTargetSet(from members: [MemberRecord]) -> Set<String> {
+    let roles = RoleStore.list()
     var set: Set<String> = ["role:brain"]
-    for m in members where m.role == .brain {
+    for r in roles where r.isBrain {
+      set.insert("role:\(r.id)")
+    }
+    for m in members where RoleStore.isBrain(m.role, roles: roles) {
       let id = m.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       let name = m.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       if !id.isEmpty { set.insert(id) }
       if !name.isEmpty { set.insert(name) }
+      set.insert("role:\(m.role.rawValue)")
     }
     return set
   }
@@ -1009,27 +1014,30 @@ public final class MQStore: @unchecked Sendable {
       appendUnique(m.name, to: &list, seen: &seen)
     }
 
+    let roles = RoleStore.list()
+
     for raw in targets {
       let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !clean.isEmpty, clean != "*" else { continue }
       let low = clean.lowercased()
 
-      if low == "role:brain" {
-        for m in members where m.role == .brain {
-          appendMember(m, to: &roleReaders, seen: &roleLower)
-        }
-        continue
-      }
-      if low == "role:worker" {
-        for m in members where m.role == .worker {
-          appendMember(m, to: &roleReaders, seen: &roleLower)
+      if low.hasPrefix("role:") {
+        let roleId = String(clean.dropFirst("role:".count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if roleId == "brain" {
+          for m in members where RoleStore.isBrain(m.role, roles: roles) {
+            appendMember(m, to: &roleReaders, seen: &roleLower)
+          }
+        } else if !roleId.isEmpty {
+          for m in members where m.role.rawValue == roleId {
+            appendMember(m, to: &roleReaders, seen: &roleLower)
+          }
         }
         continue
       }
       if low.hasPrefix("brain:") {
         let proj = String(clean.dropFirst("brain:".count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !proj.isEmpty {
-          for m in members where m.role == .brain && m.project?.lowercased() == proj {
+          for m in members where RoleStore.isBrain(m.role, roles: roles) && m.project?.lowercased() == proj {
             appendMember(m, to: &roleReaders, seen: &roleLower)
           }
         }
@@ -1040,7 +1048,7 @@ public final class MQStore: @unchecked Sendable {
         appendMember(hit, to: &explicitReaders, seen: &explicitLower)
       } else if low == "brain" {
         // 未经 claim 直接 `mq ack --consumer brain` 且无名为 brain 的具体成员时，视作 role:brain
-        for m in members where m.role == .brain {
+        for m in members where RoleStore.isBrain(m.role, roles: roles) {
           appendMember(m, to: &roleReaders, seen: &roleLower)
         }
       } else {

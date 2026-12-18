@@ -5,8 +5,8 @@ import XCTest
 final class CollabRoleTests: XCTestCase {
   func testNewRoles() {
     XCTAssertEqual(CollabRole(rawValue: "qa"), .qa)
-    XCTAssertNil(CollabRole(rawValue: "assistant"), "T68 已撤除海印助手角色")
-    XCTAssertNil(CollabRole(rawValue: "unknown"))
+    XCTAssertEqual(CollabRole(rawValue: "Zhen-Brain")?.rawValue, "zhen-brain")
+    XCTAssertEqual(CollabRole(rawValue: "   "), CollabRole.none)
   }
 
   private var before: String?
@@ -33,7 +33,7 @@ final class CollabRoleTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: XCTUnwrap(copies.first)), original)
   }
 
-  func testUnknownAndMissingRoles() throws {
+  func testCustomAndMissingRoles() throws {
     let data = Data("""
     {"members":[
       {"id":"a","name":"甲","tool":"claude","path":"/a","role":"future","updatedAt":"1"},
@@ -42,7 +42,7 @@ final class CollabRoleTests: XCTestCase {
     ]}
     """.utf8)
     try data.write(to: file)
-    XCTAssertEqual(try MemberStore.loadChecked().map(\.role), [.none, .none, .none])
+    XCTAssertEqual(try MemberStore.loadChecked().map(\.role), [CollabRole("future"), .none, .none])
     XCTAssertEqual(try Data(contentsOf: file), data)
   }
 

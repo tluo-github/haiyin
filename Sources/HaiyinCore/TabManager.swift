@@ -175,9 +175,9 @@ public enum TabManager {
   ///   12-14 两个验收员开在主仓库目录里，被老大脑记录误当成大脑，关不掉。
   static func isProtectedBrain(_ member: MemberRecord, paneSessionId: String, paneMember: MemberRecord?,
                                tool: AITool?, cwd: String, liveIds: Set<String>) -> Bool {
-    guard member.role == .brain else { return false }
+    guard RoleStore.isBrain(member.role) else { return false }
     if member.sessionId == paneSessionId { return true }
-    if let paneMember, paneMember.id != member.id, paneMember.role != .brain { return false }
+    if let paneMember, paneMember.id != member.id, !RoleStore.isBrain(paneMember.role) { return false }
     return member.tool == tool && !cwd.isEmpty && !member.path.isEmpty
       && (member.sessionId.map(liveIds.contains) != true)
       && WorktreeManager.normalize(member.path) == WorktreeManager.normalize(cwd)

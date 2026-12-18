@@ -337,6 +337,9 @@ private struct PresetsFile: Codable {
     case .worker, .none:
       defaultName = "新建角色预设"
       defaultRules = []
+    default:
+      defaultName = "新建\(RoleStore.displayLabel(for: role))预设"
+      defaultRules = RoleStore.get(id: role.rawValue)?.ruleFiles ?? []
     }
     let item = LaunchPreset(
       id: UUID().uuidString.lowercased(),

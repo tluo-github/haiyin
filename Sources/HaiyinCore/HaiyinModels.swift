@@ -55,24 +55,64 @@ public enum AITool: String, Codable, CaseIterable, Sendable {
   }
 }
 
-public enum CollabRole: String, Codable, CaseIterable, Sendable {
-  case none
-  case brain
-  case worker
-  case qa
+/// 协作角色标识：自由字符串结构体（统一小写去空白，空串回落为 `.none`）。
+/// 保留 `.none` / `.brain` / `.worker` / `.qa` 静态常量与 `allCases` 兼容旧调用，
+/// 动态角色元数据与自定义大脑能力由 `RoleStore`（SQLite `roles` 表）统一管理。
+public struct CollabRole: RawRepresentable, Codable, Hashable, Sendable {
+  public let rawValue: String
+
+  private init(normalized: String) {
+    self.rawValue = normalized
+  }
+
+  public init(_ rawValue: String) {
+    let cleaned = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    self.rawValue = cleaned.isEmpty ? "none" : cleaned
+  }
+
+  public init?(rawValue: String) {
+    self.init(rawValue)
+  }
+
+  public static let none = CollabRole(normalized: "none")
+  public static let brain = CollabRole(normalized: "brain")
+  public static let worker = CollabRole(normalized: "worker")
+  public static let qa = CollabRole(normalized: "qa")
+
+  /// 内置兼容角色列表（供旧 UI 与兼容入口使用）
+  public static let allCases: [CollabRole] = [.none, .brain, .worker, .qa]
 
   public init(from decoder: Decoder) throws {
     let value = try decoder.singleValueContainer()
-    self = (try? value.decode(String.self)).flatMap(Self.init(rawValue:)) ?? .none
+    if let raw = try? value.decode(String.self) {
+      self.init(raw)
+    } else {
+      self = .none
+    }
   }
 
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+
+  /// 是否具备大脑能力（`.brain` 快速返回 `true`，`.none` 返回 `false`，其余查 `RoleStore`）
+  public var isBrain: Bool {
+    if self == .brain { return true }
+    if self == .none { return false }
+    return RoleStore.isBrain(self)
+  }
+
+  /// 基于已加载角色列表判断大脑能力（避免热路径重复查库）
+  public func isBrain(in roles: [RoleRecord]) -> Bool {
+    if self == .brain { return true }
+    if self == .none { return false }
+    return roles.first(where: { $0.id == rawValue })?.isBrain == true
+  }
+
+  /// 角色中文显示名（查 `RoleStore` 或内置兜底，未登记时回落 `rawValue`）
   public var label: String {
-    switch self {
-    case .none: "普通"
-    case .brain: "大脑"
-    case .worker: "工人"
-    case .qa: "验收员"
-    }
+    RoleStore.displayLabel(for: self)
   }
 }
 

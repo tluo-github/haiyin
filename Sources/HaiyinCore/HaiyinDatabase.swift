@@ -126,7 +126,7 @@ public struct SessionDailyTokenRow: Equatable, Hashable, Sendable {
 }
 
 /// 海印运行时 SQLite 数据库（`~/.haiyin/haiyin.sqlite`，WAL 模式，零第三方依赖）。
-/// 管理四张核心表：`events`、`members`、`session_files`、`session_daily_tokens`。
+/// 管理五张核心表：`events`、`members`、`session_files`、`session_daily_tokens`、`roles`。
 public final class HaiyinDatabase: @unchecked Sendable {
   private static let log = Logger(subsystem: "local.luotao.haiyin", category: "HaiyinDatabase")
   private static let registryLock = NSLock()
@@ -173,7 +173,7 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private var db: OpaquePointer?
   private var localWriteCounter: Int64 = 0
 
-  private static let schemaVersion = "1"
+  private static let schemaVersion = "2"
 
   private init(path: String) throws {
     self.path = path
@@ -284,6 +284,24 @@ public final class HaiyinDatabase: @unchecked Sendable {
         PRIMARY KEY (path, day)
       );
       CREATE INDEX IF NOT EXISTS idx_session_daily_day ON session_daily_tokens(day);
+
+      CREATE TABLE IF NOT EXISTS roles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        project TEXT,
+        color TEXT NOT NULL DEFAULT 'cyan',
+        is_brain INTEGER NOT NULL DEFAULT 0,
+        rule_files_json TEXT NOT NULL DEFAULT '[]',
+        prompt TEXT NOT NULL DEFAULT '',
+        tools_json TEXT NOT NULL DEFAULT '["claude","agy","codex","opencode"]',
+        codex_yolo INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_roles_project ON roles(project);
       """)
     try setMetaLocked("schema_version", value: Self.schemaVersion)
   }
@@ -873,5 +891,192 @@ public final class HaiyinDatabase: @unchecked Sendable {
       model: columnString(stmt, index: 12),
       hasUsage: sqlite3_column_int64(stmt, 13) != 0
     )
+  }
+
+  // MARK: - 4. Roles 表（动态协作角色）
+
+  public func schemaVersionValue() -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return getMetaLocked("schema_version")
+  }
+
+  public func roleCount() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return roleCountLocked()
+  }
+
+  private func roleCountLocked() -> Int {
+    guard let stmt = try? prepareLocked("SELECT COUNT(*) FROM roles;") else { return 0 }
+    defer { sqlite3_finalize(stmt) }
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+    return Int(sqlite3_column_int64(stmt, 0))
+  }
+
+  public func loadRoles() -> [RoleRecord] {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("""
+      SELECT id, name, summary, project, color, is_brain, rule_files_json, prompt,
+             tools_json, codex_yolo, enabled, is_builtin, sort_order, updated_at
+      FROM roles
+      ORDER BY sort_order ASC, id ASC;
+      """) else { return [] }
+    defer { sqlite3_finalize(stmt) }
+    var out: [RoleRecord] = []
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      out.append(decodeRoleRow(stmt))
+    }
+    return out
+  }
+
+  public func loadRole(id: String) -> RoleRecord? {
+    let cleanId = RoleStore.normalizeId(id)
+    guard !cleanId.isEmpty else { return nil }
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("""
+      SELECT id, name, summary, project, color, is_brain, rule_files_json, prompt,
+             tools_json, codex_yolo, enabled, is_builtin, sort_order, updated_at
+      FROM roles
+      WHERE id = ?1;
+      """) else { return nil }
+    defer { sqlite3_finalize(stmt) }
+    sqlite3_bind_text(stmt, 1, cleanId, -1, sqliteTransient)
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+    return decodeRoleRow(stmt)
+  }
+
+  /// 仅当 `roles` 表为空时在立即事务中写入初始角色（并发安全），返回是否实际写入。
+  @discardableResult
+  public func seedRolesIfEmpty(_ roles: [RoleRecord]) throws -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return try inImmediateTransactionLocked {
+      if self.roleCountLocked() > 0 { return false }
+      for role in roles {
+        try self.upsertRoleLocked(role)
+      }
+      return true
+    }
+  }
+
+  public func upsertRole(_ role: RoleRecord) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      try self.upsertRoleLocked(role)
+    }
+  }
+
+  public func deleteRole(id: String) throws {
+    let cleanId = RoleStore.normalizeId(id)
+    lock.lock()
+    defer { lock.unlock() }
+    try inImmediateTransactionLocked {
+      let stmt = try self.prepareLocked("DELETE FROM roles WHERE id = ?1;")
+      defer { sqlite3_finalize(stmt) }
+      sqlite3_bind_text(stmt, 1, cleanId, -1, sqliteTransient)
+      let rc = sqlite3_step(stmt)
+      guard rc == SQLITE_DONE else {
+        throw HaiyinError.invalidArgument("删除角色 \(cleanId) 失败(\(rc))")
+      }
+    }
+  }
+
+  private func upsertRoleLocked(_ role: RoleRecord) throws {
+    let stmt = try prepareLocked("""
+      INSERT INTO roles(
+        id, name, summary, project, color, is_brain, rule_files_json, prompt,
+        tools_json, codex_yolo, enabled, is_builtin, sort_order, updated_at
+      ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        summary = excluded.summary,
+        project = excluded.project,
+        color = excluded.color,
+        is_brain = excluded.is_brain,
+        rule_files_json = excluded.rule_files_json,
+        prompt = excluded.prompt,
+        tools_json = excluded.tools_json,
+        codex_yolo = excluded.codex_yolo,
+        enabled = excluded.enabled,
+        is_builtin = excluded.is_builtin,
+        sort_order = excluded.sort_order,
+        updated_at = excluded.updated_at;
+      """)
+    defer { sqlite3_finalize(stmt) }
+
+    let ruleFilesJson = encodeStringArrayJSON(role.ruleFiles)
+    let toolsJson = encodeStringArrayJSON(role.tools)
+    let projectValue = (role.project?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? role.project : nil
+
+    sqlite3_bind_text(stmt, 1, role.id, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 2, role.name, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 3, role.summary, -1, sqliteTransient)
+    bindOptionalText(stmt, index: 4, value: projectValue)
+    sqlite3_bind_text(stmt, 5, role.color, -1, sqliteTransient)
+    sqlite3_bind_int64(stmt, 6, role.isBrain ? 1 : 0)
+    sqlite3_bind_text(stmt, 7, ruleFilesJson, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 8, role.prompt, -1, sqliteTransient)
+    sqlite3_bind_text(stmt, 9, toolsJson, -1, sqliteTransient)
+    sqlite3_bind_int64(stmt, 10, role.codexYolo ? 1 : 0)
+    sqlite3_bind_int64(stmt, 11, role.enabled ? 1 : 0)
+    sqlite3_bind_int64(stmt, 12, role.isBuiltin ? 1 : 0)
+    sqlite3_bind_int64(stmt, 13, Int64(role.sortOrder))
+    sqlite3_bind_text(stmt, 14, role.updatedAt, -1, sqliteTransient)
+
+    let rc = sqlite3_step(stmt)
+    guard rc == SQLITE_DONE else {
+      throw HaiyinError.invalidArgument("写入角色 \(role.id) 失败(\(rc))")
+    }
+  }
+
+  private func decodeRoleRow(_ stmt: OpaquePointer) -> RoleRecord {
+    let id = columnString(stmt, index: 0) ?? ""
+    let name = columnString(stmt, index: 1) ?? id
+    let summary = columnString(stmt, index: 2) ?? ""
+    let project = columnString(stmt, index: 3)
+    let color = columnString(stmt, index: 4) ?? RoleColor.defaultColor.rawValue
+    let isBrain = sqlite3_column_int64(stmt, 5) != 0
+    let ruleFiles = decodeStringArrayJSON(columnString(stmt, index: 6)) ?? []
+    let prompt = columnString(stmt, index: 7) ?? ""
+    let tools = decodeStringArrayJSON(columnString(stmt, index: 8)) ?? RoleRecord.defaultTools
+    let codexYolo = sqlite3_column_int64(stmt, 9) != 0
+    let enabled = sqlite3_column_int64(stmt, 10) != 0
+    let isBuiltin = sqlite3_column_int64(stmt, 11) != 0
+    let sortOrder = Int(sqlite3_column_int64(stmt, 12))
+    let updatedAt = columnString(stmt, index: 13) ?? HaiyinTime.nowISO()
+
+    return RoleRecord(
+      id: id,
+      name: name,
+      summary: summary,
+      project: project,
+      color: color,
+      isBrain: isBrain,
+      ruleFiles: ruleFiles,
+      prompt: prompt,
+      tools: tools,
+      codexYolo: codexYolo,
+      enabled: enabled,
+      isBuiltin: isBuiltin,
+      sortOrder: sortOrder,
+      updatedAt: updatedAt
+    )
+  }
+
+  private func encodeStringArrayJSON(_ items: [String]) -> String {
+    guard let data = try? JSONEncoder().encode(items),
+          let str = String(data: data, encoding: .utf8) else {
+      return "[]"
+    }
+    return str
+  }
+
+  private func decodeStringArrayJSON(_ raw: String?) -> [String]? {
+    guard let raw, let data = raw.data(using: .utf8) else { return nil }
+    return try? JSONDecoder().decode([String].self, from: data)
   }
 }
