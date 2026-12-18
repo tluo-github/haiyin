@@ -174,6 +174,8 @@ struct WorkspaceRow: View {
   @State private var showNameEditor = false
   @State private var editingName = ""
   @State private var showProjectDocs = false
+  @State private var editingNote = false
+  @State private var noteDraft = ""
   @AppStorage("workspacePreviewProjectDocs") private var previewProjectDocs = ""
 
   var body: some View {
@@ -220,11 +222,25 @@ struct WorkspaceRow: View {
           }
         }
 
+        // 描述：点击即编辑；没写时悬停出「添加描述」
         if let n = workspace.note, !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          Text(n)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+          Button { beginEditNote() } label: {
+            Text(n)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.leading)
+              .lineLimit(3)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .buttonStyle(.plain)
+          .help("点击编辑描述")
+        } else if hover {
+          Button { beginEditNote() } label: {
+            Label("添加描述", systemImage: "text.quote")
+              .font(.caption)
+              .foregroundStyle(.tertiary)
+          }
+          .buttonStyle(.plain)
         }
 
         // 非 git 文件夹：展示最近改动的 3 个文件
@@ -291,6 +307,18 @@ struct WorkspaceRow: View {
     } message: {
       Text("设了以后，会话（含项目群）与全景里都只显示中文名（程序内部照旧用「\(workspace.name)」）。")
     }
+    .popover(isPresented: $editingNote, arrowEdge: .bottom) {
+      WorkspaceNoteEditor(
+        title: ConfigStore.shared.config.projectLabel(workspace.name),
+        draft: $noteDraft,
+        onSave: {
+          ConfigStore.shared.setWorkspaceNote(path: workspace.path, noteDraft)
+          desk.reload()
+          editingNote = false
+        },
+        onCancel: { editingNote = false }
+      )
+    }
     .sheet(isPresented: $showProjectDocs) {
       ProjectDocsSheet(
         repoRoot: workspace.fullPath,
@@ -303,6 +331,7 @@ struct WorkspaceRow: View {
       Button("新建 AI 会话…") { desk.openNewSession(for: workspace) }
       Button("项目文档…") { showProjectDocs = true }
       Button(workspace.displayName == nil ? "设置中文名…" : "修改中文名…") { editingName = workspace.displayName ?? ""; showNameEditor = true }
+      Button(workspace.note == nil ? "添加描述…" : "编辑描述…") { beginEditNote() }
       Divider()
       Button("在访达里打开") { Terminal.open(workspace.fullPath) }
       Button("在 iTerm 里打开") { Terminal.run("", in: workspace.fullPath) }
@@ -328,6 +357,11 @@ extension WorkspaceRow {
     } else if target == workspace.name || target == workspace.displayName {
       if !showProjectDocs { showProjectDocs = true }
     }
+  }
+
+  func beginEditNote() {
+    noteDraft = workspace.note ?? ""
+    editingNote = true
   }
 
   func saveDisplayName(_ raw: String) {

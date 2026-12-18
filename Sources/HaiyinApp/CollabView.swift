@@ -340,11 +340,10 @@ struct CollabLiveView: View {
               .padding(.horizontal, 6)
               .padding(.vertical, 4)
             } else {
-              ForEach(Array(projects.enumerated()), id: \.element) { idx, p in
-                if idx > 0 {
-                  Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+              VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(projects.enumerated()), id: \.element) { idx, p in
+                  projectSection(p, members: groups[p] ?? [], focused: false, order: projects, index: idx)
                 }
-                projectSection(p, members: groups[p] ?? [], focused: false, order: projects, index: idx)
               }
             }
 
@@ -517,15 +516,18 @@ struct CollabLiveView: View {
       )
 
       if !collapsed {
-        if ms.isEmpty {
-          Text("这个工作区还没有打开的会话")
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-        } else {
-          sessionRows(ms, group: .project(project))
+        Group {
+          if ms.isEmpty {
+            Text("这个工作区还没有打开的会话")
+              .font(.caption)
+              .foregroundStyle(.tertiary)
+              .padding(.horizontal, 14)
+              .padding(.vertical, 10)
+          } else {
+            sessionRows(ms, group: .project(project))
+          }
         }
+        .padding(.bottom, 4)
       }
     }
   }
@@ -846,6 +848,33 @@ private struct ProjectHeaderRow: View {
   var onRemoveFromSidebar: () -> Void = {}
   var onResetOrder: () -> Void = {}
   @State private var hover = false
+  @State private var editingNote = false
+  @State private var noteDraft = ""
+
+  /// 已配置工作区在 config.workspaces 里的下标（未配置的分组不能写描述）
+  private var workspaceIndex: Int? {
+    ConfigStore.shared.config.workspaces.firstIndex(where: { $0.name == project })
+  }
+
+  /// 工作区描述（如名字的《楞严经》出处），存在 config.json 的 note 字段
+  private var note: String? {
+    guard let idx = workspaceIndex else { return nil }
+    let n = ConfigStore.shared.config.workspaces[idx].note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return n.isEmpty ? nil : n
+  }
+
+  /// 左栏行内展示的单行描述（取第一行）
+  private var inlineNote: String? {
+    guard let n = note else { return nil }
+    let first = n.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+    return first.isEmpty ? nil : first
+  }
+
+  private func saveNote() {
+    guard let idx = workspaceIndex else { return }
+    ConfigStore.shared.setWorkspaceNote(path: ConfigStore.shared.config.workspaces[idx].path, noteDraft)
+    desk.reload()
+  }
 
   /// 和群聊里同一个项目用同一个图标、同一个颜色
   private var visual: MemberVisual {
@@ -878,13 +907,22 @@ private struct ProjectHeaderRow: View {
 
           HStack(alignment: .center, spacing: 5) {
             Text(ProjectLabel.text(project))
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(.secondary)
+              .font(.system(size: 12.5, weight: .medium))
+              .foregroundStyle(.primary)
               .lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
             if hasWorking || badgeDotColor != nil {
               Circle()
                 .fill(hasWorking ? AgentState.working.color : (badgeDotColor ?? .clear))
                 .frame(width: 5, height: 5)
+            }
+            if let desc = inlineNote {
+              Text(desc)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.leading, 2)
             }
             Spacer(minLength: 4)
           }
@@ -894,7 +932,7 @@ private struct ProjectHeaderRow: View {
       }
       .buttonStyle(.plain)
       .disabled(focused)
-      .help(focused ? pathText : (collapsed ? "展开 \(project)" : "收起 \(project)"))
+      .help(note ?? (focused ? pathText : (collapsed ? "展开 \(project)" : "收起 \(project)")))
 
       // 右侧：独立进入单项目按钮 + 状态计数 + + 按钮
       HStack(spacing: 4) {
@@ -934,13 +972,28 @@ private struct ProjectHeaderRow: View {
       .frame(height: 24)
       .padding(.trailing, 8)
     }
-    .padding(.vertical, 2)
+    .padding(.vertical, 3)
     .background(
       RoundedRectangle(cornerRadius: 7, style: .continuous)
         .fill(!focused && hover ? DS.hoverFill : Color.clear)
     )
     .onHover { hover = $0 }
+    .popover(isPresented: $editingNote, arrowEdge: .trailing) {
+      WorkspaceNoteEditor(
+        title: ProjectLabel.text(project),
+        draft: $noteDraft,
+        onSave: { saveNote(); editingNote = false },
+        onCancel: { editingNote = false }
+      )
+    }
     .contextMenu {
+      if workspaceIndex != nil {
+        Button {
+          noteDraft = note ?? ""
+          editingNote = true
+        } label: { Label(note == nil ? "添加描述…" : "编辑描述…", systemImage: "text.quote") }
+        Divider()
+      }
       if !focused {
         Button { onToggleCollapse() } label: { Label(collapsed ? "展开会话" : "收起会话", systemImage: collapsed ? "chevron.down" : "chevron.right") }
         Button { onFocus() } label: { Label("进入 \(project)（只看此项目）", systemImage: "arrow.right.circle") }

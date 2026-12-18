@@ -2090,15 +2090,16 @@ private struct WorkspacesSettingsPane: View {
                       .lineLimit(1)
                       .truncationMode(.middle)
                   }
-                  TextField("一句话备注（可选）", text: Binding(
+                  TextField("描述（可选，如名字的《楞严经》出处）", text: Binding(
                     get: { store.config.workspaces[idx].note ?? "" },
                     set: { v in
                       var next = store.config.workspaces[idx]
-                      next.note = v.isEmpty ? nil : v
+                      next.note = v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : v
                       store.updateWorkspace(at: idx, next)
                       Haiyin.shared.reload()
                     }
-                  ))
+                  ), axis: .vertical)
+                  .lineLimit(1...4)
                   .textFieldStyle(.plain)
                   .font(.caption)
                   .foregroundStyle(.secondary)
