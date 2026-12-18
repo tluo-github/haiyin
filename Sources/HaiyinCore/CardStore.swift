@@ -1,6 +1,6 @@
 import Foundation
 
-/// 卡片读取与收件卡片标识工具（`~/Documents/海印/config/cards/<分组>/<序号>-<名字>.json`）
+/// 卡片读取与收件卡片标识工具（`~/.haiyin/config/cards/<分组>/<序号>-<名字>.json`）
 /// 支持 `HAIYIN_SKILL_HOME` 隔离测试目录。
 public enum CardStore {
   public static let inboxCardPrefix = "card:"
@@ -14,11 +14,11 @@ public enum CardStore {
     }
   }
 
-  /// 当前生效的卡片目录：若设置了 `HAIYIN_SKILL_HOME` 则隔离到其下 `Documents/海印/config/cards`
+  /// 当前生效的卡片目录：若设置了 `HAIYIN_SKILL_HOME` 则隔离到其下 `.haiyin/config/cards`
   public static func effectiveCardsDir(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
     if let raw = env[SkillLinks.homeOverrideEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
       let home = URL(fileURLWithPath: HaiyinPaths.expand(raw)).standardizedFileURL.path
-      return home + "/Documents/海印/config/cards"
+      return home + "/.haiyin/config/cards"
     }
     return HaiyinPaths.cardsDir
   }

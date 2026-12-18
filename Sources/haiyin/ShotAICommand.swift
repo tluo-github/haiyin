@@ -8,7 +8,7 @@ enum ShotAICommand {
   static let usage = """
     用法：haiyin shot (--app <应用名> [--window <标题片段>] | --screen [编号] | --sim)
                        [--crop x,y,w,h] [--project <项目>] [--task <任务>] [--name <名>]
-    存到 ~/Documents/海印/projects/<项目>/shots/<任务>/<名>.png，同名覆盖，成功只打印路径。
+    存到 ~/.haiyin/projects/<项目>/shots/<任务>/<名>.png，同名覆盖，成功只打印路径。
     项目和任务缺省按你所在的分屏认成员：项目取成员的项目，任务取副本的任务编号（如 T46），
     没有任务编号就用成员 ID；认不出成员存 projects/misc/shots/。--name 缺省用时间戳。
     屏幕从 1 开始，默认主屏。裁剪从左上角按点计算。截图不包含 iTerm。
@@ -119,7 +119,7 @@ enum ShotAICommand {
     return (dir.appendingPathComponent(filename, isDirectory: false), root)
   }
 
-  /// 某项目的截图根 `~/Documents/海印/projects/<项目>/shots`
+  /// 某项目的截图根 `~/.haiyin/projects/<项目>/shots`
   private static func shotsRoot(_ project: String) -> URL {
     URL(fileURLWithPath: HaiyinPaths.shotsDir(project), isDirectory: true)
   }

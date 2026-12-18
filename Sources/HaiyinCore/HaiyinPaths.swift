@@ -1,7 +1,7 @@
 import Foundation
 
 /// 海印 全部本地路径与文件读写工具：
-/// 系统数据在 `~/.haiyin/`，用户数据（配置、守则、技能、预设与各项目数据）统一在 `~/Documents/海印/`（T81），全部只留本机。
+/// 配置、记录、项目数据与运行目录统一在 `~/.haiyin/`，全部只留本机。
 public enum HaiyinPaths {
   public static var home: String {
     if let envHome = ProcessInfo.processInfo.environment["HOME"], !envHome.isEmpty {
@@ -20,38 +20,38 @@ public enum HaiyinPaths {
   public static var databaseFile: String { base + "/haiyin.sqlite" }
   public static var membersFile: String { base + "/members.json" }
   public static var eventsFile: String { base + "/events.jsonl" }
-  // MARK: - 用户数据的目录结构（T81，子目录一律英文；其他代码一律调这里的函数，不自己拼路径）
+  // MARK: - 本地数据的目录结构（子目录一律英文；其他代码一律调这里的函数，不自己拼路径）
   //
-  //   ~/Documents/海印/config/rules/                     BRAIN.md、WORKER.md、QA.md 与自定义守则
-  //   ~/Documents/海印/config/cards/                     技能页卡片（原 ~/.haiyin/skills/<分组>/*.json）
-  //   ~/Documents/海印/config/skills.json                技能登记表（原 ~/.haiyin/skill-links.json）
-  //   ~/Documents/海印/config/presets.json               新建会话预设
-  //   ~/Documents/海印/projects/<项目>/chats/             项目群：chat.jsonl + 长消息 N.md、meta.json
-  //   ~/Documents/海印/projects/<项目>/chats/dm-archive/  旧私聊归档（只读）
-  //   ~/Documents/海印/projects/<项目>/asks/              等你拍板
-  //   ~/Documents/海印/projects/<项目>/shots/<任务>/      截图只在项目里
-  //   ~/Documents/海印/projects/<项目>/releases.md        发版记录
-  //   ~/Documents/海印/groups/<群名>/                     跨项目群：chat.jsonl + 长消息
-  //   ~/Documents/海印/worktrees/                         工人副本
-  //   ~/Documents/海印/.trash/                            删群回收站
+  //   ~/.haiyin/config/rules/                     BRAIN.md、WORKER.md、QA.md 与自定义守则
+  //   ~/.haiyin/config/cards/                     技能页卡片
+  //   ~/.haiyin/config/skills.json                技能登记表（原 ~/.haiyin/skill-links.json）
+  //   ~/.haiyin/config/presets.json               新建会话预设
+  //   ~/.haiyin/projects/<项目>/chats/             项目群：chat.jsonl + 长消息 N.md、meta.json
+  //   ~/.haiyin/projects/<项目>/chats/dm-archive/  旧私聊归档（只读）
+  //   ~/.haiyin/projects/<项目>/asks/              等你拍板
+  //   ~/.haiyin/projects/<项目>/shots/<任务>/      截图只在项目里
+  //   ~/.haiyin/projects/<项目>/releases.md        发版记录
+  //   ~/.haiyin/groups/<群名>/                     跨项目群：chat.jsonl + 长消息
+  //   ~/.haiyin/worktrees/                         工人副本
+  //   ~/.haiyin/.trash/                            删群回收站
   // 群放哪（项目群还是跨项目群）由 `ChatStore.groupDir(room:)` 判断，这里只给拼路径的积木。
 
-  /// 用户配置根目录 `~/Documents/海印/config`
+  /// 用户配置根目录 `~/.haiyin/config`
   public static var configDir: String { documentsDir + "/config" }
-  /// 守则目录 `~/Documents/海印/config/rules`（内置三份与自定义守则都放这里）
+  /// 守则目录 `~/.haiyin/config/rules`（内置三份与自定义守则都放这里）
   public static var rulesDir: String { configDir + "/rules" }
   /// 指定守则在守则目录下的完整路径（如 `HaiyinPaths.ruleFile("BRAIN.md")`）
   public static func ruleFile(_ relativePath: String) -> String {
     let cleaned = relativePath.hasPrefix("/") ? String(relativePath.dropFirst()) : relativePath
     return rulesDir + "/" + cleaned
   }
-  /// 技能页卡片目录 `~/Documents/海印/config/cards`（分组卡片 JSON，原 `~/.haiyin/skills/`）
+  /// 技能页卡片目录 `~/.haiyin/config/cards`（分组卡片 JSON）
   public static var cardsDir: String { configDir + "/cards" }
-  /// 技能登记表 `~/Documents/海印/config/skills.json`（原 `~/.haiyin/skill-links.json`）
+  /// 技能登记表 `~/.haiyin/config/skills.json`
   public static var skillRegistryFile: String { configDir + "/skills.json" }
-  /// 新建会话角色预设 `~/Documents/海印/config/presets.json`
+  /// 新建会话角色预设 `~/.haiyin/config/presets.json`
   public static var presetsFile: String { configDir + "/presets.json" }
-  /// 全部项目根目录 `~/Documents/海印/projects`
+  /// 全部项目根目录 `~/.haiyin/projects`
   public static var projectsDir: String { documentsDir + "/projects" }
   /// 跨项目群的上级目录 `groups/`（每个子文件夹一个群）
   public static var groupsDir: String { documentsDir + "/groups" }
@@ -67,7 +67,7 @@ public enum HaiyinPaths {
     "dm", "shots", "misc", "global", "海印助手",
   ]
 
-  /// 项目文件夹 `~/Documents/海印/projects/<项目>/`（项目名按文件名净化）
+  /// 项目文件夹 `~/.haiyin/projects/<项目>/`（项目名按文件名净化）
   public static func projectDir(_ project: String) -> String { projectsDir + "/" + sanitizeFileName(project) }
   /// 项目群文件夹 `projects/<项目>/chats/`
   public static func projectChatsDir(_ project: String) -> String { projectDir(project) + "/chats" }
@@ -149,29 +149,24 @@ public enum HaiyinPaths {
   public static func mqTopicLogFile(_ topic: String) -> String { mqTopicDir(topic) + "/log.jsonl" }
   public static var binDir: String { base + "/bin" }
   public static var haiyinCLIPath: String { binDir + "/haiyin" }
-  /// 用户看得见的文稿目录 `~/Documents/海印/`（T38：App 中文名「海印」，中文文件夹名不带空格）：
-  /// 各项目的聊天和截图（T47，结构见上）、副本 `worktrees/`、聊天导出 `chats-export/` 都在这里。
-  /// 环境变量 `HAIYIN_DOCS_DIR` 可覆写（只给隔离自测用）；只设了 `HAIYIN_BASE_DIR` 没设它时，
-  /// 自动落到 `<HAIYIN_BASE_DIR>/documents`，免得隔离自测误写真实文稿目录。
+  /// 全部本地数据目录，默认与 `base` 相同（`~/.haiyin/`）。
+  /// 环境变量 `HAIYIN_DOCS_DIR` 可覆写（只给隔离自测用）；未设置时跟随 `HAIYIN_BASE_DIR`。
   public static var documentsDir: String {
     let env = ProcessInfo.processInfo.environment
     if let override = env["HAIYIN_DOCS_DIR"], !override.isEmpty {
       return (expand(override) as NSString).standardizingPath
     }
-    if let b = env["HAIYIN_BASE_DIR"], !b.isEmpty {
-      return base + "/documents"
-    }
-    return home + "/Documents/海印"
+    return base
   }
-  /// 聊天导出默认目录 `~/Documents/海印/chats-export`
+  /// 聊天导出默认目录 `~/.haiyin/chats-export`
   public static var chatsExportDir: String { documentsDir + "/chats-export" }
-  /// 多人同仓干活的新副本（git worktree）统一放在 `~/Documents/海印/worktrees/<项目>/<任务>-<工具>`（站长定）。
+  /// 多人同仓干活的新副本（git worktree）统一放在 `~/.haiyin/worktrees/<项目>/<任务>-<工具>`。
   /// 环境变量 `HAIYIN_WORKTREES_ROOT` 可覆写（隔离自测用）；目录在建副本时按需自动创建。
   public static var worktreesDir: String {
     if let override = ProcessInfo.processInfo.environment["HAIYIN_WORKTREES_ROOT"], !override.isEmpty {
       return (expand(override) as NSString).standardizingPath
     }
-    return documentsDir + "/worktrees"
+    return base + "/worktrees"
   }
   /// 认副本时要看的根目录
   public static var worktreeRoots: [String] { [worktreesDir] }
