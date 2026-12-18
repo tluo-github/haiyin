@@ -152,6 +152,7 @@ public struct HookStateRecord: Codable, Hashable, Sendable {
 public enum HookPaneSessionPolicy {
   public static let explicitRebindSources: Set<String> = ["clear", "resume", "compact"]
   public static let entryEvents: Set<String> = ["SessionStart", "UserPromptSubmit", "PreInvocation"]
+  public static let openCodeEntryEvents: Set<String> = ["session.created", "session.status", "message.updated", "tool.before"]
   private static let maxIgnoredCount = 32
 
   public struct PaneBinding: Codable, Hashable, Sendable {
@@ -181,6 +182,10 @@ public enum HookPaneSessionPolicy {
       return false
     }
     return explicitRebindSources.contains(src)
+  }
+
+  public static func isPlaceholderOpenCodeSessionId(_ id: String) -> Bool {
+    id.hasPrefix("opencode-")
   }
 
   public static func evaluate(
@@ -217,10 +222,17 @@ public enum HookPaneSessionPolicy {
 
     let explicitRebind = sameTool && isExplicitRebind(event: event, sessionSource: sessionSource)
     let wasIgnored = current.ignoredSessionIds.contains(sessionId)
-    let isEntry = entryEvents.contains(event)
+    let isEntry = entryEvents.contains(event) || (tool == .opencode && openCodeEntryEvents.contains(event))
+    let upgradesOpenCodePlaceholder = sameTool
+      && (current.tool == .opencode || tool == .opencode)
+      && isPlaceholderOpenCodeSessionId(current.sessionId)
+      && !isPlaceholderOpenCodeSessionId(sessionId)
 
     let canRebind: Bool
-    if explicitRebind {
+    if upgradesOpenCodePlaceholder {
+      // OpenCode 启动占位 ID 被真实会话 ID 替换时，无条件接管并清除历史误拉黑记录
+      canRebind = true
+    } else if explicitRebind {
       // 显式 /clear、/resume、/compact：一定属于外层会话换绑
       canRebind = true
     } else if wasIgnored {
