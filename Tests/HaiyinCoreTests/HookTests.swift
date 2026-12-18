@@ -1033,6 +1033,62 @@ final class HookTests: XCTestCase {
 
   // MARK: - OpenCode hooks 解析与插件安装/卸载
 
+  func testOpenCodePlaceholderSessionUpgradesToRealSession() {
+    for event in ["tool.before", "session.status"] {
+      let binding = HookPaneSessionPolicy.PaneBinding(
+        tool: .opencode, sessionId: "opencode-55869", state: .idle, updatedAtEpoch: 1
+      )
+      let result = HookPaneSessionPolicy.evaluate(
+        binding: binding, tool: .opencode, sessionId: "ses_xxx", event: event,
+        state: .working, sessionSource: nil, updatedAtEpoch: 2
+      )
+      XCTAssertTrue(result.accepted, "占位 ID 应允许通过 \(event) 升级")
+      XCTAssertEqual(result.updatedBinding?.sessionId, "ses_xxx")
+      XCTAssertFalse(result.updatedBinding?.ignoredSessionIds.contains("ses_xxx") ?? true)
+    }
+  }
+
+  func testOpenCodePlaceholderUpgradeClearsHistoricalIgnore() {
+    let binding = HookPaneSessionPolicy.PaneBinding(
+      tool: .opencode, sessionId: "opencode-55869", state: .working,
+      updatedAtEpoch: 1, ignoredSessionIds: ["ses_xxx"]
+    )
+    let result = HookPaneSessionPolicy.evaluate(
+      binding: binding, tool: .opencode, sessionId: "ses_xxx", event: "tool.after",
+      state: .working, sessionSource: nil, updatedAtEpoch: 2
+    )
+    XCTAssertTrue(result.accepted)
+    XCTAssertEqual(result.updatedBinding?.sessionId, "ses_xxx")
+    XCTAssertFalse(result.updatedBinding?.ignoredSessionIds.contains("ses_xxx") ?? true)
+  }
+
+  func testOpenCodeIdleSessionCanRebindButWorkingSessionRejectsNestedSession() {
+    for oldState: SessionState in [.done, .idle] {
+      for event in ["session.created", "tool.before"] {
+        let binding = HookPaneSessionPolicy.PaneBinding(
+          tool: .opencode, sessionId: "ses_A", state: oldState, updatedAtEpoch: 1
+        )
+        let result = HookPaneSessionPolicy.evaluate(
+          binding: binding, tool: .opencode, sessionId: "ses_B", event: event,
+          state: .working, sessionSource: nil, updatedAtEpoch: 2
+        )
+        XCTAssertTrue(result.accepted, "\(oldState) 状态应允许通过 \(event) 切换会话")
+        XCTAssertEqual(result.updatedBinding?.sessionId, "ses_B")
+      }
+    }
+
+    let workingBinding = HookPaneSessionPolicy.PaneBinding(
+      tool: .opencode, sessionId: "ses_A", state: .working, updatedAtEpoch: 1
+    )
+    let nested = HookPaneSessionPolicy.evaluate(
+      binding: workingBinding, tool: .opencode, sessionId: "ses_sub", event: "tool.before",
+      state: .working, sessionSource: nil, updatedAtEpoch: 2
+    )
+    XCTAssertFalse(nested.accepted)
+    XCTAssertEqual(nested.updatedBinding?.sessionId, "ses_A")
+    XCTAssertTrue(nested.updatedBinding?.ignoredSessionIds.contains("ses_sub") == true)
+  }
+
   func testOpenCodeHookParsing() throws {
     let env = ["ITERM_SESSION_ID": "w0t3p0:OC-PANE-1"]
     let now = Date(timeIntervalSince1970: 1_765_300_000)
