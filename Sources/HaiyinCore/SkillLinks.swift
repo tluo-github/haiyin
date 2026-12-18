@@ -68,10 +68,13 @@ public enum SkillLinks {
     public var sourcePath: String
     public var agentsPath: String
     public var claudePath: String
+    public var openCodePath: String
     public var agentsLinked: Bool
     public var claudeLinked: Bool
+    public var openCodeLinked: Bool
     public var agentsIssue: String?
     public var claudeIssue: String?
+    public var openCodeIssue: String?
     public var sourceExists: Bool
     public var skillFileExists: Bool
     public var broken: Bool
@@ -83,10 +86,13 @@ public enum SkillLinks {
       sourcePath: String,
       agentsPath: String,
       claudePath: String,
+      openCodePath: String = "",
       agentsLinked: Bool,
       claudeLinked: Bool,
+      openCodeLinked: Bool = true,
       agentsIssue: String? = nil,
       claudeIssue: String? = nil,
+      openCodeIssue: String? = nil,
       sourceExists: Bool,
       skillFileExists: Bool,
       broken: Bool,
@@ -97,10 +103,13 @@ public enum SkillLinks {
       self.sourcePath = sourcePath
       self.agentsPath = agentsPath
       self.claudePath = claudePath
+      self.openCodePath = openCodePath
       self.agentsLinked = agentsLinked
       self.claudeLinked = claudeLinked
+      self.openCodeLinked = openCodeLinked
       self.agentsIssue = agentsIssue
       self.claudeIssue = claudeIssue
+      self.openCodeIssue = openCodeIssue
       self.sourceExists = sourceExists
       self.skillFileExists = skillFileExists
       self.broken = broken
@@ -115,6 +124,7 @@ public enum SkillLinks {
     public var sourcePath: String
     public var removedAgentsLink: Bool
     public var removedClaudeLink: Bool
+    public var removedOpenCodeLink: Bool
     public var skippedNotes: [String]
 
     public init(
@@ -122,12 +132,14 @@ public enum SkillLinks {
       sourcePath: String,
       removedAgentsLink: Bool,
       removedClaudeLink: Bool,
+      removedOpenCodeLink: Bool = false,
       skippedNotes: [String] = []
     ) {
       self.name = name
       self.sourcePath = sourcePath
       self.removedAgentsLink = removedAgentsLink
       self.removedClaudeLink = removedClaudeLink
+      self.removedOpenCodeLink = removedOpenCodeLink
       self.skippedNotes = skippedNotes
     }
   }
@@ -147,6 +159,10 @@ public enum SkillLinks {
 
   public static func claudeSkillsDir(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
     effectiveHome(env: env) + "/.claude/skills"
+  }
+
+  public static func openCodeSkillsDir(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    effectiveHome(env: env) + "/.config/opencode/skills"
   }
 
   public static func registryFilePath(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
@@ -232,30 +248,36 @@ public enum SkillLinks {
     let claudeDir = claudeSkillsDir(env: env)
     let agentsLink = agentsDir + "/" + resolvedName
     let claudeLink = claudeDir + "/" + resolvedName
+    let openCodeDir = openCodeSkillsDir(env: env)
+    let openCodeLink = openCodeDir + "/" + resolvedName
 
     // 4. 先检查两处目标位置，任何一处冲突都立刻拒绝，绝不覆盖、不留半成品
     let agentsNeedCreate = try checkLinkTarget(at: agentsLink, expectedSource: sourcePath, env: env)
     let claudeNeedCreate = try checkLinkTarget(at: claudeLink, expectedSource: sourcePath, env: env)
+    let openCodeNeedCreate = try checkLinkTarget(at: openCodeLink, expectedSource: sourcePath, env: env)
 
     // 5. 确保父目录存在并创建软链接（如第二处失败则回滚第一处）
     try HaiyinPaths.ensureDir(agentsDir)
     try HaiyinPaths.ensureDir(claudeDir)
+    try HaiyinPaths.ensureDir(openCodeDir)
 
     let fm = FileManager.default
     var createdAgents = false
+    var createdClaude = false
     if agentsNeedCreate {
       try fm.createSymbolicLink(atPath: agentsLink, withDestinationPath: sourcePath)
       createdAgents = true
     }
-    if claudeNeedCreate {
-      do {
+    do {
+      if claudeNeedCreate {
         try fm.createSymbolicLink(atPath: claudeLink, withDestinationPath: sourcePath)
-      } catch {
-        if createdAgents {
-          try? fm.removeItem(atPath: agentsLink)
-        }
-        throw error
+        createdClaude = true
       }
+      if openCodeNeedCreate { try fm.createSymbolicLink(atPath: openCodeLink, withDestinationPath: sourcePath) }
+    } catch {
+      if createdClaude { try? fm.removeItem(atPath: claudeLink) }
+      if createdAgents { try? fm.removeItem(atPath: agentsLink) }
+      throw error
     }
 
     // 6. 更新清单（原子写入）
@@ -291,6 +313,7 @@ public enum SkillLinks {
 
     let agentsLink = agentsSkillsDir(env: env) + "/" + name
     let claudeLink = claudeSkillsDir(env: env) + "/" + name
+    let openCodeLink = openCodeSkillsDir(env: env) + "/" + name
 
     var notes: [String] = []
     let removedAgents = try removeManagedSymlink(
@@ -305,6 +328,7 @@ public enum SkillLinks {
       label: prettyPath(claudeLink, env: env),
       notes: &notes
     )
+    let removedOpenCode = try removeManagedSymlink(at: openCodeLink, expectedSource: entry.sourcePath, label: prettyPath(openCodeLink, env: env), notes: &notes)
 
     entries.remove(at: idx)
     try saveRegistry(entries, env: env)
@@ -314,6 +338,7 @@ public enum SkillLinks {
       sourcePath: entry.sourcePath,
       removedAgentsLink: removedAgents,
       removedClaudeLink: removedClaude,
+      removedOpenCodeLink: removedOpenCode,
       skippedNotes: notes
     )
   }
@@ -353,13 +378,17 @@ public enum SkillLinks {
     let claudeDir = claudeSkillsDir(env: env)
     let agentsLink = agentsDir + "/" + name
     let claudeLink = claudeDir + "/" + name
+    let openCodeDir = openCodeSkillsDir(env: env)
+    let openCodeLink = openCodeDir + "/" + name
 
     // 先核对两处目标位置：缺失、指向旧原件、或已指向新原件才允许更新；真实文件夹/文件或指向无关位置则拒绝
     let agentsPlan = try planRelocateTarget(at: agentsLink, oldSource: oldSource, newSource: newSource, env: env)
     let claudePlan = try planRelocateTarget(at: claudeLink, oldSource: oldSource, newSource: newSource, env: env)
+    let openCodePlan = try planRelocateTarget(at: openCodeLink, oldSource: oldSource, newSource: newSource, env: env)
 
     try HaiyinPaths.ensureDir(agentsDir)
     try HaiyinPaths.ensureDir(claudeDir)
+    try HaiyinPaths.ensureDir(openCodeDir)
 
     let fm = FileManager.default
     func apply(_ plan: RelocatePlan, at linkPath: String) throws {
@@ -374,9 +403,12 @@ public enum SkillLinks {
     }
 
     try apply(agentsPlan, at: agentsLink)
+    try apply(claudePlan, at: claudeLink)
     do {
-      try apply(claudePlan, at: claudeLink)
+      try apply(openCodePlan, at: openCodeLink)
     } catch {
+      if claudePlan == .create { try? fm.removeItem(atPath: claudeLink) }
+      else if claudePlan == .replaceSymlink { try? fm.removeItem(atPath: claudeLink); try? fm.createSymbolicLink(atPath: claudeLink, withDestinationPath: oldSource) }
       // 尽量恢复第一处软链
       if agentsPlan == .create {
         try? fm.removeItem(atPath: agentsLink)
@@ -423,10 +455,13 @@ public enum SkillLinks {
 
     let agentsDir = agentsSkillsDir(env: env)
     let claudeDir = claudeSkillsDir(env: env)
+    let openCodeDir = openCodeSkillsDir(env: env)
     let agentsLink = agentsDir + "/" + name
     let claudeLink = claudeDir + "/" + name
+    let openCodeLink = openCodeDir + "/" + name
     try HaiyinPaths.ensureDir(agentsDir)
     try HaiyinPaths.ensureDir(claudeDir)
+    try HaiyinPaths.ensureDir(openCodeDir)
 
     let fm = FileManager.default
     func syncSymlink(at linkPath: String) {
@@ -448,6 +483,7 @@ public enum SkillLinks {
 
     syncSymlink(at: agentsLink)
     syncSymlink(at: claudeLink)
+    syncSymlink(at: openCodeLink)
 
     var entries = loadRegistry(env: env)
     let now = HaiyinTime.nowISO()
@@ -771,9 +807,11 @@ public enum SkillLinks {
   private static func inspect(entry: RegistryEntry, env: [String: String]) -> SkillLinkStatus {
     let agentsLink = agentsSkillsDir(env: env) + "/" + entry.name
     let claudeLink = claudeSkillsDir(env: env) + "/" + entry.name
+    let openCodeLink = openCodeSkillsDir(env: env) + "/" + entry.name
 
     let (agentsOK, agentsIssue) = inspectLink(at: agentsLink, expectedSource: entry.sourcePath, env: env)
     let (claudeOK, claudeIssue) = inspectLink(at: claudeLink, expectedSource: entry.sourcePath, env: env)
+    let (openCodeOK, openCodeIssue) = inspectLink(at: openCodeLink, expectedSource: entry.sourcePath, env: env)
 
     let sourceExists = isExistingDirectory(entry.sourcePath)
     let skillFileExists = sourceExists && isExistingRegularFile(entry.sourcePath + "/SKILL.md")
@@ -784,7 +822,7 @@ public enum SkillLinks {
       status = .broken
     } else if !skillFileExists {
       status = .missingSkillFile
-    } else if !agentsOK || !claudeOK {
+    } else if !agentsOK || !claudeOK || !openCodeOK {
       status = .partial
     } else {
       status = .ok
@@ -795,10 +833,13 @@ public enum SkillLinks {
       sourcePath: entry.sourcePath,
       agentsPath: agentsLink,
       claudePath: claudeLink,
+      openCodePath: openCodeLink,
       agentsLinked: agentsOK,
       claudeLinked: claudeOK,
+      openCodeLinked: openCodeOK,
       agentsIssue: agentsIssue,
       claudeIssue: claudeIssue,
+      openCodeIssue: openCodeIssue,
       sourceExists: sourceExists,
       skillFileExists: skillFileExists,
       broken: broken,

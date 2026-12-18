@@ -2418,6 +2418,7 @@ private struct AISkillLinksSection: View {
             path: item.claudePath,
             issue: item.claudeIssue
           )
+          targetBadge(label: "opencode", linked: item.openCodeLinked, path: item.openCodePath, issue: item.openCodeIssue)
         }
 
         HStack(spacing: 6) {
@@ -2529,6 +2530,9 @@ private struct AISkillLinksSection: View {
     }
     if let c = item.claudeIssue {
       parts.append("~/.claude/skills：\(c)")
+    }
+    if let o = item.openCodeIssue {
+      parts.append("~/.config/opencode/skills：\(o)")
     }
     return parts.isEmpty ? nil : parts.joined(separator: "；")
   }

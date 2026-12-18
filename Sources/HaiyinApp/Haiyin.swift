@@ -208,7 +208,7 @@ struct RunRequest: Identifiable {
     }
     let alert = NSAlert()
     alert.messageText = "移除技能「\(item.displayName ?? item.name)」的登记？"
-    alert.informativeText = "只撤销 ~/.agents/skills 和 ~/.claude/skills 里的软链接并移出登记表，项目文件夹 \(SkillLinks.prettyPath(item.sourcePath)) 保留不动。"
+    alert.informativeText = "只撤销 ~/.agents/skills、~/.claude/skills 和 ~/.config/opencode/skills 里的软链接并移出登记表，项目文件夹 \(SkillLinks.prettyPath(item.sourcePath)) 保留不动。"
     alert.addButton(withTitle: "取消")
     alert.addButton(withTitle: "移除登记")
     alert.buttons[1].hasDestructiveAction = true

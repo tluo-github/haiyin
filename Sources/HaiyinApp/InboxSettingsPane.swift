@@ -117,7 +117,7 @@ struct InboxSettingsPane: View {
     do { rows = try store.memories(); failure = nil }
     catch { failure = "无法读取群名记忆：\(error.localizedDescription)" }
     cards = CardStore.loadAll(enabledPacks: CardStore.enabledPacksFromConfig()).cards.filter { $0.isAI && !$0.isBuiltin }
-    skills = SkillLinks.list().filter { $0.skillFileExists && ($0.agentsLinked || $0.claudeLinked) }.map(\.name)
+    skills = SkillLinks.list().filter { $0.skillFileExists && ($0.agentsLinked || $0.claudeLinked || $0.openCodeLinked) }.map(\.name)
     recent = store.recent()
   }
 

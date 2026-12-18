@@ -213,6 +213,14 @@ public enum SkillChecker {
         suggestion: "运行 `haiyin skill link \(HaiyinPaths.shellQuote(item.sourcePath))` 补齐或修复软链接。"
       ))
     }
+    if let openCodeIssue = item.openCodeIssue {
+      issues.append(Issue(
+        file: SkillLinks.prettyPath(item.openCodePath, env: env),
+        kind: "skill",
+        message: "技能「\(item.name)」在 ~/.config/opencode/skills 的软链接异常：\(openCodeIssue)",
+        suggestion: "运行 `haiyin skill link \(HaiyinPaths.shellQuote(item.sourcePath))` 补齐或修复软链接。"
+      ))
+    }
 
     return issues
   }

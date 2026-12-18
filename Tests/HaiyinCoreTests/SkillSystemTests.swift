@@ -215,6 +215,34 @@ final class SkillSystemTests: XCTestCase {
     )
   }
 
+  func testOpenCodeSkillLinkLifecycleAndConflictRollback() throws {
+    let source = tmp.appendingPathComponent("skills/open-code-skill")
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    try "---\nname: open-code-skill\ndescription: test\n---\n".write(to: source.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+    let linked = try SkillLinks.link(sourcePath: source.path, env: env)
+    XCTAssertTrue(linked.openCodeLinked)
+    XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: linked.openCodePath), source.standardizedFileURL.path)
+    XCTAssertEqual(linked.status, .ok)
+
+    try FileManager.default.removeItem(atPath: linked.openCodePath)
+    XCTAssertEqual(SkillLinks.list(env: env).first?.status, .partial)
+    let repaired = try SkillLinks.link(sourcePath: source.path, env: env)
+    XCTAssertEqual(repaired.status, .ok)
+
+    let moved = tmp.appendingPathComponent("skills/moved")
+    try FileManager.default.moveItem(at: source, to: moved)
+    let relocated = try SkillLinks.relocate(name: "open-code-skill", to: moved.path, env: env)
+    XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: relocated.openCodePath), moved.standardizedFileURL.path)
+    let removed = try SkillLinks.unlink(name: "open-code-skill", env: env)
+    XCTAssertTrue(removed.removedOpenCodeLink)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+
+    let conflict = tmp.appendingPathComponent(".config/opencode/skills/conflicted")
+    try FileManager.default.createDirectory(at: conflict, withIntermediateDirectories: true)
+    XCTAssertThrowsError(try SkillLinks.link(sourcePath: moved.path, name: "conflicted", env: env))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: SkillLinks.agentsSkillsDir(env: env) + "/conflicted"))
+  }
+
   // MARK: - 5. guide 全文与 check 校验（全对、错技能引用、未知字段、扩展名带点等）
 
   func testSkillGuideAndCheck() throws {
