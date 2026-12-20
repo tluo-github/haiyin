@@ -283,8 +283,9 @@ struct ClaudeCredentials {
 public enum ClaudeUsageCollector {
   static let endpoint = URL(string: "https://api.anthropic.com/api/oauth/usage")!
 
+  /// 主账号退出登录后不再查（不报「没有找到登录凭据」刷屏）
   public static func profiles() -> [String] {
-    [ClaudeAccounts.defaultProfile] + ClaudeAccounts.profileNames()
+    (ClaudeAccounts.isMainLoggedIn() ? [ClaudeAccounts.defaultProfile] : []) + ClaudeAccounts.profileNames()
   }
 
   public static func report(maxAge: TimeInterval) throws -> ToolUsageReport {
@@ -449,8 +450,9 @@ struct CodexCredentials: Equatable {
 public enum CodexUsageCollector {
   static let endpoint = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
 
+  /// 主账号退出登录后不再查（不报「没有找到登录凭据」刷屏）
   public static func profiles() -> [String] {
-    [CodexAccounts.defaultProfile] + CodexAccounts.profileNames()
+    (CodexAccounts.isMainLoggedIn() ? [CodexAccounts.defaultProfile] : []) + CodexAccounts.profileNames()
   }
 
   public static func report(maxAge: TimeInterval) throws -> ToolUsageReport {

@@ -37,6 +37,13 @@ enum AccountUsageCache {
     return ToolUsageReport(json: object)
   }
 
+  /// 退出登录后把这个号从额度缓存里拿掉，左栏 / 设置不再显示旧额度和旧邮箱
+  static func removeAccount(_ profile: String, tool: AccountTool) {
+    guard var report = load(tool), report.accounts.contains(where: { $0.profile == profile }) else { return }
+    report.accounts.removeAll { $0.profile == profile }
+    try? save(report, tool: tool)
+  }
+
   static func save(_ report: ToolUsageReport, tool: AccountTool) throws {
     var json = report.json(tool: tool)
     json["accounts"] = report.accounts.map { account in

@@ -22,6 +22,13 @@ enum ModelSource: String, CaseIterable, Identifiable {
     }
   }
 
+  /// 可选来源：OpenCode 在「设置 → 权限」里停用时，「本地模型」「API」都靠它跑，一并隐藏
+  static func available(disabledTools: [String]) -> [ModelSource] {
+    disabledTools.contains("opencode") ? [.cli] : allCases
+  }
+
+  static var available: [ModelSource] { available(disabledTools: ConfigStore.shared.config.disabledTools) }
+
   func allowsLaunch(runnerInstalled: Bool, localEnabled: Bool, hasModel: Bool) -> Bool {
     switch self {
     case .cli: true
@@ -35,10 +42,11 @@ struct ModelSourcePicker: View {
   @Binding var selection: ModelSource
   var localDetail = "LM Studio"
   var compact = false
+  var sources: [ModelSource] = ModelSource.allCases
 
   var body: some View {
     HStack(spacing: compact ? 6 : 12) {
-      ForEach(ModelSource.allCases) { source in
+      ForEach(sources) { source in
         let selected = selection == source
         Button {
           if !selected { selection = source }

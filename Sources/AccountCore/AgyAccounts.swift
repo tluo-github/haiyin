@@ -637,6 +637,22 @@ extension AgyAccounts {
     return detectedEmail
   }
 
+  /// 钥匙串里当前有没有 agy 登录（新旧两种条目任一可解析）
+  public static func isMainLoggedIn() -> Bool { AgyKeychain.currentLogin() != nil }
+
+  /// 退出 agy 当前登录：先把钥匙串里的最新凭据同步回已保存的档案（不丢附加账号），再清新旧两种条目与 session 标记，
+  /// 等同于 `agy logout`。已保存的档案保留，之后 `haiyin agy <账号>` 启动会自动切回。
+  public static func logoutMain() throws {
+    AccountMigration.migrateFromLegacyClixIfNeeded()
+    try AgyKeychainLock.withLock {
+      var store = AgyProfileStore.load()
+      if let current = AgyKeychain.currentLogin() {
+        AgyVault.syncBack(current: current, store: &store)
+      }
+      AgyKeychain.clear()
+    }
+  }
+
   public static func remove(_ name: String) throws {
     AccountMigration.migrateFromLegacyClixIfNeeded()
     var store = AgyProfileStore.load()

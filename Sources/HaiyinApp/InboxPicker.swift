@@ -345,13 +345,19 @@ struct InboxAgentRow: Identifiable {
 
   static let order: [AccountTool] = [.claude, .agy, .codex]
 
+  /// 面板里列哪些工具：按 `order`，只要装了的，去掉「设置 → 权限」里停用的（T160）
+  static func listedTools(installed: Set<AccountTool>, disabled: Set<String>) -> [AccountTool] {
+    order.filter { installed.contains($0) && !disabled.contains($0.rawValue) }
+  }
+
   /// 本机装了的工具各列出已存的账号档案；一个档案都没有的工具列一行「默认登录」
   @MainActor static func load() -> [InboxAgentRow] {
     let snapshot = AccountManager.listAll(checkKeychain: false)
     let usage = AccountManager.loadCachedUsage()
-    let installed = Set(AccountManager.installedTools())
+    let tools = listedTools(installed: Set(AccountManager.installedTools()),
+                            disabled: Set(ConfigStore.shared.config.disabledTools))
     var rows = [InboxAgentRow]()
-    for tool in order where installed.contains(tool) {
+    for tool in tools {
       let saved: [AccountProfileInfo] = switch tool {
       case .claude: snapshot.claude
       case .agy: snapshot.agy

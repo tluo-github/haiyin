@@ -1092,6 +1092,23 @@ private struct PendingLoginState: Equatable {
   let baselineUpdatedAt: [String: Date]
 }
 
+/// 主账号「退出登录」确认框的对象（T160）
+struct PendingLogout: Equatable {
+  let tool: AccountTool
+  let label: String
+
+  static func message(for tool: AccountTool) -> String {
+    switch tool {
+    case .claude:
+      "会运行 claude auth logout，清掉主账号（~/.claude）的登录凭据。会话记录、设置和附加账号不动，之后可随时「去登录」。"
+    case .codex:
+      "会运行 codex logout，清掉主账号（~/.codex）的 auth.json 和钥匙串凭据。会话记录、config.toml 和附加账号不动，之后可随时「去登录」。"
+    case .agy:
+      "会清掉 agy 在钥匙串里的当前登录（等同 agy logout）。已保存的账号档案和会话记录不动，用 haiyin agy <账号> 启动时会自动切回。"
+    }
+  }
+}
+
 struct AccountsSettingsPane: View {
   @State private var desk = Haiyin.shared
   @State private var proxyExpanded = false
@@ -1123,6 +1140,10 @@ struct AccountsSettingsPane: View {
   @State private var refreshingUsage = false
 
   @State private var pendingLogin: PendingLoginState?
+  /// 等站长在确认框里点「退出登录」的主账号（T160）
+  @State private var pendingLogout: PendingLogout?
+  @State private var loggingOut: AccountTool?
+  @State private var store = ConfigStore.shared
   @State private var loginWatchTask: Task<Void, Never>?
   @State private var installingTools: Set<InstallableTool> = []
   @State private var installWatchTasks: [InstallableTool: Task<Void, Never>] = [:]
@@ -1223,6 +1244,16 @@ struct AccountsSettingsPane: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       reloadLocal(updateInputs: false)
     }
+    .alert(
+      "退出「\(pendingLogout?.label ?? "")」？",
+      isPresented: Binding(get: { pendingLogout != nil }, set: { if !$0 { pendingLogout = nil } }),
+      presenting: pendingLogout
+    ) { target in
+      Button("退出登录", role: .destructive) { logoutAccount(target) }
+      Button("取消", role: .cancel) {}
+    } message: { target in
+      Text(PendingLogout.message(for: target.tool))
+    }
   }
 
   @ViewBuilder private var cloudAccounts: some View {
@@ -1304,8 +1335,11 @@ struct AccountsSettingsPane: View {
 
     // 三家 AI 工具卡片：已安装的完整展示，未安装的折叠收起
     if let snap = snapshot {
-      let installedSpecs = toolSpecs.filter { installedTools.contains($0.tool) }
-      let uninstalledSpecs = toolSpecs.filter { !installedTools.contains($0.tool) }
+      let disabled = Set(store.config.disabledTools)
+      let enabledSpecs = toolSpecs.filter { !disabled.contains($0.tool.rawValue) }
+      let installedSpecs = enabledSpecs.filter { installedTools.contains($0.tool) }
+      let uninstalledSpecs = enabledSpecs.filter { !installedTools.contains($0.tool) }
+      let disabledTitles = toolSpecs.filter { disabled.contains($0.tool.rawValue) }.map(\.title)
 
       ForEach(installedSpecs, id: \.tool) { spec in
         toolCard(spec: spec, items: snap.profiles(for: spec.tool))
@@ -1317,6 +1351,17 @@ struct AccountsSettingsPane: View {
             uninstalledToolCard(spec: spec)
           }
         }
+      }
+
+      if !disabledTitles.isEmpty {
+        HStack(spacing: 6) {
+          Image(systemName: "nosign").font(.caption)
+          Text("已停用：\(disabledTitles.joined(separator: "、"))，不显示账号、不查额度。")
+          Button("去「权限」重新打开") { Haiyin.shared.openSettingsTab(.permissions) }
+            .buttonStyle(.link)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
       }
     }
   }
@@ -1449,6 +1494,10 @@ struct AccountsSettingsPane: View {
           Text("\(loggedInCount) 个已登录").font(.caption).foregroundStyle(.secondary)
         }
         Spacer()
+        if tool == .agy && !items.isEmpty {
+          logoutButton(tool: tool, label: "agy 当前登录")
+            .help("清掉 agy 在钥匙串里的当前登录（等同 agy logout），已保存的账号档案保留")
+        }
         if tool == .agy && items.isEmpty {
           Button("去登录") {
             startAccountLogin(tool: .agy, profile: nil, isAdd: true, label: "agy 账号")
@@ -1493,7 +1542,7 @@ struct AccountsSettingsPane: View {
             let rowTitle = (!isLoggedIn && item.isDefault) ? "主账号（未登录）" : displayName
             let usageItem = report?.accounts.first(where: { $0.profile == item.name })
             let quotaInfo = LiveQuota.shared.info(tool: tool, profile: item, fallback: usageItem)
-            let windows = quotaInfo.map { LiveQuota.primaryWindows(from: $0.windows, tool: $0.tool) } ?? []
+            let windows = isLoggedIn ? (quotaInfo.map { LiveQuota.primaryWindows(from: $0.windows, tool: $0.tool) } ?? []) : []
             let now = LiveQuota.shared.checkedAt
 
             VStack(alignment: .leading, spacing: 10) {
@@ -1540,6 +1589,9 @@ struct AccountsSettingsPane: View {
                   }
                   .buttonStyle(.bordered)
                   .controlSize(.small)
+                  if item.isDefault {
+                    logoutButton(tool: tool, label: "\(spec.title) 主账号（\(displayName)）")
+                  }
                 }
 
                 if !item.isDefault {
@@ -1969,7 +2021,13 @@ struct AccountsSettingsPane: View {
   }
 
   private func refreshUsageNow(includeClaude: Bool = false, tools explicitTools: [AccountTool]? = nil) {
-    let targetTools: [AccountTool] = explicitTools ?? (includeClaude ? AccountTool.allCases : [.agy, .codex])
+    let disabled = Set(store.config.disabledTools)
+    let targetTools: [AccountTool] = (explicitTools ?? (includeClaude ? AccountTool.allCases : [.agy, .codex]))
+      .filter { !disabled.contains($0.rawValue) }
+    guard !targetTools.isEmpty else {
+      statusHint = "要刷新的工具都已在「权限」里停用"
+      return
+    }
     refreshingUsage = true
     errorMessage = nil
     statusHint = nil
@@ -1988,6 +2046,45 @@ struct AccountsSettingsPane: View {
         errorMessage = "刷新额度失败：\(error.localizedDescription)"
       }
       refreshingUsage = false
+    }
+  }
+
+  private func logoutButton(tool: AccountTool, label: String) -> some View {
+    Button("退出登录") { pendingLogout = PendingLogout(tool: tool, label: label) }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(loggingOut != nil)
+  }
+
+  /// 退出主账号：只清这一家的登录凭据（官方 logout 命令优先），会话记录、配置、附加账号不动
+  private func logoutAccount(_ target: PendingLogout) {
+    loggingOut = target.tool
+    errorMessage = nil
+    statusHint = "正在退出「\(target.label)」…"
+    Task {
+      let result = await Task.detached(priority: .userInitiated) {
+        Result {
+          switch target.tool {
+          case .claude: try ClaudeAccounts.logoutMain()
+          case .codex: try CodexAccounts.logoutMain()
+          case .agy: try AgyAccounts.logoutMain()
+          }
+        }
+      }.value
+      loggingOut = nil
+      switch result {
+      case .success:
+        var map = usageMap
+        map[target.tool]?.accounts.removeAll { $0.profile == "default" }
+        usageMap = map
+        statusHint = "已退出「\(target.label)」"
+      case .failure(let error):
+        statusHint = nil
+        errorMessage = "退出登录失败：\(error.localizedDescription)"
+      }
+      reloadLocal(updateInputs: false)
+      LiveQuota.shared.reloadNow()
+      await Collab.shared.refresh()
     }
   }
 

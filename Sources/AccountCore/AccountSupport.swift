@@ -266,6 +266,7 @@ struct AccountProcResult {
   var stderr: Data
   var timedOut = false
   var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
+  var stderrText: String { String(decoding: stderr, as: UTF8.self) }
 }
 
 @discardableResult

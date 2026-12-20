@@ -209,6 +209,14 @@ public enum HaiyinPaths {
     struct Entry: Decodable { var name: String; var path: String }
     var workspaces: [Entry]?
     var useHooksForStatus: Bool?
+    var disabledTools: [String]?
+  }
+
+  /// 「设置 → 权限」里停用的 AI 工具 id（`config.json` 的 `disabledTools`，缺省为空）；CLI 的 quota / usage / start 据此跳过
+  public static func disabledTools(configFile: String = HaiyinPaths.configFile) -> Set<String> {
+    guard let data = FileManager.default.contents(atPath: configFile),
+          let cfg = try? JSONDecoder().decode(ConfigWorkspacesFile.self, from: data) else { return [] }
+    return Set(cfg.disabledTools ?? [])
   }
 
   /// 是否启用 hooks 判状态（`~/.haiyin/config.json` 里的 `useHooksForStatus`，缺省为 true）

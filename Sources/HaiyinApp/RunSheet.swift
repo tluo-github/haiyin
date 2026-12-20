@@ -54,7 +54,7 @@ struct RunSheet: View {
   private var aiProblem: String? {
     guard action?.isAI == true, !aiChooser.canLaunch else { return nil }
     switch aiChooser.source {
-    case .cli: return nil
+    case .cli: return "可用的 AI 工具都已在「设置 → 权限」里停用"
     case .local: return aiChooser.lmProbing ? "正在读取本地模型…" : "还没有可用的本地模型"
     case .api: return aiChooser.loadingModels ? "正在读取 API 模型…" : "还没选 API 模型"
     }

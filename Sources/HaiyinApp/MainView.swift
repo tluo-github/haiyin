@@ -376,6 +376,9 @@ struct MainView: View {
             desk.pendingChatJump = Haiyin.ChatJumpRequest(project: ChatStore.globalRoomName, messageID: nil)
           }
         case "accounts": desk.pane = .accounts
+        case "permissions":
+          desk.settingsTab = .permissions
+          desk.pane = .settings
         case "desk", "skills", "workbench":
           desk.pane = .desk
           desk.workbenchTab = .actions
@@ -428,6 +431,10 @@ struct MainView: View {
               collab.sessionMemberCard = true
               UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
             }
+          } else if opt.hasPrefix("disabled=") {
+            // 截图预览：只在内存里停用工具（disabled=codex,agy；disabled= 清空），不写 config.json
+            let ids = opt.dropFirst(9).split(separator: ",").map(String.init)
+            ConfigStore.shared.config.disabledTools = ids.sorted()
           } else if opt.hasPrefix("wp=") {
             // T159 背景图候选：wp=<图片路径>（wp=off 移除）、strength=<0.2…1>
             let v = String(opt.dropFirst(3))

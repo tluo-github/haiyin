@@ -262,7 +262,9 @@ enum Clix {
   /// 直接从内置 AccountCore 结构化读取各工具账号档案（零子进程、零钥匙串弹窗）
   static func loadProfiles(usage: [AccountTool: ToolUsageReport] = AccountManager.loadCachedUsage()) -> [String: [Profile]] {
     let snap = AccountManager.listAll(checkKeychain: false)
-    return Dictionary(uniqueKeysWithValues: AccountTool.allCases.map { tool in
+    // 「设置 → 权限」里停用的工具不出账号（收件面板、左栏额度、选 AI 账号胶囊都读这里）
+    let disabled = HaiyinPaths.disabledTools()
+    return Dictionary(uniqueKeysWithValues: AccountTool.allCases.filter { !disabled.contains($0.rawValue) }.map { tool in
       let profiles = AccountManager.withCachedIdentity(snap.profiles(for: tool), usage: usage[tool], allowCachedEmail: true)
       let current = usage[tool]?.keychainProfile
       return (tool.rawValue, profiles.map { profile in

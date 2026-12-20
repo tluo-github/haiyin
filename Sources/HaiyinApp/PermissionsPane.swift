@@ -10,8 +10,11 @@ struct PermissionsPane: View {
   @State private var zhiliangInstalled = ZhiliangApp.installed
   @State private var zhiliangRunning = ZhiliangApp.isRunning
 
+  private var disabledTools: Set<String> { Set(store.config.disabledTools) }
+
+  /// 缺 hooks 的工具（停用的不算）
   private var missingHookTools: [AITool] {
-    model.tools.filter { $0.path != nil && $0.installed < $0.total }.map(\.tool)
+    model.tools.filter { $0.path != nil && $0.installed < $0.total && !disabledTools.contains($0.tool.rawValue) }.map(\.tool)
   }
 
   var body: some View {
@@ -89,7 +92,7 @@ struct PermissionsPane: View {
             store.config.useHooksForStatus = value
             store.save()
             if value {
-              let installed = model.tools.filter { $0.path != nil }.map(\.tool)
+              let installed = model.tools.filter { $0.path != nil && !disabledTools.contains($0.tool.rawValue) }.map(\.tool)
               if !installed.isEmpty { model.refresh { try HookInstaller.install(tools: installed) } }
             }
           }
@@ -166,10 +169,16 @@ struct PermissionsPane: View {
   @ViewBuilder
   private func toolRow(_ item: ToolAccess) -> some View {
     let tool = item.tool
-    let present = item.path != nil
+    let disabled = disabledTools.contains(tool.rawValue)
+    let present = item.path != nil && !disabled
     let complete = present && item.total > 0 && item.installed == item.total
     let name = tool == .claude ? "Claude Code" : tool.displayName
     let subtitle: String = {
+      if disabled {
+        return tool == .opencode
+          ? "已停用：选 AI 不显示，本地模型与 API 来源一并隐藏；不卸载、不删会话"
+          : "已停用：选 AI、快捷按钮、收件面板和额度都不显示；不卸载、不删会话"
+      }
       if !present { return "未检测到 \(tool.rawValue) 命令" }
       let ver = item.version ?? "无法读取版本"
       if item.total > 1 { return "\(ver) · \(item.total) 个账号" }
@@ -189,7 +198,9 @@ struct PermissionsPane: View {
 
         Spacer(minLength: 8)
 
-        if !present {
+        if disabled {
+          statusPill("已停用", ok: nil)
+        } else if !present {
           statusPill("未安装", ok: nil)
           if let installTool = InstallableTool(rawValue: tool.rawValue) {
             let plan = ToolInstaller.plan(for: installTool)
@@ -251,6 +262,8 @@ struct PermissionsPane: View {
             .controlSize(.small)
           }
         }
+
+        enableToggle(tool: tool, disabled: disabled)
       }
 
       if present && tool == .codex && item.needsTrust {
@@ -274,7 +287,7 @@ struct PermissionsPane: View {
 
   private var accountShortcutSection: some View {
     let proxyEnabled = accountSnap?.proxy.isEmpty == false
-    let cliTools = model.tools.filter { $0.path != nil }.compactMap { AccountTool(rawValue: $0.tool.rawValue) }
+    let cliTools = model.tools.filter { $0.path != nil && !disabledTools.contains($0.tool.rawValue) }.compactMap { AccountTool(rawValue: $0.tool.rawValue) }
     let loggedIn = cliTools.filter { t in
       accountSnap?.profiles(for: t).contains { $0.loginEmail != nil || $0.email != nil } == true
     }
@@ -345,6 +358,24 @@ struct PermissionsPane: View {
   }
 
   // MARK: - 辅助组件
+
+  /// 「启用」开关：关掉 = 停用这个 AI 工具（只影响显示与启动，不卸载、不删数据，T160）
+  private func enableToggle(tool: AITool, disabled: Bool) -> some View {
+    Toggle("启用", isOn: Binding(
+      get: { !disabled },
+      set: { enabled in
+        store.config.setTool(tool.rawValue, disabled: !enabled)
+        store.save()
+        LiveQuota.shared.reloadNow()
+        Task { await Collab.shared.refresh() }
+      }
+    ))
+    .toggleStyle(.switch)
+    .controlSize(.mini)
+    .font(.caption)
+    .foregroundStyle(.secondary)
+    .help(disabled ? "已停用，打开后全部回来" : "关掉即停用：全 App 不再出现这个工具，haiyin start 也会拒绝启动")
+  }
 
   private func refreshAccountOverview() {
     zhiliangInstalled = ZhiliangApp.installed
