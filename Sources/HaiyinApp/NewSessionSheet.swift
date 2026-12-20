@@ -88,20 +88,21 @@ struct NewSessionSheet: View {
 
   @State private var path = ""
   @State private var project = ""
-  @State private var tool = "claude"
-  @State private var account = ""
-  @State private var source: ModelSource = .cli
-  @State private var previousCLI: (tool: String, account: String)?
-  @State private var openCodeInstalled = ModelRunner.openCode != nil
-  @State private var apiModels: [String] = []
-  @AppStorage("modelSource.apiModel") private var apiModel = ""
-  @State private var loadingModels = false
-  @State private var modelError: String?
-  @State private var lmConfig = AccountManager.lmStudioConfig()
-  @State private var lmProbe: LMStudioProbeResult?
-  private var lmModels: [String] { lmProbe?.models ?? [] }
-  @State private var lmModel = ""
-  @State private var lmProbing = false
+  @State private var aiChooser = AIModelChooserState()
+  private var tool: String { aiChooser.tool }
+  private var account: String { aiChooser.account }
+  private var source: ModelSource { aiChooser.source }
+  private var previousCLI: (tool: String, account: String)? { aiChooser.previousCLI }
+  private var openCodeInstalled: Bool { aiChooser.openCodeInstalled }
+  private var apiModels: [String] { aiChooser.apiModels }
+  private var apiModel: String { aiChooser.apiModel }
+  private var loadingModels: Bool { aiChooser.loadingModels }
+  private var modelError: String? { aiChooser.modelError }
+  private var lmConfig: LMStudioConfig { aiChooser.lmConfig }
+  private var lmProbe: LMStudioProbeResult? { aiChooser.lmProbe }
+  private var lmModels: [String] { aiChooser.lmModels }
+  private var lmModel: String { aiChooser.lmModel }
+  private var lmProbing: Bool { aiChooser.lmProbing }
   @State private var selectedPresetId = "" // "" 表示「自由对话」（一字不加）
   @State private var taskPrompt = ""
   @State private var attachedFiles: [String] = []
@@ -194,16 +195,7 @@ struct NewSessionSheet: View {
 
   private var canLaunch: Bool {
     guard validPath, !launching, effectiveDir != nil else { return false }
-    let hasModel: Bool
-    switch source {
-    case .cli:
-      hasModel = true
-    case .local:
-      hasModel = !lmProbing && lmProbe?.reachable == true && !effectiveLMStudioModel.isEmpty
-    case .api:
-      hasModel = !loadingModels && apiModels.contains(apiModel)
-    }
-    guard source.allowsLaunch(runnerInstalled: openCodeInstalled, localEnabled: lmConfig.enabled, hasModel: hasModel) else { return false }
+    guard aiChooser.canLaunch else { return false }
     if repo != nil && workplace == .new { return currentPlan != nil && planError == nil }
     return true
   }
@@ -300,95 +292,15 @@ struct NewSessionSheet: View {
     }
   }
 
-  private func selectSource(_ next: ModelSource) {
-    guard next != source else { return }
-    if source == .cli { previousCLI = (tool, account) }
-    source = next
-    switch next {
-    case .cli:
-      tool = previousCLI?.tool ?? (installedTools.first?.id ?? "claude")
-      syncAfterToolChange()
-      if let previousCLI { account = previousCLI.account }
-      previousCLI = nil
-    case .local:
-      tool = "opencode"
-      account = ""
-      syncAfterToolChange()
-      lmModel = AILaunchPrefs.preferredLMStudioModel(scope: scopeKey())
-      probeLMStudioModels()
-    case .api:
-      tool = "opencode"
-      account = ""
-      syncAfterToolChange()
-      if apiModels.isEmpty && openCodeInstalled { refreshAPIModels() }
-    }
-  }
-
-  private var selectedModel: String? {
-    switch source {
-    case .cli: nil
-    case .local: LMStudioConfig.prefixedModel(effectiveLMStudioModel)
-    case .api: apiModel.isEmpty ? nil : apiModel
-    }
-  }
-
-  private func refreshAPIModels() {
-    guard !loadingModels else { return }
-    loadingModels = true
-    modelError = nil
-    Task {
-      let result = await Task.detached { Result { try ModelRunner.openCodeModels() } }.value
-      loadingModels = false
-      switch result {
-      case .success(let ids):
-        apiModels = ids
-        if !ids.contains(apiModel) { apiModel = ids.first ?? "" }
-        if ids.isEmpty { modelError = "请先点右上角「管理 API」配置供应商密钥，再刷新模型。" }
-      case .failure(let error):
-        apiModels = []
-        apiModel = ""
-        modelError = error.localizedDescription
-      }
-    }
-  }
-
-  private func manageSource() {
-    dismiss()
-    desk.openAccounts(source)
-  }
-
-  private var effectiveLMStudioModel: String {
-    let trimmed = lmModel.trimmingCharacters(in: .whitespacesAndNewlines)
-    for id in [trimmed, lmConfig.defaultModel] where LMStudioClient.isChatModelID(id) {
-      if lmProbe?.reachable != true || lmModels.contains(id) { return id }
-    }
-    return lmModels.first ?? ""
-  }
-
-  private var selectedAccountProfile: Clix.Profile? {
-    guard source == .cli else { return nil }
-    if account.isEmpty {
-      return collab.defaultAccount(for: tool)
-    }
-    return accountProfiles.first { $0.name == account } ?? collab.defaultAccount(for: tool)
-  }
-
-  private func quotaDisplay(for profile: Clix.Profile?) -> AccountQuotaDisplay? {
-    guard configStore.config.showUsageInSidebar,
-          let profile,
-          let accountTool = AccountTool(rawValue: tool) else { return nil }
-    let cached = collab.cachedUsage[accountTool]?.accounts.first { $0.profile == profile.name }
-    guard let info = LiveQuota.shared.info(tool: accountTool, profile: profile, fallback: cached),
-          let summary = LiveQuota.remainingSummary(info, now: LiveQuota.shared.checkedAt) else { return nil }
-    return AccountQuotaDisplay(text: summary.text, tooltip: summary.tooltip, level: summary.level)
-  }
+  private var selectedModel: String? { aiChooser.selectedModel }
+  private var effectiveLMStudioModel: String { aiChooser.effectiveLMStudioModel }
 
   private func restoreAccount(scope: String) {
-    guard source == .cli else { account = ""; return }
+    guard source == .cli else { aiChooser.account = ""; return }
     let saved = AILaunchPrefs.preferredAccount(scope: scope, tool: tool)
     let profile = try? Clix.Profile.find(saved, in: accountProfiles, allowAgyShorthand: tool == "agy")
     let selected = profile ?? collab.defaultAccount(for: tool)
-    account = selected?.isDefault == false ? (selected?.name ?? "") : ""
+    aiChooser.account = selected?.isDefault == false ? (selected?.name ?? "") : ""
   }
 
   private var finalExtraPrompt: String? {
@@ -406,7 +318,7 @@ struct NewSessionSheet: View {
     let acc = account.isEmpty ? nil : account
     let targetDir = effectiveDir
     let launchModel = selectedModel
-    let lmCtx = source == .local ? lmProbe?.contextLength(for: effectiveLMStudioModel) : nil
+    let lmCtx = aiChooser.source == .local ? lmProbe?.contextLength(for: effectiveLMStudioModel) : nil
     if activePreset == nil && !rulesTouched {
       return Clix.promptLaunchCommand(
         tool: tool,
@@ -434,7 +346,7 @@ struct NewSessionSheet: View {
     if rulesTouched {
       effective.ruleFiles = effectiveDocs.map(\.id)
     }
-    effective.codexYolo = (tool == "codex") ? codexYolo : effective.codexYolo
+    effective.codexYolo = (aiChooser.tool == "codex") ? codexYolo : effective.codexYolo
     return Clix.launchCommand(
       tool: tool,
       account: acc,
@@ -506,7 +418,7 @@ struct NewSessionSheet: View {
         ScrollView(.vertical) {
           VStack(alignment: .leading, spacing: 14) {
             toolAndAccountSection
-            if source == .cli || openCodeInstalled {
+            if aiChooser.source == .cli || openCodeInstalled {
               roleSection
               if repo != nil {
                 workplaceSection
@@ -546,7 +458,7 @@ struct NewSessionSheet: View {
     .animation(.easeInOut(duration: 0.16), value: repo != nil)
     .onAppear { setupInitialState() }
     .onChange(of: accountProfiles) { _, profiles in
-      if source == .cli && account.isEmpty && !profiles.isEmpty && !profiles.contains(where: \.isDefault) {
+      if aiChooser.source == .cli && account.isEmpty && !profiles.isEmpty && !profiles.contains(where: \.isDefault) {
         restoreAccount(scope: scopeKey())
       }
     }
@@ -615,258 +527,12 @@ struct NewSessionSheet: View {
   // MARK: - 第一核心：选 AI 与账号（附带实时缓存额度）
 
   private var toolAndAccountSection: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      ModelSourcePicker(selection: Binding(get: { source }, set: selectSource), compact: true)
-        .disabled(launching)
-      switch source {
-      case .cli:
-        cliSection
-      case .local:
-        openCodeHeader(manageTitle: "管理本地模型")
-        if !openCodeInstalled {
-          HStack(spacing: 8) {
-            Text("尚未安装 OpenCode。").font(.callout)
-            Spacer()
-            Button("一键安装 OpenCode") {
-              let plan = ToolInstaller.plan(for: .opencode)
-              Terminal.run(plan.terminalCommand, in: Paths.home)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-          }
-        } else if !lmConfig.enabled {
-          Text("请在「管理本地模型」中启用 LM Studio。").font(.callout)
-        } else {
-          lmStudioModelRow
-        }
-      case .api:
-        apiControls
-      }
+    AIModelChooser(state: aiChooser, disabled: launching) { selectedSource in
+      dismiss()
+      desk.openAccounts(selectedSource)
+    } onToolChanged: { _ in
+      syncAfterToolChange()
     }
-  }
-
-  private func openCodeHeader(manageTitle: String) -> some View {
-    HStack(spacing: 8) {
-      Label("执行工具：OpenCode", systemImage: "terminal")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      Spacer(minLength: 0)
-      Button(manageTitle, action: manageSource)
-        .buttonStyle(.link).font(.caption).fixedSize()
-    }
-  }
-
-  private var apiControls: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      openCodeHeader(manageTitle: "管理 API")
-      if !openCodeInstalled {
-        HStack(spacing: 8) {
-          Text("尚未安装 OpenCode。").font(.callout)
-          Spacer()
-          Button("一键安装 OpenCode") {
-            let plan = ToolInstaller.plan(for: .opencode)
-            Terminal.run(plan.terminalCommand, in: Paths.home)
-          }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.small)
-        }
-      } else {
-        HStack(spacing: 8) {
-          Text("API 模型")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-          if !apiModels.isEmpty {
-            Picker("模型", selection: $apiModel) {
-              if !apiModels.contains(apiModel) { Text("选择模型").tag("") }
-              ForEach(apiModels, id: \.self) { Text($0).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .controlSize(.small)
-          } else {
-            Text(loadingModels ? "正在读取 OpenCode 模型…" : (modelError ?? "暂无可用 API 模型"))
-              .font(.caption).foregroundStyle(.secondary)
-          }
-          Spacer(minLength: 4)
-          Button { refreshAPIModels() } label: {
-            if loadingModels {
-              ProgressView().controlSize(.mini)
-            } else {
-              Image(systemName: "arrow.clockwise").font(.caption)
-            }
-          }
-          .buttonStyle(.borderless)
-          .disabled(loadingModels)
-          .help("刷新 OpenCode 模型列表")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
-
-        if !apiModels.isEmpty {
-          Text("由海印钥匙串临时注入密钥，通过 OpenCode 运行。").font(.caption).foregroundStyle(.secondary)
-        }
-      }
-    }.disabled(launching)
-  }
-
-  private var cliSection: some View {
-    let currentAccount = collab.defaultAccount(for: tool)
-    let mergedCurrent = Self.mergedCurrentProfile(in: accountProfiles, current: currentAccount)
-    let showSeparateCurrent = !accountProfiles.contains(where: \.isDefault) && mergedCurrent == nil
-
-    return VStack(alignment: .leading, spacing: 9) {
-      HStack {
-        Text("AI 工具与账号")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-        Spacer()
-        if let summary = quotaDisplay(for: selectedAccountProfile) {
-          Text(summary.text)
-            .font(.caption2.weight(.medium).monospacedDigit())
-            .foregroundStyle(summary.color)
-            .help(summary.tooltip)
-        }
-      }
-
-      // AI 工具横排大胶囊
-      HStack(spacing: 8) {
-        ForEach(installedTools, id: \.id) { item in
-          let active = tool == item.id
-          Button {
-            tool = item.id
-            syncAfterToolChange()
-          } label: {
-            HStack(spacing: 6) {
-              Image(systemName: item.icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? toolTint(item.id) : .secondary)
-              Text(shortToolName(item.id))
-                .font(.callout.weight(active ? .semibold : .medium))
-                .foregroundStyle(active ? .primary : .secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .background(
-              RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(active ? DS.surface : DS.subtleFill)
-            )
-            .overlay(
-              RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(active ? toolTint(item.id).opacity(0.75) : DS.border, lineWidth: active ? 1.4 : 0.75)
-            )
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-        }
-      }
-
-      if !accountProfiles.isEmpty {
-        FlowLayout(spacing: 6) {
-          if showSeparateCurrent {
-            let title = currentAccount.map { "\($0.displayName(in: accountProfiles))（当前）" } ?? "未登录"
-            accountChip(name: "", title: title,
-                        profileName: currentAccount?.name, usage: quotaDisplay(for: currentAccount))
-          }
-          ForEach(accountProfiles) { p in
-            let isMergedCurrent = mergedCurrent?.id == p.id
-            let baseTitle = p.displayName(in: accountProfiles)
-            let title = isMergedCurrent ? "\(baseTitle)（当前）" : baseTitle
-            accountChip(name: p.isDefault ? "" : p.name, title: title,
-                        profileName: p.name, usage: quotaDisplay(for: p))
-          }
-        }
-      }
-    }
-  }
-
-  private var lmStudioModelRow: some View {
-    HStack(spacing: 8) {
-      Text("本地模型")
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.secondary)
-      if !lmModels.isEmpty {
-        Picker("", selection: Binding(
-          get: { effectiveLMStudioModel },
-          set: { lmModel = $0 }
-        )) {
-          ForEach(lmModels, id: \.self) { m in
-            Text(m).tag(m)
-          }
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .controlSize(.small)
-        if let status = lmProbe?.loadStatus(for: effectiveLMStudioModel) {
-          Text(status).font(.caption).foregroundStyle(.secondary)
-        }
-      } else if lmProbe?.reachable == true {
-        Text("未发现可用对话模型").font(.caption).foregroundStyle(.secondary)
-      } else {
-        Text(lmProbing ? "正在读取模型…" : "未连接，请检查本机服务").font(.caption).foregroundStyle(.secondary)
-      }
-      Spacer(minLength: 4)
-      Button {
-        probeLMStudioModels()
-      } label: {
-        if lmProbing {
-          ProgressView().controlSize(.mini)
-        } else {
-          Image(systemName: "arrow.clockwise").font(.caption)
-        }
-      }
-      .buttonStyle(.borderless)
-      .disabled(lmProbing)
-      .help("从本机 LM Studio 重新拉取模型列表")
-    }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 7)
-    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.subtleFill))
-  }
-
-  private func probeLMStudioModels() {
-    guard lmConfig.enabled, !lmProbing else { return }
-    lmProbing = true
-    let baseURL = lmConfig.baseURL
-    Task {
-      let result = await LMStudioClient.fetchModels(baseURL: baseURL, timeout: 1.5)
-      lmProbing = false
-      lmProbe = result
-      if result.reachable { lmModel = effectiveLMStudioModel }
-    }
-  }
-
-  private func accountChip(name: String, title: String, profileName: String?, usage: AccountQuotaDisplay?) -> some View {
-    let active = account == name
-    return Button {
-      account = name
-    } label: {
-      HStack(spacing: 5) {
-        Image(systemName: active ? "largecircle.fill.circle" : "circle")
-          .font(.system(size: 10.5))
-          .foregroundStyle(active ? Color.accentColor : .secondary)
-        Text(title)
-          .font(.caption.weight(active ? .semibold : .medium))
-          .foregroundStyle(.primary)
-        if let usage {
-          Text(usage.text)
-            .font(.system(size: 10, weight: .medium).monospacedDigit())
-            .foregroundStyle(usage.color)
-        }
-      }
-      .padding(.horizontal, 9)
-      .padding(.vertical, 5)
-      .background(
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .fill(active ? DS.selectedFill : DS.surface)
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .strokeBorder(active ? Color.accentColor.opacity(0.6) : DS.border, lineWidth: active ? 1 : 0.75)
-      )
-    }
-    .buttonStyle(.plain)
-    .help(usage?.tooltip ?? profileName.map { "内部档案：\($0)" } ?? title)
   }
 
   // MARK: - 第二核心：选角色（按当前项目置前专属角色 + 全局角色 + 自由对话）
@@ -1320,7 +986,7 @@ struct NewSessionSheet: View {
         }
       }
 
-      if tool == "codex" {
+      if aiChooser.tool == "codex" {
         Toggle("Codex 启用 YOLO mode（不弹批准框）", isOn: $codexYolo)
           .font(.caption)
       }
@@ -1429,16 +1095,17 @@ struct NewSessionSheet: View {
     LiveQuota.shared.reloadNow()
     presetStore.reload()
     ruleStore.reload()
-    lmConfig = AccountManager.lmStudioConfig()
-    openCodeInstalled = ModelRunner.openCode != nil
+    aiChooser.lmConfig = AccountManager.lmStudioConfig()
+    aiChooser.openCodeInstalled = ModelRunner.openCode != nil
     path = initialPath.isEmpty ? (configStore.config.workspaces.first?.fullPath ?? Paths.home) : initialPath
     project = initialProject ?? URL(fileURLWithPath: Paths.expand(path)).lastPathComponent
+    aiChooser.scope = scopeKey()
 
     if let t = initialTool {
-      tool = t
+      aiChooser.tool = t
     } else {
       let remembered = AILaunchPrefs.preferredTool(scope: scopeKey(), fallback: configStore.config.defaultTool)
-      tool = installedTools.contains(where: { $0.id == remembered }) ? remembered : (installedTools.first?.id ?? "claude")
+      aiChooser.tool = installedTools.contains(where: { $0.id == remembered }) ? remembered : (installedTools.first?.id ?? "claude")
     }
 
     restorePrefsForScope()
@@ -1457,7 +1124,7 @@ struct NewSessionSheet: View {
     // 隔离截图预览专用：允许预设展开「更多选项」或指定展示工具（平时不生效）
     if ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"] != nil {
       if let previewTool = UserDefaults.standard.string(forKey: "newSessionPreviewTool"), !previewTool.isEmpty {
-        tool = previewTool
+        aiChooser.tool = previewTool
         syncAfterToolChange()
       }
       if UserDefaults.standard.bool(forKey: "newSessionPreviewShowMore") {
@@ -1468,15 +1135,15 @@ struct NewSessionSheet: View {
 
   private func restorePrefsForScope() {
     let sc = scopeKey()
-    previousCLI = nil
+    aiChooser.previousCLI = nil
     switch source {
     case .cli:
       restoreAccount(scope: sc)
     case .local:
-      account = ""
-      lmModel = AILaunchPrefs.preferredLMStudioModel(scope: sc)
+      aiChooser.account = ""
+      aiChooser.lmModel = AILaunchPrefs.preferredLMStudioModel(scope: sc)
     case .api:
-      account = ""
+      aiChooser.account = ""
     }
 
     let savedPreset = AILaunchPrefs.preferredPresetID(scope: sc)
@@ -1502,7 +1169,7 @@ struct NewSessionSheet: View {
       role = .none
       if !registerTouched { register = Self.defaultRegister(for: activePreset) }
     }
-    if tool == "codex", let p = activePreset {
+    if aiChooser.tool == "codex", let p = activePreset {
       codexYolo = p.codexYolo
     }
   }
@@ -1540,11 +1207,11 @@ struct NewSessionSheet: View {
     let acc = account.isEmpty ? nil : account
 
     // 记住本次在该工作区的选择，下次点 + 直接回车即可
-    if source == .cli {
+    if aiChooser.source == .cli {
       AILaunchPrefs.save(scope: scopeKey(), tool: tool, account: account, presetID: selectedPresetId)
     }
     let launchModel = selectedModel
-    if source == .local {
+    if aiChooser.source == .local {
       let m = effectiveLMStudioModel
       if !m.isEmpty {
         AILaunchPrefs.saveLMStudioModel(scope: scopeKey(), model: m)
@@ -1568,7 +1235,7 @@ struct NewSessionSheet: View {
         isDefaultForRole: false
       )
       if rulesTouched { p.ruleFiles = effectiveDocs.map(\.id) }
-      p.codexYolo = (tool == "codex") ? codexYolo : p.codexYolo
+      p.codexYolo = (aiChooser.tool == "codex") ? codexYolo : p.codexYolo
       effectivePreset = p
     }
 
@@ -1588,7 +1255,7 @@ struct NewSessionSheet: View {
       label: resolvedLabel,
       account: acc,
       model: launchModel,
-      lmContext: source == .local ? lmProbe?.contextLength(for: effectiveLMStudioModel) : nil,
+      lmContext: aiChooser.source == .local ? lmProbe?.contextLength(for: effectiveLMStudioModel) : nil,
       port: port,
       register: register,
       preset: effectivePreset,
