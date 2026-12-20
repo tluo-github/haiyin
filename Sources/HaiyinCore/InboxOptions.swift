@@ -3,8 +3,8 @@ import Foundation
 public struct InboxOptions {
   public enum Pick { case never, new, always }
   // T59：默认弹面板。T71 起：面板最上面列微信流工作区已有会话（可选接续或开新会话），--pick new 命中群记忆可自动接续。
-  public static let usage = "haiyin inbox --source <来源> --chat <群名或聊天人> [--agent <claude|codex|agy>] [--skill <id>] [--pick [new]] [--json] [--meta <manifest.json>] -- <文件1> [文件2 ...]"
-  public static let agents = ["claude", "codex", "agy"]
+  public static let usage = "haiyin inbox --source <来源> --chat <群名或聊天人> [--agent <claude|codex|agy|opencode>] [--skill <id>] [--pick [new]] [--json] [--meta <manifest.json>] -- <文件1> [文件2 ...]"
+  public static let agents = ["claude", "codex", "agy", "opencode"]
   public let source, chat: String
   public let agent, skill, meta: String?
   public let files: [String]
@@ -43,6 +43,50 @@ public struct InboxOptions {
     skill = values["--skill"]
     meta = values["--meta"]
     files = Array(rest)
+  }
+}
+
+/// `haiyin _inbox-pick` 的参数（收件面板点「打开会话」后由 App 调用）：
+/// `<编号> <技能，空串 = AI 自选> [--agent <工具>] [--account <档案名>] [--model <模型>] [--continue <成员ID>] [--conversation <会话ID>]`
+public struct InboxPickArgs: Equatable {
+  public static let flags = ["--agent", "--account", "--model", "--continue", "--conversation"]
+  public let id: UUID
+  /// 技能或卡片选择，空串 = AI 自选
+  public let picked: String
+  public let agent, account, model, previous, conversationId: String?
+
+  public init(_ args: [String]) throws {
+    guard args.count >= 2, args.count % 2 == 0, let id = UUID(uuidString: args[0]) else {
+      throw HaiyinError.invalidArgument("缺少收件编号或选择")
+    }
+    var picks = [String: String]()
+    for pair in stride(from: 2, to: args.count, by: 2) {
+      guard Self.flags.contains(args[pair]) else {
+        throw HaiyinError.invalidArgument("未知参数：\(args[pair])")
+      }
+      picks[args[pair]] = args[pair + 1]
+    }
+    if let agent = picks["--agent"], !InboxOptions.agents.contains(agent) {
+      throw HaiyinError.invalidArgument("无法识别收件工具：\(agent)")
+    }
+    func value(_ key: String) -> String? {
+      picks[key].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+    self.id = id
+    picked = args[1]
+    agent = picks["--agent"]
+    account = value("--account")
+    model = value("--model")
+    previous = value("--continue")
+    conversationId = value("--conversation")
+  }
+
+  /// 交给 `HaiyinCLI.launch` 的 values：成员 ID、标签名，有账号带 `--account`、有模型带 `--model`
+  public static func launchValues(member: String, title: String, account: String?, model: String?) -> [String: String] {
+    var values = ["--id": member, "--name": title.components(separatedBy: .newlines).joined(separator: " ")]
+    if let account, !account.isEmpty { values["--account"] = account }
+    if let model, !model.isEmpty { values["--model"] = model }
+    return values
   }
 }
 

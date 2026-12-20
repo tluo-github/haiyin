@@ -84,14 +84,17 @@ public struct InboxMemory: Codable, Equatable {
   public var skill, updatedAt: String
   /// T59：上次在面板里选的工具和账号（账号是内部档案名；旧文件没有这两项）
   public var agent, account: String?
+  /// T158：上次开新会话用的模型（`--model`）；本地模型带 `lmstudio:` 前缀，API 直接是模型 id，CLI 来源为 nil（旧文件没有这项）
+  public var model: String?
   public var session: InboxSession?
 
-  public init(source: String, chat: String, skill: String, agent: String? = nil, account: String? = nil) {
+  public init(source: String, chat: String, skill: String, agent: String? = nil, account: String? = nil, model: String? = nil) {
     self.source = source
     self.chat = chat
     self.skill = skill
     self.agent = agent
     self.account = account
+    self.model = model
     updatedAt = ISO8601DateFormatter().string(from: Date())
   }
 }
