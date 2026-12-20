@@ -1,4 +1,5 @@
 import AppKit
+import AccountCore
 import HaiyinCore
 import Foundation
 import UserNotifications
@@ -379,14 +380,16 @@ struct RunRequest: Identifiable {
   // MARK: 运行
 
   func runAI(_ a: HaiyinAction, files: [String], tool: String, account: String?,
-             prompt: String, contextPrompt: String? = nil, preset: LaunchPreset?) {
+             prompt: String, contextPrompt: String? = nil, preset: LaunchPreset?,
+             model: String? = nil, lmContext: Int? = nil, lmStudioConfig: LMStudioConfig? = nil) {
     let cwd = Paths.expand(a.cwd ?? "~")
     let groups: [[String]] = (a.perFile ?? false) && !files.isEmpty ? files.map { [$0] } : [files]
     let now = Date()
 
     for g in groups {
       let fullPrompt = a.renderPrompt(userPrompt: prompt, files: g, contextOverride: contextPrompt)
-      let cmd = Clix.promptLaunchCommand(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd)
+      let cmd = Clix.promptLaunchCommand(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd,
+                                         model: model, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
       Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: account, directory: cwd)
       openAISession(.card(cmd, cwd))
       let snippet = prompt.trimmingCharacters(in: .whitespacesAndNewlines)

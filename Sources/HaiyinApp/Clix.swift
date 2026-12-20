@@ -288,6 +288,21 @@ enum AILaunchPrefs {
   private static func presetKey(_ scope: String) -> String { "aiLaunch.preset.\(scope)" }
   private static func lmStudioModelKey(_ scope: String) -> String { "aiLaunch.lmStudioModel.\(scope)" }
   private static let globalLMStudioModelKey = "aiLaunch.lastLMStudioModel"
+  private static func sourceKey(_ scope: String) -> String { "aiLaunch.source.\(scope)" }
+  private static func apiModelKey(_ scope: String) -> String { "aiLaunch.apiModel.\(scope)" }
+
+  static func preferredSource(scope: String) -> ModelSource {
+    ModelSource(rawValue: defaults.string(forKey: sourceKey(scope)) ?? "cli") ?? .cli
+  }
+
+  static func preferredAPIModel(scope: String) -> String {
+    defaults.string(forKey: apiModelKey(scope)) ?? ""
+  }
+
+  static func saveSource(scope: String, source: ModelSource, apiModel: String) {
+    defaults.set(source.rawValue, forKey: sourceKey(scope))
+    if source == .api, !apiModel.isEmpty { defaults.set(apiModel, forKey: apiModelKey(scope)) }
+  }
 
   static func preferredTool(scope: String, fallback: String?) -> String {
     if let saved = defaults.string(forKey: toolKey(scope)), !saved.isEmpty { return saved }

@@ -19,4 +19,27 @@ final class ModelSourceTests: XCTestCase {
       }
     }
   }
+
+  @MainActor
+  func testSharedChooserSwitchesModelsAndRestoresCLISelection() {
+    let state = AIModelChooserState()
+    state.tool = "codex"
+    state.account = "work"
+    state.scope = "model-source-test"
+
+    state.selectSource(.local)
+    XCTAssertEqual(state.tool, "opencode")
+    state.lmModel = "qwen3-8b"
+    XCTAssertEqual(state.selectedModel, "lmstudio:qwen3-8b")
+
+    state.source = .api
+    state.apiModel = "openai/gpt-4.1"
+    XCTAssertEqual(state.selectedModel, "openai/gpt-4.1")
+    XCTAssertEqual(state.tool, "opencode")
+
+    state.selectSource(.cli)
+    XCTAssertEqual(state.tool, "codex")
+    XCTAssertEqual(state.account, "work")
+    XCTAssertNil(state.selectedModel)
+  }
 }

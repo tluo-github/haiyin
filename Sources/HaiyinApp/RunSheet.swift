@@ -13,14 +13,13 @@ struct RunSheet: View {
 
   // AI 快捷启动状态
   @State private var presetStore = PresetStore.shared
-  @State private var aiTool = "agy"
-  @State private var aiAccount = ""
+  @State private var aiChooser = AIModelChooserState()
+  private var aiTool: String { aiChooser.tool }
+  private var aiAccount: String { aiChooser.account }
   @State private var aiPrompt = ""
   @State private var aiContextPrompt = ""
   @State private var aiPresetID = ""
   @State private var showAIAdvanced = false
-  @State private var clixProfiles: [String: [Clix.Profile]] = [:]
-  @State private var profilesLoaded = false
   @FocusState private var promptFocused: Bool
 
   private var aiTools: [(id: String, name: String)] {
@@ -52,11 +51,7 @@ struct RunSheet: View {
   }
 
   private var availablePresets: [LaunchPreset] {
-    presetStore.roles(forProject: inferredProject, tool: aiTool)
-  }
-
-  private var currentProfiles: [Clix.Profile] {
-    clixProfiles[aiTool] ?? []
+    presetStore.roles(forProject: inferredProject, tool: aiChooser.source == .cli ? aiTool : "opencode")
   }
 
   private var hasContext: Bool {
@@ -145,16 +140,6 @@ struct RunSheet: View {
       presetStore.reload()
       files = request.files
       if let a = request.action { select(a) } else if let first = candidates.first { select(first) }
-      if Clix.isInstalled && !profilesLoaded {
-        DispatchQueue.global(qos: .userInitiated).async {
-          let loaded = Clix.loadProfiles()
-          DispatchQueue.main.async {
-            clixProfiles = loaded
-            profilesLoaded = true
-            syncAccountForCurrentTool()
-          }
-        }
-      }
     }
   }
 
@@ -329,31 +314,17 @@ struct RunSheet: View {
   }
 
   private func aiToolbarSection(_ a: HaiyinAction) -> some View {
-    ToolAccountBar(tools: aiTools, tool: $aiTool, account: $aiAccount, showsAccount: Clix.isInstalled) {
-      let current = Clix.defaultProfile(in: currentProfiles)
-      let name = current?.displayName(in: currentProfiles) ?? "未登录"
-      Text(current?.isDefault == false ? "\(name)（当前）" : name)
-        .help(current.map { "内部档案：\($0.name)" } ?? "当前登录")
-        .tag("")
-      ForEach(currentProfiles.filter { !$0.isDefault }) { p in
-        Text(p.displayName(in: currentProfiles))
-          .help("内部档案：\(p.name)")
-          .tag(p.name)
-      }
-      if !aiAccount.isEmpty && !currentProfiles.contains(where: { $0.name == aiAccount }) {
-        Text("未登录").help("内部档案：\(aiAccount)").tag(aiAccount)
+    AIModelChooser(state: aiChooser) { selectedSource in
+      dismiss()
+      desk.openAccounts(selectedSource)
+    } onToolChanged: { selectedTool in
+      if let cur = activePreset, !cur.supports(tool: selectedTool) {
+        aiPresetID = ""
       }
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
     .surfaceCard(radius: 10)
-    .onChange(of: aiTool) { _, newTool in
-      aiAccount = AILaunchPrefs.preferredAccount(scope: a.id, tool: newTool)
-      syncAccountForCurrentTool()
-      if let cur = activePreset, !cur.supports(tool: newTool) {
-        aiPresetID = ""
-      }
-    }
   }
 
   private func aiAdvancedSection(_ a: HaiyinAction) -> some View {
@@ -491,7 +462,10 @@ struct RunSheet: View {
           account: aiAccount.isEmpty ? nil : aiAccount,
           prompt: fullPrompt,
           preset: activePreset,
-          directory: Paths.expand(a.cwd ?? "~")
+          directory: Paths.expand(a.cwd ?? "~"),
+          model: aiChooser.selectedModel,
+          lmContext: aiChooser.lmContext,
+          lmStudioConfig: aiChooser.source == .local ? aiChooser.lmConfig : nil
         )
       }
       return a.render(files: g, values: values)
@@ -515,10 +489,17 @@ struct RunSheet: View {
 
     if a.isAI {
       let preferred = AILaunchPrefs.preferredTool(scope: a.id, fallback: a.defaultTool ?? ConfigStore.shared.config.defaultTool)
-      aiTool = aiTools.contains(where: { $0.id == preferred }) ? preferred : (aiTools.first?.id ?? "claude")
-      aiAccount = AILaunchPrefs.preferredAccount(scope: a.id, tool: aiTool)
+      aiChooser.tool = aiTools.contains(where: { $0.id == preferred }) ? preferred : (aiTools.first?.id ?? "claude")
+      aiChooser.account = AILaunchPrefs.preferredAccount(scope: a.id, tool: aiTool)
+      aiChooser.scope = a.id
+      let savedSource = AILaunchPrefs.preferredSource(scope: a.id)
+      if savedSource != .cli { aiChooser.previousCLI = (aiChooser.tool, aiChooser.account) }
+      aiChooser.source = savedSource
+      if savedSource != .cli { aiChooser.tool = "opencode" }
+      aiChooser.apiModel = AILaunchPrefs.preferredAPIModel(scope: a.id)
+      aiChooser.lmModel = AILaunchPrefs.preferredLMStudioModel(scope: a.id)
       let savedPreset = AILaunchPrefs.preferredPresetID(scope: a.id)
-      if let p = presetStore.preset(id: savedPreset), p.enabled && p.supports(tool: aiTool) {
+      if let p = presetStore.preset(id: savedPreset), p.enabled && p.supports(tool: aiChooser.source == .cli ? aiTool : "opencode") {
         aiPresetID = p.id
       } else {
         aiPresetID = ""
@@ -526,23 +507,22 @@ struct RunSheet: View {
       aiContextPrompt = a.contextPrompt ?? ""
       aiPrompt = a.prompt ?? ""
       showAIAdvanced = false
-      syncAccountForCurrentTool()
+      if aiChooser.source == .local { aiChooser.probeLMStudioModels() }
+      if aiChooser.source == .api { aiChooser.refreshAPIModels() }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
         promptFocused = true
       }
     }
   }
 
-  private func syncAccountForCurrentTool() {
-    guard profilesLoaded else { return }
-    let match = try? Clix.Profile.find(aiAccount, in: currentProfiles, allowAgyShorthand: aiTool == "agy")
-    aiAccount = match?.isDefault == false ? (match?.name ?? "") : ""
-  }
-
   private func run() {
     guard let a = action, problem == nil else { return }
     if a.isAI {
       AILaunchPrefs.save(scope: a.id, tool: aiTool, account: aiAccount, presetID: aiPresetID)
+      AILaunchPrefs.saveSource(scope: a.id, source: aiChooser.source, apiModel: aiChooser.apiModel)
+      if aiChooser.source == .local, !aiChooser.effectiveLMStudioModel.isEmpty {
+        AILaunchPrefs.saveLMStudioModel(scope: a.id, model: aiChooser.effectiveLMStudioModel)
+      }
       desk.runAI(
         a,
         files: files,
@@ -550,7 +530,10 @@ struct RunSheet: View {
         account: aiAccount.isEmpty ? nil : aiAccount,
         prompt: aiPrompt,
         contextPrompt: aiContextPrompt,
-        preset: activePreset
+        preset: activePreset,
+        model: aiChooser.selectedModel,
+        lmContext: aiChooser.lmContext,
+        lmStudioConfig: aiChooser.source == .local ? aiChooser.lmConfig : nil
       )
     } else {
       desk.run(a, files: files, values: values)
