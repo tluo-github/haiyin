@@ -429,13 +429,11 @@ struct MainView: View {
               UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
             }
           } else if opt.hasPrefix("wp=") {
-            // T159 背景图候选：wp=<图片路径>（wp=off 移除）、strength=<0.2…1>、idlehint=on|off
+            // T159 背景图候选：wp=<图片路径>（wp=off 移除）、strength=<0.2…1>
             let v = String(opt.dropFirst(3))
             UserDefaults.standard.set(v == "off" ? "" : v, forKey: Wallpaper.pathKey)
           } else if opt.hasPrefix("strength="), let v = Double(opt.dropFirst(9)) {
             UserDefaults.standard.set(v, forKey: Wallpaper.strengthKey)
-          } else if opt.hasPrefix("idlehint=") {
-            UserDefaults.standard.set(opt == "idlehint=on", forKey: Wallpaper.idleHintKey)
           } else if opt.hasPrefix("q=") {
             UserDefaults.standard.set(String(opt.dropFirst(2)), forKey: "boardPreviewQuery")
           } else if opt == "done=open" || opt == "done=closed" {

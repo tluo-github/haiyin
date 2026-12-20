@@ -2797,7 +2797,7 @@ private struct GeneralSettingsPane: View {
       HStack(alignment: .top, spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
           Text("窗口背景图").font(.callout.weight(.semibold))
-          Text("显示在会话对话区底下，左右两栏不变；没选会话时清楚显示原图。只记录路径，不复制也不上传。")
+          Text("显示在会话和群聊的消息区底下，左右两栏不变；没选会话时清楚显示原图。只记录路径，不复制也不上传。")
             .font(.caption)
             .foregroundStyle(.secondary)
         }

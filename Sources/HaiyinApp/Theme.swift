@@ -151,15 +151,13 @@ struct Themed: ViewModifier {
 }
 
 /// 主窗口自定义背景图（只存本地路径，图片原地读取，不复制不上传）
-/// T159：左栏、顶栏、右栏保持原样；只有会话对话区透明露出照片，会话页空闲时清楚显示原图。
+/// T159：左栏、顶栏、右栏保持原样；只有会话 / 群聊的消息区透明露出照片，会话页空闲时清楚显示原图。
 enum Wallpaper {
   static let pathKey = "windowBackgroundImagePath"
   /// 照片浓度（0.2…1）：越高照片越清楚，越低越接近原来的素色画布
   static let strengthKey = "windowBackgroundStrength"
-  static let defaultStrength: Double = 0.7
+  static let defaultStrength: Double = 0.75
   static let strengthRange: ClosedRange<Double> = 0.2...1
-  /// 空闲视图图下方是否显示「在左侧选择一个会话」小字（候选期开关，定稿后去掉）
-  static let idleHintKey = "windowBackgroundIdleHint"
 
   /// 两侧补底的模糊半径占源图宽度的比例
   private static let blurFraction: CGFloat = 0.06
@@ -229,7 +227,6 @@ struct WallpaperPhotoLayer: View {
   var image: NSImage
   var ambient: NSImage?
   var wash: Double
-  var bottomInset: CGFloat = 0
 
   private let feather: CGFloat = 22
 
@@ -256,7 +253,6 @@ struct WallpaperPhotoLayer: View {
               .padding(feather)
               .blur(radius: feather)
           }
-          .padding(.bottom, bottomInset)
       }
       .overlay {
         if wash > 0 {
@@ -268,7 +264,7 @@ struct WallpaperPhotoLayer: View {
   }
 }
 
-/// 会话对话区底：设了背景图就是照片层（按「照片浓度」盖一层画布色），没设就是原来的 DS.canvas。
+/// 会话 / 群聊消息区底：设了背景图就是照片层（按「照片浓度」盖一层画布色），没设就是原来的 DS.canvas。
 struct WallpaperChatBackdrop: View {
   @AppStorage(Wallpaper.pathKey) private var path = ""
   @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
@@ -283,22 +279,13 @@ struct WallpaperChatBackdrop: View {
   }
 }
 
-/// 会话页空闲（没选会话）时的详情区：完整、清楚地显示原图，不加遮罩
+/// 会话页空闲（没选会话）时的详情区：只有照片，完整、清楚地显示原图，不加遮罩
 struct WallpaperIdleView: View {
   var image: NSImage
   var ambient: NSImage?
-  var showHint: Bool
 
   var body: some View {
-    WallpaperPhotoLayer(image: image, ambient: ambient, wash: 0, bottomInset: showHint ? 34 : 0)
-      .overlay(alignment: .bottom) {
-        if showHint {
-          Text("在左侧选择一个会话")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.bottom, 14)
-        }
-      }
+    WallpaperPhotoLayer(image: image, ambient: ambient, wash: 0)
   }
 }
 
