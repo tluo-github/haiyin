@@ -151,12 +151,13 @@ struct Themed: ViewModifier {
 }
 
 /// 主窗口自定义背景图（只存本地路径，图片原地读取，不复制不上传）
-/// T159：左栏、顶栏、右栏保持原样；只有会话 / 群聊的消息区透明露出照片，会话页空闲时清楚显示原图。
+/// T162：照片铺满整个主窗口（fill、偏下对齐），会话页 / 群聊页的栏位和卡片改成窗口内毛玻璃透出照片；
+/// 会话页空闲时仍完整、清楚地显示原图（T159）。
 enum Wallpaper {
   static let pathKey = "windowBackgroundImagePath"
-  /// 照片浓度（0.2…1）：越高照片越清楚，越低越接近原来的素色画布
+  /// 照片浓度（0.2…1）：越高照片越清楚、面板越透；越低照片越淡、面板越实
   static let strengthKey = "windowBackgroundStrength"
-  static let defaultStrength: Double = 0.75
+  static let defaultStrength: Double = 0.85
   static let strengthRange: ClosedRange<Double> = 0.2...1
 
   /// 两侧补底的模糊半径占源图宽度的比例
@@ -218,15 +219,168 @@ enum Wallpaper {
     return result
   }
 
-  /// 照片上的消息卡片底：半透明，透出照片又压得住文字
-  static let cardFill = DS.surface.opacity(0.88)
+  /// 整窗照片裁切时的竖直取景：0 = 顶对齐，1 = 底对齐。这张图主体（师父和水池）在中下部
+  static let verticalBias: CGFloat = 0.85
+
+  /// 夹到合法范围的照片浓度
+  static func clampedStrength(_ s: Double) -> Double {
+    min(max(s, strengthRange.lowerBound), strengthRange.upperBound)
+  }
+
+  /// 面板材质：栏位一档、卡片比栏位实一档；浓度越高越透
+  static func material(_ level: WallpaperGlass, strength: Double) -> Material {
+    let s = clampedStrength(strength)
+    switch level {
+    case .bar:
+      return s >= 0.7 ? .ultraThinMaterial : (s >= 0.45 ? .thinMaterial : .regularMaterial)
+    case .card:
+      return s >= 0.7 ? .thinMaterial : (s >= 0.45 ? .regularMaterial : .thickMaterial)
+    case .clear, .solid:
+      return .ultraThinMaterial
+    }
+  }
+
+  /// 照片上盖的画布色浓度：浓度 1 时为 0（原图），越低照片越淡
+  static func wash(strength: Double) -> Double {
+    (1 - clampedStrength(strength)) * 0.85
+  }
 }
 
-/// 照片层：两侧用同图模糊色补满，中间完整显示（fit）原图、四边柔和渐隐；wash 是盖在上面的画布色浓度（0 = 原图）。
+/// 设了背景图时面板背景的档位（T162）
+enum WallpaperGlass {
+  /// 栏位：图标栏、会话左栏、顶栏、右侧信息栏
+  case bar
+  /// 卡片：消息卡片、输入框 / 底部状态条、思考块、文档预览
+  case card
+  /// 容器：设了图时完全透明，让下层照片或子面板的材质透出来
+  case clear
+  /// 始终实色（全局顶栏、图标栏在会话页以外的页面用）
+  case solid
+}
+
+/// 统一面板背景：没设背景图返回原来的 DS.* 实色，设了图返回对应档位的窗口内材质（不透桌面）
+struct WallpaperGlassBackground<S: Shape>: ViewModifier {
+  var level: WallpaperGlass
+  var solid: Color
+  var shape: S?
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
+
+  private var style: AnyShapeStyle {
+    guard level != .solid, Wallpaper.isActive(path) else { return AnyShapeStyle(solid) }
+    if level == .clear { return AnyShapeStyle(Color.clear) }
+    return AnyShapeStyle(Wallpaper.material(level, strength: strength))
+  }
+
+  func body(content: Content) -> some View {
+    if let shape {
+      content.background(style, in: shape)
+    } else {
+      content.background(style)
+    }
+  }
+}
+
+extension View {
+  /// 整块面板背景（铺满，含安全区，和原来的 `.background(DS.xxx)` 等价）
+  func wallpaperGlass(_ level: WallpaperGlass, solid: Color) -> some View {
+    modifier(WallpaperGlassBackground<Rectangle>(level: level, solid: solid, shape: nil))
+  }
+
+  /// 指定形状的面板背景（卡片圆角等）
+  func wallpaperGlass<S: Shape>(_ level: WallpaperGlass, solid: Color, in shape: S) -> some View {
+    modifier(WallpaperGlassBackground(level: level, solid: solid, shape: shape))
+  }
+}
+
+/// 直接落在照片上的小字（发言人名、时间戳、投递状态）：设了图时垫一块卡片材质的胶囊底，往外扩、不改布局；没设图原样
+struct WallpaperPlate: ViewModifier {
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
+
+  func body(content: Content) -> some View {
+    content.background {
+      if Wallpaper.isActive(path) {
+        Capsule()
+          .fill(Wallpaper.material(.card, strength: strength))
+          .padding(.horizontal, -7)
+          .padding(.vertical, -2.5)
+      }
+    }
+  }
+}
+
+extension View {
+  func wallpaperPlate() -> some View { modifier(WallpaperPlate()) }
+}
+
+/// 照片上的橙色状态字（working、未投递）：设了图且浅色时压深一档，免得和暖金色玻璃糊在一起；其余情况用原色
+struct WallpaperWarmText: ViewModifier {
+  var base: Color
+  var enabled = true
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+  @Environment(\.colorScheme) private var scheme
+
+  private static let deepOrange = Color(nsColor: NSColor(srgbRed: 158 / 255, green: 72 / 255, blue: 0, alpha: 1))
+
+  func body(content: Content) -> some View {
+    content.foregroundStyle(enabled && Wallpaper.isActive(path) && scheme == .light ? Self.deepOrange : base)
+  }
+}
+
+extension View {
+  /// 橙色状态字的前景色，设了背景图的浅色下自动压深
+  func wallpaperWarmText(_ base: Color = .orange, enabled: Bool = true) -> some View {
+    modifier(WallpaperWarmText(base: base, enabled: enabled))
+  }
+}
+
+/// 主窗口最底层：设了背景图就是整窗照片（fill、偏下对齐，按浓度盖画布色），没设就是原来的 DS.canvas
+struct WallpaperWindowBackdrop: View {
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
+
+  var body: some View {
+    if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
+      WallpaperPhotoLayer(image: image, wash: Wallpaper.wash(strength: strength))
+    } else {
+      DS.canvas
+    }
+  }
+}
+
+/// 整窗照片层：按 fill 铺满、竖直方向按 `Wallpaper.verticalBias` 偏下取景；wash 是盖在上面的画布色浓度（0 = 原图）。
 struct WallpaperPhotoLayer: View {
   var image: NSImage
-  var ambient: NSImage?
   var wash: Double
+
+  var body: some View {
+    GeometryReader { geo in
+      let size = image.size
+      let scale = max(geo.size.width / max(size.width, 1), geo.size.height / max(size.height, 1))
+      let w = size.width * scale
+      let h = size.height * scale
+      Image(nsImage: image)
+        .resizable()
+        .interpolation(.high)
+        .frame(width: w, height: h)
+        .offset(x: (geo.size.width - w) / 2, y: (geo.size.height - h) * Wallpaper.verticalBias)
+        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        .overlay {
+          if wash > 0 {
+            DS.canvas.opacity(min(wash, 1))
+          }
+        }
+    }
+    .clipped()
+    .allowsHitTesting(false)
+  }
+}
+
+/// 完整显示（fit）的照片层：两侧用同图模糊色补满、四边柔和渐隐。只给空闲页用。
+struct WallpaperFitLayer: View {
+  var image: NSImage
+  var ambient: NSImage?
 
   private let feather: CGFloat = 22
 
@@ -254,28 +408,17 @@ struct WallpaperPhotoLayer: View {
               .blur(radius: feather)
           }
       }
-      .overlay {
-        if wash > 0 {
-          DS.canvas.opacity(min(wash, 1))
-        }
-      }
       .clipped()
       .allowsHitTesting(false)
   }
 }
 
-/// 会话 / 群聊消息区底：设了背景图就是照片层（按「照片浓度」盖一层画布色），没设就是原来的 DS.canvas。
+/// 会话 / 群聊消息区底：设了背景图时透明（照片由窗口底层 `WallpaperWindowBackdrop` 提供），没设就是原来的 DS.canvas。
 struct WallpaperChatBackdrop: View {
   @AppStorage(Wallpaper.pathKey) private var path = ""
-  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
 
   var body: some View {
-    if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
-      let s = min(max(strength, Wallpaper.strengthRange.lowerBound), Wallpaper.strengthRange.upperBound)
-      WallpaperPhotoLayer(image: image, ambient: Wallpaper.ambientImage(path), wash: (1 - s) * 0.85)
-    } else {
-      DS.canvas
-    }
+    Wallpaper.isActive(path) ? Color.clear : DS.canvas
   }
 }
 
@@ -285,7 +428,7 @@ struct WallpaperIdleView: View {
   var ambient: NSImage?
 
   var body: some View {
-    WallpaperPhotoLayer(image: image, ambient: ambient, wash: 0)
+    WallpaperFitLayer(image: image, ambient: ambient)
   }
 }
 
