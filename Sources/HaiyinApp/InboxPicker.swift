@@ -5,16 +5,18 @@ import SwiftUI
 extension Haiyin {
   enum AISession {
     case card(String, String)
-    /// 收件续办：收件编号、技能（空串 = AI 自选）、工具、账号档案名、接续已有成员 ID（nil = 开新会话）、预期会话 ID（可选）
-    case inbox(UUID, String, String, String?, continueMember: String? = nil, continueConversationId: String? = nil, (String?) -> Void)
+    /// 收件续办：收件编号、技能（空串 = AI 自选）、工具、账号档案名、模型（T158：本地模型 `lmstudio:<id>` / API 模型 id，CLI 为 nil）、
+    /// 接续已有成员 ID（nil = 开新会话）、预期会话 ID（可选）
+    case inbox(UUID, String, String, String?, model: String? = nil, continueMember: String? = nil, continueConversationId: String? = nil,
+               (String?) -> Void)
   }
 
   func openAISession(_ session: AISession) {
     switch session {
     case let .card(command, directory):
       Terminal.run(command, in: directory)
-    case let .inbox(id, skill, agent, account, continueMember, continueConversationId, completion):
-      // 续办参数随面板一起改（T59 加了 --agent / --account，T71 加了 --continue / --conversation），优先用同一个 App 里的 haiyin
+    case let .inbox(id, skill, agent, account, model, continueMember, continueConversationId, completion):
+      // 续办参数随面板一起改（T59 加了 --agent / --account，T71 加了 --continue / --conversation，T158 加了 --model），优先用同一个 App 里的 haiyin
       let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/haiyin").path
       guard let cli = FileManager.default.isExecutableFile(atPath: bundled) ? bundled : Clix.binary else {
         completion("找不到海印命令行工具"); return
@@ -32,6 +34,9 @@ extension Haiyin {
           arguments += [skill, "--agent", agent]
           if let account, !account.isEmpty {
             arguments += ["--account", account]
+          }
+          if let model, !model.isEmpty {
+            arguments += ["--model", model]
           }
         }
         process.arguments = arguments
@@ -59,6 +64,8 @@ extension Haiyin {
   private var window: NSWindow?
   private var runningAutomatic = false
   private var previewTimer: Timer?
+  /// 当前面板的选 AI 状态（T158，预览指令 `local` / `api` / `cli` 用它切来源）
+  private var chooser: AIModelChooserState?
 
   func restore() {
     if let cmdFile = ProcessInfo.processInfo.environment["HAIYIN_INBOX_PREVIEW_CMD"], !cmdFile.isEmpty {
@@ -109,8 +116,9 @@ extension Haiyin {
       }
       let agent = memory?.agent ?? manifest.agent ?? "claude"
       let account = memory?.account
+      let model = agent == "opencode" ? memory?.model : nil
       let skill = memory?.skill ?? ""
-      Haiyin.shared.openAISession(.inbox(request.id, skill, agent, account) { [weak self] error in
+      Haiyin.shared.openAISession(.inbox(request.id, skill, agent, account, model: model) { [weak self] error in
         guard let self else { return }
         self.runningAutomatic = false
         if let error {
@@ -134,7 +142,10 @@ extension Haiyin {
     previewAccountEmails: [String: String]? = nil
   ) {
     let manifest = request.manifest
+    let state = AIModelChooserState()
+    chooser = state
     let view = InboxPickerView(
+      aiChooser: state,
       request: request,
       manifest: manifest,
       directory: manifest.directory,
@@ -166,6 +177,7 @@ extension Haiyin {
     try? FileManager.default.removeItem(at: request.url(.accepted, in: store))
     window?.close()
     window = nil
+    chooser = nil
     showNext()
   }
 
@@ -263,11 +275,14 @@ extension Haiyin {
       "agy|work": "bob@example.com",
       "codex|dev": "dev@example.com",
     ]
+    // 预览指令含 `new` 时开局就选「开新会话」，看得到选 AI 区
+    let initialCmd = (try? String(contentsOfFile: commandFile, encoding: .utf8)) ?? ""
+    let forceNew = initialCmd.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").contains("new")
     showPanel(
       for: request,
       memory: nil,
       initialFailure: nil,
-      forceNewSession: false,
+      forceNewSession: forceNew,
       previewListing: listing,
       previewAccountEmails: emailMap
     )
@@ -277,20 +292,25 @@ extension Haiyin {
       let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !cmd.isEmpty, cmd != lastCmd else { return }
       lastCmd = cmd
+      // 可用「:」组合，如 `dark:local`（主题 + 选 AI 来源）
       Task { @MainActor in
-        switch cmd {
-        case "light":
-          UserDefaults.standard.set(Theme.light.rawValue, forKey: Theme.key)
-          Theme.apply(.light)
-          self?.window?.makeKeyAndOrderFront(nil)
-        case "dark":
-          UserDefaults.standard.set(Theme.dark.rawValue, forKey: Theme.key)
-          Theme.apply(.dark)
-          self?.window?.makeKeyAndOrderFront(nil)
-        case "quit":
-          NSApp.terminate(nil)
-        default:
-          break
+        for part in cmd.split(separator: ":").map(String.init) {
+          switch part {
+          case "light":
+            UserDefaults.standard.set(Theme.light.rawValue, forKey: Theme.key)
+            Theme.apply(.light)
+            self?.window?.makeKeyAndOrderFront(nil)
+          case "dark":
+            UserDefaults.standard.set(Theme.dark.rawValue, forKey: Theme.key)
+            Theme.apply(.dark)
+            self?.window?.makeKeyAndOrderFront(nil)
+          case "cli", "local", "api":
+            if let source = ModelSource(rawValue: part) { self?.chooser?.selectSource(source) }
+          case "quit":
+            NSApp.terminate(nil)
+          default:
+            break
+          }
         }
       }
     }
@@ -384,6 +404,8 @@ private enum DeliveryTarget: Hashable {
 }
 
 private struct InboxPickerView: View {
+  /// T158：选 AI 区与新建会话共用 `AIModelChooser`（CLI 账号 / 本地模型 / API）
+  let aiChooser: AIModelChooserState
   let request: InboxRequest
   let manifest: InboxManifest
   let directory: URL
@@ -402,15 +424,26 @@ private struct InboxPickerView: View {
   @State private var accountEmails = [String: String]()
 
   @State private var agents = [InboxAgentRow]()
-  @State private var agentID: String?
   @State private var cards = [HaiyinAction]()
   @State private var skillsByAgent = [String: [SkillLinks.SkillLinkStatus]]()
   @State private var selection = ""
   @State private var busy = false
   @State private var failure: String?
 
-  private var chosen: InboxAgentRow? { agents.first { $0.id == agentID } }
-  private var skills: [SkillLinks.SkillLinkStatus] { skillsByAgent[chosen?.option.agent ?? ""] ?? [] }
+  /// 收件面板是独立窗口，没注入 Collab 环境，直接用单例给选 AI 组件
+  private let collab = Collab.shared
+  private static let prefsScope = "inbox"
+
+  /// CLI 来源下当前工具 + 账号胶囊对应的额度行；本地模型 / API 为 nil
+  private var chosen: InboxAgentRow? {
+    guard aiChooser.source == .cli else { return nil }
+    let rows = agents.filter { $0.option.agent == aiChooser.tool }
+    if !aiChooser.account.isEmpty { return rows.first { $0.option.account == aiChooser.account } }
+    // 空串 = 当前登录（isDefault 档案或「（当前）」胶囊）
+    let current = collab.defaultAccount(for: aiChooser.tool)?.name
+    return rows.first { current != nil && $0.option.account == current } ?? rows.first { $0.option.account == nil }
+  }
+  private var skills: [SkillLinks.SkillLinkStatus] { skillsByAgent[aiChooser.tool] ?? [] }
   private var selectedCandidate: InboxSessionCandidate? {
     guard case let .existing(id) = target else { return nil }
     return listing.all.first { $0.memberId == id }
@@ -621,7 +654,7 @@ private struct InboxPickerView: View {
         VStack(alignment: .leading, spacing: 2) {
           Text("开新会话")
             .font(.body.weight(.semibold))
-          Text("选技能、AI 工具和账号，在新标签开始处理")
+          Text("选技能和 AI（CLI 账号 / 本地模型 / API），在新标签开始处理")
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -782,30 +815,42 @@ private struct InboxPickerView: View {
       }
       .frame(height: min(240, CGFloat(1 + cards.count + skills.count) * 70 + (cards.isEmpty ? 0 : 24) + (skills.isEmpty ? 0 : 24)))
 
-      // T59：工具 + 账号放在技能下面，和「交给 AI 处理」同一个组件
+      // T59：工具 + 账号放在技能下面；T158 起与新建会话共用 `AIModelChooser`（多了本地模型 / API 来源）
       VStack(alignment: .leading, spacing: 8) {
-        if agents.isEmpty {
-          Text("没找到已安装的 AI 工具").foregroundStyle(.secondary)
-        } else {
-          ToolAccountBar(tools: tools, tool: toolBinding, account: accountBinding) {
-            ForEach(agents.filter { $0.option.agent == chosen?.option.agent }) { item in
-              Text(menuTitle(item)).help(item.info?.tooltip ?? item.error ?? "").tag(item.id)
-            }
-          }
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if let chosen {
-              Text(detail(chosen)).font(.caption.monospacedDigit()).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(chosen.option.exhausted ? DS.quotaCritical : .secondary)
-                .help(chosen.info?.tooltip ?? chosen.error ?? "")
-            }
-            Spacer(minLength: 8)
-            if let updated = agents.compactMap(\.updatedAt).max() {
-              Text("额度更新于 " + Self.ago(updated, now: LiveQuota.shared.checkedAt))
-                .font(.caption).foregroundStyle(.tertiary).fixedSize()
-                .help("和「账号与模型源」页同一份本地数据，这里不联网刷新；要刷新请去「账号与模型源」页")
+        AIModelChooser(state: aiChooser, disabled: busy) { source in
+          Haiyin.shared.openAccounts(source)
+        } onToolChanged: { tool in
+          // 切工具时选这个工具下剩余最多的账号（不看记忆）；切回 CLI 时组件随后会还原离开前的账号
+          guard aiChooser.source == .cli,
+                let pick = InboxAgentOption.defaultChoice(agents.map(\.option).filter { $0.agent == tool }, memory: nil, preferred: tool)
+          else { return }
+          aiChooser.account = chipName(pick)
+        }
+        .environment(collab)
+        if aiChooser.source == .cli {
+          if agents.isEmpty {
+            Text("没找到已安装的 AI 工具").font(.callout).foregroundStyle(.secondary)
+          } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              if let chosen {
+                Text(detail(chosen)).font(.caption.monospacedDigit()).lineLimit(1).truncationMode(.tail)
+                  .foregroundStyle(chosen.option.exhausted ? DS.quotaCritical : .secondary)
+                  .help(chosen.info?.tooltip ?? chosen.error ?? "")
+              }
+              Spacer(minLength: 8)
+              if let updated = agents.compactMap(\.updatedAt).max() {
+                Text("额度更新于 " + Self.ago(updated, now: LiveQuota.shared.checkedAt))
+                  .font(.caption).foregroundStyle(.tertiary).fixedSize()
+                  .help("和「账号与模型源」页同一份本地数据，这里不联网刷新；要刷新请去「账号与模型源」页")
+              }
             }
           }
         }
+      }
+      .onChange(of: aiChooser.tool) { _, _ in validateSelection() }
+      .onChange(of: collab.clixProfiles[aiChooser.tool] ?? []) { _, _ in
+        // 档案读回来之后把账号对回胶囊名（isDefault 档案的胶囊名是空串）
+        if let chosen { aiChooser.account = chipName(chosen.option) }
       }
       .padding(.horizontal, 12).padding(.vertical, 10)
       .surfaceCard(radius: 10)
@@ -820,11 +865,12 @@ private struct InboxPickerView: View {
         Text("只发本次新增消息和附件，不让 AI 重读旧内容。")
           .font(.caption)
           .foregroundStyle(.secondary)
-      } else if chosen?.option.exhausted == true {
+      } else if aiChooser.source == .cli, chosen?.option.exhausted == true {
         Label("这个账号额度已用尽，会话可能一开就报错", systemImage: "exclamationmark.triangle.fill")
           .font(.caption).foregroundStyle(DS.quotaCritical)
       } else {
-        Text("海印会记住这个聊天选的 AI、账号和技能。").font(.caption).foregroundStyle(.secondary)
+        Text(aiChooser.source == .cli ? "海印会记住这个聊天选的 AI、账号和技能。" : "海印会记住这个聊天选的 AI、模型和技能。")
+          .font(.caption).foregroundStyle(.secondary)
       }
       Spacer()
       Button("取消", action: finish).keyboardShortcut(.cancelAction)
@@ -844,7 +890,9 @@ private struct InboxPickerView: View {
 
   private var isPrimaryDisabled: Bool {
     if selectedCandidate != nil { return false }
-    return chosen == nil
+    // 本地模型没就绪 / API 没选模型时禁用（与新建会话一致）；CLI 要求工具在本机装了
+    guard aiChooser.canLaunch else { return true }
+    return aiChooser.source == .cli && !agents.contains { $0.option.agent == aiChooser.tool }
   }
 
   private func submit() {
@@ -874,9 +922,15 @@ private struct InboxPickerView: View {
       )
       return
     }
-    guard let chosen else { return }
+    guard !isPrimaryDisabled else { return }
+    let account = aiChooser.source == .cli
+      ? (chosen?.option.account ?? (aiChooser.account.isEmpty ? nil : aiChooser.account))
+      : nil
+    if aiChooser.source == .local {
+      AILaunchPrefs.saveLMStudioModel(scope: Self.prefsScope, model: aiChooser.effectiveLMStudioModel)
+    }
     busy = true
-    Haiyin.shared.openAISession(.inbox(request.id, selection, chosen.option.agent, chosen.option.account) { error in
+    Haiyin.shared.openAISession(.inbox(request.id, selection, aiChooser.tool, account, model: aiChooser.selectedModel) { error in
       busy = false
       failure = error
       if error == nil { finish() }
@@ -890,10 +944,9 @@ private struct InboxPickerView: View {
     LiveQuota.shared.reloadNow()
     agents = InboxAgentRow.load()
     accountEmails = previewAccountEmails ?? InboxAgentRow.accountDisplayMap()
-    for tool in InboxAgentRow.order { skillsByAgent[tool.rawValue] = InboxResolver.installed(tool.rawValue) }
+    for tool in InboxAgentRow.order.map(\.rawValue) + ["opencode"] { skillsByAgent[tool] = InboxResolver.installed(tool) }
     cards = InboxResolver.availableCards(for: manifest.files, memorySkill: memory?.skill)
-    let pick = InboxAgentOption.defaultChoice(agents.map(\.option), memory: memory, preferred: manifest.agent)
-    choose(pick?.id)
+    setupChooser()
     let validSelections = Set(skills.map(\.name))
       .union(cards.map { CardStore.inboxSelection(forCardID: $0.id) })
     selection = [manifest.skillHint, memory?.skill].compactMap { $0 }.first { validSelections.contains($0) } ?? ""
@@ -963,8 +1016,37 @@ private struct InboxPickerView: View {
     }
   }
 
-  private func choose(_ id: String?) {
-    agentID = id
+  /// 选 AI 初值：CLI 按额度 + 本聊天记忆选工具和账号；记忆是 opencode 时再切到本地模型 / API 并恢复模型
+  private func setupChooser() {
+    aiChooser.scope = Self.prefsScope
+    aiChooser.lmConfig = AccountManager.lmStudioConfig()
+    aiChooser.openCodeInstalled = ModelRunner.openCode != nil
+    aiChooser.source = .cli
+    aiChooser.previousCLI = nil
+    let pick = InboxAgentOption.defaultChoice(agents.map(\.option), memory: memory, preferred: manifest.agent)
+    aiChooser.tool = pick?.agent ?? AIModelChooser.installedTools.first?.id ?? "claude"
+    aiChooser.account = pick.map(chipName) ?? ""
+    if memory?.agent == "opencode" {
+      let rememberedModel = memory?.model ?? ""
+      if let id = LMStudioConfig.parseModelID(rememberedModel) {
+        aiChooser.selectSource(.local)
+        aiChooser.lmModel = id
+      } else {
+        if !rememberedModel.isEmpty { aiChooser.apiModel = rememberedModel }
+        aiChooser.selectSource(.api)
+      }
+    }
+  }
+
+  /// 额度行的档案名 → `AIModelChooser` 账号胶囊名（isDefault 档案、没有档案的「默认登录」都是空串）
+  private func chipName(_ option: InboxAgentOption) -> String {
+    guard let account = option.account else { return "" }
+    let profile = (collab.clixProfiles[option.agent] ?? []).first { $0.name == account }
+    return profile?.isDefault == true ? "" : account
+  }
+
+  /// 换工具后技能列表跟着变，选中的技能不在新列表里就改回「让 AI 自己选」（卡片不受影响）
+  private func validateSelection() {
     if !selection.isEmpty,
        CardStore.parseInboxCardID(selection) == nil,
        !skills.contains(where: { $0.name == selection }) {
@@ -1011,37 +1093,6 @@ private struct InboxPickerView: View {
     md.locale = Locale(identifier: "zh_CN")
     md.dateFormat = "M月d日 HH:mm"
     return md.string(from: date)
-  }
-
-  private var tools: [(id: String, name: String)] {
-    InboxAgentRow.order.map(\.rawValue).filter { tool in agents.contains { $0.option.agent == tool } }
-      .map { ($0, $0 == "claude" ? "Claude" : $0 == "agy" ? "agy" : "Codex") }
-  }
-
-  /// 切工具时选这个工具下剩余最多的账号（不看记忆）
-  private var toolBinding: Binding<String> {
-    Binding(get: { chosen?.option.agent ?? "" }, set: { tool in
-      guard tool != chosen?.option.agent else { return }
-      let pick = InboxAgentOption.defaultChoice(agents.map(\.option).filter { $0.agent == tool }, memory: nil, preferred: tool)
-      choose(pick?.id)
-    })
-  }
-
-  private var accountBinding: Binding<String> {
-    Binding(get: { agentID ?? "" }, set: { choose($0) })
-  }
-
-  /// 下拉菜单里一项：「⚠️ alice@example.com · 本周 97% · 额度用尽」
-  private func menuTitle(_ item: InboxAgentRow) -> String {
-    let name = item.title.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
-    var parts = [name]
-    if let week = item.windows.first(where: { $0.kind == .week }) ?? item.windows.max(by: { $0.usedPercent < $1.usedPercent }) {
-      parts.append("\(week.displayTitle) \(week.estimated ? "≈" : "")\(QuotaInfo.percent(week.usedPercent))%")
-    }
-    if item.option.exhausted { parts.append("额度用尽") }
-    else if item.windows.isEmpty { parts.append(item.option.failed ? "额度未知（查询出错）" : "额度未知") }
-    if memory.map({ item.option.matches(agent: $0.agent, account: $0.account) }) == true { parts.append("上次用") }
-    return (item.option.exhausted ? "⚠️ " : "") + parts.joined(separator: " · ")
   }
 
   /// 「5 小时 14% · 14:10 重置　本周 29% · 本周日 03:00 重置」；用尽时把恢复时间放最前
