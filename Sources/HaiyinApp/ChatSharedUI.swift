@@ -355,6 +355,7 @@ struct TimeSeparator: View {
       Text(text)
         .font(.system(size: 10.5).monospacedDigit())
         .foregroundStyle(.tertiary)
+        .wallpaperPlate()
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
       Spacer()

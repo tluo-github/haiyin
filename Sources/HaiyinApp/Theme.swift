@@ -227,10 +227,11 @@ enum Wallpaper {
     min(max(s, strengthRange.lowerBound), strengthRange.upperBound)
   }
 
-  /// 对话区里卡片的材质：浓度越高越透
-  static func cardMaterial(strength: Double) -> Material {
-    let s = clampedStrength(strength)
-    return s >= 0.7 ? .thinMaterial : (s >= 0.45 ? .regularMaterial : .thickMaterial)
+  /// 对话区里卡片底色的不透明度（无模糊）：浓度 0.2 → 0.9，默认 0.85 → 浅色 0.55 / 暗夜 0.6，线性插值，浓度 1 时再透一点
+  static func cardOpacity(strength: Double, dark: Bool) -> Double {
+    let t = (clampedStrength(strength) - strengthRange.lowerBound) / (defaultStrength - strengthRange.lowerBound)
+    let low = dark ? 0.6 : 0.55
+    return 0.9 - t * (0.9 - low)
   }
 
   /// 照片上盖的画布色浓度：浓度 1 时为 0（原图），越低照片越淡
@@ -239,16 +240,17 @@ enum Wallpaper {
   }
 }
 
-/// 对话区里的卡片背景（消息卡片、输入框 / 底部状态条、思考块、导出提示）：没设背景图是原来的 DS.* 实色，设了图是卡片材质（不透桌面）
+/// 对话区里的卡片背景（消息卡片、输入框 / 底部状态条、思考块、导出提示）：没设背景图是原来的 DS.* 实色，设了图是同色半透明（不模糊，照片透出来）
 struct WallpaperCardBackground<S: Shape>: ViewModifier {
   var solid: Color
   var shape: S
   @AppStorage(Wallpaper.pathKey) private var path = ""
   @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
+  @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
     if Wallpaper.isActive(path) {
-      content.background(Wallpaper.cardMaterial(strength: strength), in: shape)
+      content.background(solid.opacity(Wallpaper.cardOpacity(strength: strength, dark: scheme == .dark)), in: shape)
     } else {
       content.background(solid, in: shape)
     }
@@ -265,16 +267,17 @@ extension View {
 /// 只剩卡片一档，保留调用处的 `.card` 写法
 enum WallpaperGlass { case card }
 
-/// 直接落在照片上的小字（发言人名、时间戳、投递状态）：设了图时垫一块卡片材质的胶囊底，往外扩、不改布局；没设图原样
+/// 直接落在照片上的小字（发言人名、时间戳、投递状态）：设了图时垫一块半透明胶囊底（不模糊），往外扩、不改布局；没设图原样
 struct WallpaperPlate: ViewModifier {
   @AppStorage(Wallpaper.pathKey) private var path = ""
   @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
+  @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
     content.background {
       if Wallpaper.isActive(path) {
         Capsule()
-          .fill(Wallpaper.cardMaterial(strength: strength))
+          .fill(DS.surface.opacity(Wallpaper.cardOpacity(strength: strength, dark: scheme == .dark)))
           .padding(.horizontal, -7)
           .padding(.vertical, -2.5)
       }
