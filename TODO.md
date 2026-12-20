@@ -7,5 +7,5 @@
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
 | T159 | 窗口背景图：干活时氛围光、空闲时清楚显示（`docs/tasks/T159.md`，续 `wip/T159-wallpaper`） | claude | 进行中 |
-| T158 | 收件面板选 AI 与新建会话统一（规格待 T157 合并后写） | claude | 待 T157 合并 |
-| T160 | 主账号退出登录 + AI 工具停用开关（`docs/tasks/T160.md`） | claude | 待 T157 合并 |
+| T158 | 收件面板选 AI 与新建会话统一（`docs/tasks/T158.md`） | claude | 进行中 |
+| T160 | 主账号退出登录 + AI 工具停用开关（`docs/tasks/T160.md`） | claude | 进行中 |
