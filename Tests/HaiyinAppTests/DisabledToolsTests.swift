@@ -1,3 +1,4 @@
+import AccountCore
 import XCTest
 @testable import HaiyinApp
 
@@ -14,6 +15,13 @@ final class DisabledToolsTests: XCTestCase {
     XCTAssertEqual(LaunchPreset.availableTools(installed: [], disabled: ["codex"]).map(\.id), ["claude", "agy"])
     XCTAssertTrue(LaunchPreset.availableTools(installed: ["claude"], disabled: ["claude"]).isEmpty,
                   "装了的都停用时为空，不能兜底把停用的工具又放回来")
+  }
+
+  func testInboxListSkipsDisabledTools() {
+    let all: Set<AccountTool> = [.claude, .agy, .codex]
+    XCTAssertEqual(InboxAgentRow.listedTools(installed: all, disabled: []), [.claude, .agy, .codex])
+    XCTAssertEqual(InboxAgentRow.listedTools(installed: all, disabled: ["codex"]), [.claude, .agy])
+    XCTAssertEqual(InboxAgentRow.listedTools(installed: [.codex, .claude], disabled: ["claude"]), [.codex])
   }
 
   func testOpenCodeDisabledHidesLocalAndAPISources() {
