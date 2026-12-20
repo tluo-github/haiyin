@@ -299,9 +299,15 @@ enum AILaunchPrefs {
     defaults.string(forKey: apiModelKey(scope)) ?? ""
   }
 
+  /// 记住来源；API 来源顺带记住模型（本地模型走 `saveLMStudioModel`）
   static func saveSource(scope: String, source: ModelSource, apiModel: String) {
     defaults.set(source.rawValue, forKey: sourceKey(scope))
     if source == .api, !apiModel.isEmpty { defaults.set(apiModel, forKey: apiModelKey(scope)) }
+  }
+
+  /// 只记角色预设（本地模型 / API 来源时用，不把 opencode 记成偏好工具）
+  static func savePresetID(scope: String, presetID: String) {
+    defaults.set(presetID, forKey: presetKey(scope))
   }
 
   static func preferredTool(scope: String, fallback: String?) -> String {

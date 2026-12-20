@@ -1,3 +1,4 @@
+import AccountCore
 import HaiyinCore
 import SwiftUI
 
@@ -14,6 +15,8 @@ struct RunSheet: View {
   // AI 快捷启动状态
   @State private var presetStore = PresetStore.shared
   @State private var aiChooser = AIModelChooserState()
+  // MainView 的 sheet 没注入 Collab 环境，这里直接用单例给选 AI 组件
+  private let collab = Collab.shared
   private var aiTool: String { aiChooser.tool }
   private var aiAccount: String { aiChooser.account }
   @State private var aiPrompt = ""
@@ -21,12 +24,6 @@ struct RunSheet: View {
   @State private var aiPresetID = ""
   @State private var showAIAdvanced = false
   @FocusState private var promptFocused: Bool
-
-  private var aiTools: [(id: String, name: String)] {
-    let installed = LaunchPreset.installedTools.map { ($0.id, $0.id == "claude" ? "Claude" : $0.id == "agy" ? "agy" : "Codex") }
-    if !installed.isEmpty { return installed }
-    return [("claude", "Claude"), ("agy", "agy"), ("codex", "Codex")]
-  }
 
   private var candidates: [HaiyinAction] {
     files.isEmpty ? desk.actions : desk.actions.filter { $0.accepts(files) }
@@ -51,7 +48,16 @@ struct RunSheet: View {
   }
 
   private var availablePresets: [LaunchPreset] {
-    presetStore.roles(forProject: inferredProject, tool: aiChooser.source == .cli ? aiTool : "opencode")
+    presetStore.roles(forProject: inferredProject, tool: aiTool)
+  }
+
+  private var aiProblem: String? {
+    guard action?.isAI == true, !aiChooser.canLaunch else { return nil }
+    switch aiChooser.source {
+    case .cli: return nil
+    case .local: return aiChooser.lmProbing ? "正在读取本地模型…" : "还没有可用的本地模型"
+    case .api: return aiChooser.loadingModels ? "正在读取 API 模型…" : "还没选 API 模型"
+    }
   }
 
   private var hasContext: Bool {
@@ -60,9 +66,11 @@ struct RunSheet: View {
 
   private var sheetHeight: CGFloat {
     guard let a = action, a.isAI else { return 560 }
-    if showAIAdvanced { return 610 }
+    // 选 AI 组件比原来一行的工具账号条高：CLI 多出工具胶囊与账号胶囊，本地模型 / API 多出模型行
+    let chooserExtra: CGFloat = aiChooser.source == .cli ? 60 : 20
+    if showAIAdvanced { return 610 + chooserExtra }
     let base: CGFloat = (!files.isEmpty || a.supportsFiles) ? 465 : 395
-    return base
+    return base + chooserExtra
   }
 
   private var problem: String? {
@@ -71,6 +79,7 @@ struct RunSheet: View {
     if a.supportsFiles && !files.isEmpty && !a.accepts(files) {
       return "这个动作不接受这些文件（只接受 \(a.tags.joined(separator: "、"))）"
     }
+    if let aiProblem { return aiProblem }
     if !a.isAI {
       for p in a.params ?? [] where p.required == true && (values[p.key] ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
         return "“\(p.label)”还没填"
@@ -322,9 +331,16 @@ struct RunSheet: View {
         aiPresetID = ""
       }
     }
+    .environment(collab)
     .padding(.horizontal, 12)
     .padding(.vertical, 10)
     .surfaceCard(radius: 10)
+    .onChange(of: collab.clixProfiles[aiTool] ?? []) { _, profiles in
+      // 档案读回来之后再按偏好对一次账号（与新建会话一致）
+      if aiChooser.source == .cli && aiAccount.isEmpty && !profiles.isEmpty && !profiles.contains(where: \.isDefault) {
+        aiChooser.restoreAccount(in: collab)
+      }
+    }
   }
 
   private func aiAdvancedSection(_ a: HaiyinAction) -> some View {
@@ -465,7 +481,7 @@ struct RunSheet: View {
           directory: Paths.expand(a.cwd ?? "~"),
           model: aiChooser.selectedModel,
           lmContext: aiChooser.lmContext,
-          lmStudioConfig: aiChooser.source == .local ? aiChooser.lmConfig : nil
+          lmStudioConfig: aiChooser.launchLMStudioConfig
         )
       }
       return a.render(files: g, values: values)
@@ -488,18 +504,24 @@ struct RunSheet: View {
     values = v
 
     if a.isAI {
+      // 先按 CLI 恢复上次的工具与账号，再按技能 / 卡片记住的来源切过去（切回 CLI 时还能还原）
+      let installed = AIModelChooser.installedTools
       let preferred = AILaunchPrefs.preferredTool(scope: a.id, fallback: a.defaultTool ?? ConfigStore.shared.config.defaultTool)
-      aiChooser.tool = aiTools.contains(where: { $0.id == preferred }) ? preferred : (aiTools.first?.id ?? "claude")
-      aiChooser.account = AILaunchPrefs.preferredAccount(scope: a.id, tool: aiTool)
       aiChooser.scope = a.id
-      let savedSource = AILaunchPrefs.preferredSource(scope: a.id)
-      if savedSource != .cli { aiChooser.previousCLI = (aiChooser.tool, aiChooser.account) }
-      aiChooser.source = savedSource
-      if savedSource != .cli { aiChooser.tool = "opencode" }
-      aiChooser.apiModel = AILaunchPrefs.preferredAPIModel(scope: a.id)
-      aiChooser.lmModel = AILaunchPrefs.preferredLMStudioModel(scope: a.id)
+      aiChooser.lmConfig = AccountManager.lmStudioConfig()
+      aiChooser.openCodeInstalled = ModelRunner.openCode != nil
+      aiChooser.source = .cli
+      aiChooser.previousCLI = nil
+      aiChooser.tool = installed.contains(where: { $0.id == preferred }) ? preferred : (installed.first?.id ?? "claude")
+      aiChooser.restoreAccount(in: collab)
+      let savedSource = desk.previewRunSource ?? AILaunchPrefs.preferredSource(scope: a.id)
+      if savedSource == .api {
+        let savedAPIModel = AILaunchPrefs.preferredAPIModel(scope: a.id)
+        if !savedAPIModel.isEmpty { aiChooser.apiModel = savedAPIModel }
+      }
+      aiChooser.selectSource(savedSource)
       let savedPreset = AILaunchPrefs.preferredPresetID(scope: a.id)
-      if let p = presetStore.preset(id: savedPreset), p.enabled && p.supports(tool: aiChooser.source == .cli ? aiTool : "opencode") {
+      if let p = presetStore.preset(id: savedPreset), p.enabled && p.supports(tool: aiTool) {
         aiPresetID = p.id
       } else {
         aiPresetID = ""
@@ -507,8 +529,6 @@ struct RunSheet: View {
       aiContextPrompt = a.contextPrompt ?? ""
       aiPrompt = a.prompt ?? ""
       showAIAdvanced = false
-      if aiChooser.source == .local { aiChooser.probeLMStudioModels() }
-      if aiChooser.source == .api { aiChooser.refreshAPIModels() }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
         promptFocused = true
       }
@@ -518,7 +538,11 @@ struct RunSheet: View {
   private func run() {
     guard let a = action, problem == nil else { return }
     if a.isAI {
-      AILaunchPrefs.save(scope: a.id, tool: aiTool, account: aiAccount, presetID: aiPresetID)
+      if aiChooser.source == .cli {
+        AILaunchPrefs.save(scope: a.id, tool: aiTool, account: aiAccount, presetID: aiPresetID)
+      } else {
+        AILaunchPrefs.savePresetID(scope: a.id, presetID: aiPresetID)
+      }
       AILaunchPrefs.saveSource(scope: a.id, source: aiChooser.source, apiModel: aiChooser.apiModel)
       if aiChooser.source == .local, !aiChooser.effectiveLMStudioModel.isEmpty {
         AILaunchPrefs.saveLMStudioModel(scope: a.id, model: aiChooser.effectiveLMStudioModel)
@@ -533,7 +557,7 @@ struct RunSheet: View {
         preset: activePreset,
         model: aiChooser.selectedModel,
         lmContext: aiChooser.lmContext,
-        lmStudioConfig: aiChooser.source == .local ? aiChooser.lmConfig : nil
+        lmStudioConfig: aiChooser.launchLMStudioConfig
       )
     } else {
       desk.run(a, files: files, values: values)

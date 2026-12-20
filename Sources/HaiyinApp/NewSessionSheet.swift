@@ -92,17 +92,7 @@ struct NewSessionSheet: View {
   private var tool: String { aiChooser.tool }
   private var account: String { aiChooser.account }
   private var source: ModelSource { aiChooser.source }
-  private var previousCLI: (tool: String, account: String)? { aiChooser.previousCLI }
   private var openCodeInstalled: Bool { aiChooser.openCodeInstalled }
-  private var apiModels: [String] { aiChooser.apiModels }
-  private var apiModel: String { aiChooser.apiModel }
-  private var loadingModels: Bool { aiChooser.loadingModels }
-  private var modelError: String? { aiChooser.modelError }
-  private var lmConfig: LMStudioConfig { aiChooser.lmConfig }
-  private var lmProbe: LMStudioProbeResult? { aiChooser.lmProbe }
-  private var lmModels: [String] { aiChooser.lmModels }
-  private var lmModel: String { aiChooser.lmModel }
-  private var lmProbing: Bool { aiChooser.lmProbing }
   @State private var selectedPresetId = "" // "" 表示「自由对话」（一字不加）
   @State private var taskPrompt = ""
   @State private var attachedFiles: [String] = []
@@ -144,15 +134,7 @@ struct NewSessionSheet: View {
     }
   }
 
-  private var installedTools: [(id: String, name: String, icon: String)] {
-    let list = LaunchPreset.installedTools
-    if !list.isEmpty { return list }
-    return [
-      ("claude", "Claude", "sparkles"),
-      ("agy", "agy", "wand.and.stars"),
-      ("codex", "Codex", "chevron.left.forwardslash.chevron.right"),
-    ]
-  }
+  private var installedTools: [(id: String, name: String, icon: String)] { AIModelChooser.installedTools }
 
   private var validPath: Bool {
     !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -260,47 +242,20 @@ struct NewSessionSheet: View {
     collab.clixProfiles[tool] ?? []
   }
 
-  /// 当列表里没有 isDefault 档案（如 agy）时，若当前登录账号的邮箱已在档案列表中，
-  /// 返回列表中对应的那个档案（由它承担「（当前）」标记，不再单独画一个重复胶囊）。
+  /// 已搬进共用组件，保留转发给既有测试与调用方
   static func mergedCurrentProfile(
     in profiles: [Clix.Profile],
     current: Clix.Profile?
   ) -> Clix.Profile? {
-    guard !profiles.contains(where: \.isDefault), let current else { return nil }
-    guard let email = current.loginEmail else {
-      return profiles.first { $0.name == current.name }
-    }
-    if let exact = profiles.first(where: {
-      $0.name == current.name && $0.loginEmail?.caseInsensitiveCompare(email) == .orderedSame
-    }) {
-      return exact
-    }
-    return profiles.first { $0.loginEmail?.caseInsensitiveCompare(email) == .orderedSame }
-  }
-
-  private struct AccountQuotaDisplay {
-    let text: String
-    let tooltip: String
-    let level: QuotaLevel
-
-    var color: Color {
-      switch level {
-      case .critical: DS.quotaCritical
-      case .warning: DS.quotaWarning
-      case .normal: .secondary
-      }
-    }
+    AIModelChooser.mergedCurrentProfile(in: profiles, current: current)
   }
 
   private var selectedModel: String? { aiChooser.selectedModel }
   private var effectiveLMStudioModel: String { aiChooser.effectiveLMStudioModel }
 
   private func restoreAccount(scope: String) {
-    guard source == .cli else { aiChooser.account = ""; return }
-    let saved = AILaunchPrefs.preferredAccount(scope: scope, tool: tool)
-    let profile = try? Clix.Profile.find(saved, in: accountProfiles, allowAgyShorthand: tool == "agy")
-    let selected = profile ?? collab.defaultAccount(for: tool)
-    aiChooser.account = selected?.isDefault == false ? (selected?.name ?? "") : ""
+    aiChooser.scope = scope
+    aiChooser.restoreAccount(profiles: accountProfiles, current: collab.defaultAccount(for: tool))
   }
 
   private var finalExtraPrompt: String? {
@@ -318,7 +273,7 @@ struct NewSessionSheet: View {
     let acc = account.isEmpty ? nil : account
     let targetDir = effectiveDir
     let launchModel = selectedModel
-    let lmCtx = aiChooser.source == .local ? lmProbe?.contextLength(for: effectiveLMStudioModel) : nil
+    let lmCtx = aiChooser.lmContext
     if activePreset == nil && !rulesTouched {
       return Clix.promptLaunchCommand(
         tool: tool,
@@ -328,7 +283,7 @@ struct NewSessionSheet: View {
         directory: targetDir,
         model: launchModel,
         lmContext: lmCtx,
-        lmStudioConfig: lmConfig
+        lmStudioConfig: aiChooser.lmConfig
       )
     }
     var effective = activePreset ?? LaunchPreset(
@@ -357,7 +312,7 @@ struct NewSessionSheet: View {
       directory: targetDir,
       model: launchModel,
       lmContext: lmCtx,
-      lmStudioConfig: lmConfig
+      lmStudioConfig: aiChooser.lmConfig
     )
   }
 
@@ -1051,24 +1006,6 @@ struct NewSessionSheet: View {
 
   // MARK: - 辅助逻辑
 
-  private func shortToolName(_ id: String) -> String {
-    switch id {
-    case "claude": "Claude"
-    case "agy": "agy"
-    case "codex": "Codex"
-    default: id
-    }
-  }
-
-  private func toolTint(_ id: String) -> Color {
-    switch id {
-    case "claude": .orange
-    case "agy": .blue
-    case "codex": .green
-    default: .accentColor
-    }
-  }
-
   private func pickFolder() {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
@@ -1135,6 +1072,7 @@ struct NewSessionSheet: View {
 
   private func restorePrefsForScope() {
     let sc = scopeKey()
+    aiChooser.scope = sc
     aiChooser.previousCLI = nil
     switch source {
     case .cli:
@@ -1255,7 +1193,7 @@ struct NewSessionSheet: View {
       label: resolvedLabel,
       account: acc,
       model: launchModel,
-      lmContext: aiChooser.source == .local ? lmProbe?.contextLength(for: effectiveLMStudioModel) : nil,
+      lmContext: aiChooser.lmContext,
       port: port,
       register: register,
       preset: effectivePreset,
