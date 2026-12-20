@@ -364,7 +364,7 @@ struct CollabLiveView: View {
         .padding(.vertical, 8)
       }
     }
-    .background(DS.listBg)
+    .wallpaperListBackground()
   }
 
   private var summaryHeader: some View {
@@ -449,7 +449,7 @@ struct CollabLiveView: View {
     .padding(.horizontal, 12)
     .padding(.top, 10)
     .padding(.bottom, 8)
-    .background(DS.listBg)
+    .wallpaperListBackground()
   }
 
   private func projectSection(
@@ -819,7 +819,7 @@ struct CollabLiveView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
   }
 }
 
@@ -1572,7 +1572,7 @@ struct AgentDetail: View {
         }
       }
     }
-    .background(DS.canvas)
+    .wallpaperPageBackground()
     // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台重载
     .task(id: row.session?.file ?? row.id) {
       // 换了会话：先清掉上一个会话的内容，读完前中间显示大菊花
@@ -1685,7 +1685,7 @@ struct AgentDetail: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
     .frame(minHeight: 46)
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
     .zIndex(20)
   }
 
@@ -1814,7 +1814,7 @@ struct AgentDetail: View {
     }
     .padding(.horizontal, 16)
     .frame(height: 46)
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
     .zIndex(20)
   }
 
@@ -2005,7 +2005,7 @@ struct FilePreviewPane: View {
       Rectangle().fill(DS.divider).frame(height: 1)
       markdownBody(target.path)
     }
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
     .task(id: target) {
       await loadContent()
     }

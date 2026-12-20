@@ -41,7 +41,7 @@ struct MainView: View {
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
     .environment(collab)
     .ignoresSafeArea(.container, edges: .top)
-    .background(DS.canvas)
+    .background(WallpaperBackdrop())
     .sheet(item: $desk.request) { r in RunSheet(request: r) }
     .sheet(item: $desk.newSessionTarget) { ws in
       NewSessionSheet(
@@ -226,7 +226,7 @@ struct MainView: View {
     }
     .frame(height: 38)
     .frame(maxWidth: .infinity)
-    .background(DS.listBg)
+    .wallpaperListBackground()
   }
 
   private func chromeIconButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -257,7 +257,7 @@ struct MainView: View {
       WorkspacesView()
     case .accounts:
       AccountsSettingsPane()
-        .background(DS.canvas)
+        .wallpaperPageBackground()
     case .settings:
       SettingsView(embedded: true)
     case .assistant:
@@ -614,7 +614,7 @@ private struct IconRail: View {
     .padding(.vertical, 10)
     .frame(width: 54)
     .frame(maxHeight: .infinity)
-    .background(DS.listBg)
+    .wallpaperListBackground()
   }
 
   private func railButton(_ pane: Pane) -> some View {
@@ -771,7 +771,7 @@ struct WorkbenchView: View {
       .frame(maxWidth: .infinity)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.canvas)
+    .wallpaperPageBackground()
   }
 
   // MARK: - 上半部分：技能

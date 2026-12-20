@@ -101,7 +101,7 @@ struct WorkspacesView: View {
       .frame(maxWidth: 980, alignment: .leading)
       .frame(maxWidth: .infinity)
     }
-    .background(DS.canvas)
+    .wallpaperPageBackground()
     .task(id: desk.projects) { await refresh() }
   }
 

@@ -101,10 +101,10 @@ struct CompletedTasksPage: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(DS.canvas)
+      .wallpaperPageBackground()
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.canvas)
+    .wallpaperPageBackground()
     .onChange(of: range) { _, _ in
       selectedProject = nil
       visibleLimit = CompletedTasksQuery.pageSize
@@ -163,7 +163,7 @@ struct CompletedTasksPage: View {
     }
     .padding(.horizontal, 20)
     .padding(.vertical, 7)
-    .background(DS.surface)
+    .wallpaperSurfaceBackground()
   }
 
   private func daySectionHeader(_ group: CompletedTaskDayGroup) -> some View {
@@ -176,7 +176,7 @@ struct CompletedTasksPage: View {
     .padding(.top, 8)
     .padding(.bottom, 4)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(DS.canvas)
+    .wallpaperPageBackground()
   }
 
   private var loadMoreSentinel: some View {

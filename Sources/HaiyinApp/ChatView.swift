@@ -212,7 +212,7 @@ struct ChatView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(DS.canvas)
+      .wallpaperPageBackground()
 
       StatusFooterBar(row: row)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -220,9 +220,9 @@ struct ChatView: View {
         .padding(.bottom, 12)
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
-        .background(DS.canvas)
+        .wallpaperPageBackground()
     }
-    .background(DS.canvas)
+    .wallpaperPageBackground()
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
   }
 }
