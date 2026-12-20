@@ -6,6 +6,6 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T159 | 窗口背景图：干活时氛围光、空闲时清楚显示（`docs/tasks/T159.md`，续 `wip/T159-wallpaper`） | claude | 进行中 |
 | T158 | 收件面板选 AI 与新建会话统一（`docs/tasks/T158.md`） | claude | 进行中 |
 | T160 | 主账号退出登录 + AI 工具停用开关（`docs/tasks/T160.md`） | claude | 进行中 |
+| T161 | 修 T155/T156 入库后两个过时的 HaiyinCore 单测（`docs/tasks/T161.md`） | claude | 进行中 |
