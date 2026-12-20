@@ -166,6 +166,38 @@ public enum CodexAccounts {
     }
   }
 
+  /// 主账号是否已登录：`auth.json` 能解析，或钥匙串里有本目录的条目（keyring 存法）
+  public static func isMainLoggedIn(allowKeychain: Bool = true) -> Bool {
+    CodexCredentials.load(profile: defaultProfile, allowKeychain: allowKeychain) != nil
+  }
+
+  /// 退出主账号（~/.codex）：先跑官方 `codex logout`，再兜底删 `auth.json` 和本目录的钥匙串条目。
+  /// 会话记录、config.toml、附加账号一律不动。
+  public static func logoutMain() throws {
+    AccountMigration.migrateFromLegacyClixIfNeeded()
+    let home = mainHome
+    if let codex = try? binary() {
+      var env = launchEnvironment(profile: nil)
+      if env["HAIYIN_CODEX_HOME"] != nil || env["CLIX_CODEX_HOME"] != nil { env["CODEX_HOME"] = home.path }
+      let r = accountRunProcess(codex, ["logout"], env: env, timeout: 30)
+      if r.status != 0, !r.stderrText.isEmpty {
+        accountPrintErr("haiyin: codex logout 未成功（\(r.stderrText.trimmingCharacters(in: .whitespacesAndNewlines))），改为直接清凭据")
+      }
+    }
+    clearCredentials(codexHome: home)
+    AccountUsageCache.removeAccount(defaultProfile, tool: .codex)
+    if isMainLoggedIn(allowKeychain: false) {
+      throw AccountError("Codex 主账号的登录凭据没能清掉（\(home.appendingPathComponent("auth.json").path)）")
+    }
+  }
+
+  /// 只删登录凭据：`auth.json` + 钥匙串 `Codex Auth / cli|<目录哈希>`。纯本地操作，单测用临时目录与假服务名。
+  static func clearCredentials(codexHome: URL, keychainService service: String = keychainService) {
+    let auth = codexHome.appendingPathComponent("auth.json")
+    if FileManager.default.fileExists(atPath: auth.path) { try? FileManager.default.removeItem(at: auth) }
+    AccountKeychain.delete(service: service, account: keychainAccount(codexHome: codexHome))
+  }
+
   public static func remove(_ name: String) throws {
     AccountMigration.migrateFromLegacyClixIfNeeded()
     guard name != defaultProfile else { throw AccountError("主账号（~/.codex）不能删除") }

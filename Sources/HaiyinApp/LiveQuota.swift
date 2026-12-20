@@ -1,5 +1,6 @@
 import AccountCore
 import Foundation
+import HaiyinCore
 import SwiftUI
 
 // 会话后面显示的剩余额度（v2.1 T4）。
@@ -482,11 +483,13 @@ private struct QuotaFiles: Sendable {
 
   nonisolated private static func readFiles() -> QuotaFiles {
     var out = QuotaFiles()
+    // 「设置 → 权限」里停用的工具不显示额度（知量文件和官方缓存都跳过）
+    let disabled = HaiyinPaths.disabledTools()
 
     if let root = readJSON(quotletFile) {
       out.quotletAt = date(root["generated_at"])
       for item in (root["accounts"] as? [[String: Any]]) ?? [] {
-        guard let tool = item["tool"] as? String else { continue }
+        guard let tool = item["tool"] as? String, !disabled.contains(tool) else { continue }
         let windows: [QuotaWindow] = ((item["windows"] as? [[String: Any]]) ?? []).compactMap { w in
           guard let id = w["id"] as? String, let used = number(w["used_percent"]) else { return nil }
           return QuotaWindow(
@@ -511,7 +514,7 @@ private struct QuotaFiles: Sendable {
       }
     }
 
-    for tool in AccountTool.allCases {
+    for tool in AccountTool.allCases where !disabled.contains(tool.rawValue) {
       let path = AccountPaths.rootDir.appendingPathComponent("usage-\(tool.rawValue).json").path
       guard let root = readJSON(path) else { continue }
       for item in (root["accounts"] as? [[String: Any]]) ?? [] {

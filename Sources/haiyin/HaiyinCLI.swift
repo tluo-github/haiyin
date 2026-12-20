@@ -984,6 +984,12 @@ enum HaiyinCLI {
     var warning: String? = nil
   }
 
+  /// 「设置 → 权限」里停用的工具不让 `haiyin start` 启动（T160）
+  static func ensureToolEnabled(_ tool: String, disabled: Set<String> = HaiyinPaths.disabledTools()) throws {
+    guard disabled.contains(tool) else { return }
+    throw HaiyinError.invalidArgument("\(tool) 该工具已在设置里停用（海印「设置 → 权限」重新打开后再启动）")
+  }
+
   private static func handleStart(_ args: [String]) throws {
     let valueFlags: Set<String> = ["--project", "--task", "--account", "--model", "--role", "--name", "--id"]
     if args.contains("--yolo") {
@@ -1024,6 +1030,7 @@ enum HaiyinCLI {
           tool != .unknown else {
       throw HaiyinError.invalidArgument("请指定 AI 工具：claude、codex、agy 或 opencode\n\(startUsage)")
     }
+    try ensureToolEnabled(tool.rawValue)
     let role = try values["--role"].map(parseRole) ?? .worker
     let rawProject = values["--project"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     guard !rawProject.isEmpty else {
@@ -2023,8 +2030,13 @@ enum HaiyinCLI {
       }
       i += 1
     }
-    let tools = selected.isEmpty ? AccountTool.allCases : selected
-    let reports = try AccountManager.fetchUsage(tools: tools, maxAge: maxAge)
+    // 「设置 → 权限」里停用的工具不查（T160）
+    let disabled = HaiyinPaths.disabledTools()
+    for tool in selected where disabled.contains(tool.rawValue) {
+      FileHandle.standardError.write(Data("haiyin: \(tool.rawValue) 已在设置里停用，跳过\n".utf8))
+    }
+    let tools = (selected.isEmpty ? AccountTool.allCases : selected).filter { !disabled.contains($0.rawValue) }
+    let reports = tools.isEmpty ? [] : try AccountManager.fetchUsage(tools: tools, maxAge: maxAge)
 
     if jsonMode {
       let data = try JSONSerialization.data(

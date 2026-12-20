@@ -1,4 +1,5 @@
 import Foundation
+import HaiyinCore
 
 /// `haiyin quota` 命令入口：
 /// 只读知量实时额度文件 `~/Library/Application Support/Quotlet/live-quota.json`，
@@ -64,10 +65,12 @@ enum QuotaCommand {
 
     do {
       let output: String
+      // 「设置 → 权限」里停用的工具不显示（T160）
+      let disabled = HaiyinPaths.disabledTools()
       if jsonMode {
-        output = try renderJSON(data: data, tools: tools)
+        output = try renderJSON(data: data, tools: tools, disabled: disabled)
       } else {
-        output = try render(data: data, tools: tools, now: Date(), timeZone: .current)
+        output = try render(data: data, tools: tools, now: Date(), timeZone: .current, disabled: disabled)
       }
       print(output)
       return 0
@@ -82,7 +85,8 @@ enum QuotaCommand {
     data: Data,
     tools: [String],
     now: Date,
-    timeZone: TimeZone
+    timeZone: TimeZone,
+    disabled: Set<String> = []
   ) throws -> String {
     let root = try parseRootObject(data)
 
@@ -104,6 +108,7 @@ enum QuotaCommand {
       if !toolSet.isEmpty, !toolSet.contains(tool.lowercased()) {
         continue
       }
+      if disabled.contains(tool.lowercased()) { continue }
       let email = (raw["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let profile = (raw["profile"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let displayAccount = !email.isEmpty ? email : (!profile.isEmpty ? profile : "-")
@@ -200,7 +205,7 @@ enum QuotaCommand {
   }
 
   /// `--json`：原样输出过滤后的 accounts 数组，不做标记
-  static func renderJSON(data: Data, tools: [String]) throws -> String {
+  static func renderJSON(data: Data, tools: [String], disabled: Set<String> = []) throws -> String {
     let root = try parseRootObject(data)
     guard let rawAccounts = root["accounts"] as? [[String: Any]] else {
       throw QuotaError.invalidJSON("缺少 accounts 数组")
@@ -215,8 +220,12 @@ enum QuotaCommand {
         return toolSet.contains(tool.lowercased())
       }
     }
+    let visible = filtered.filter { item in
+      guard let tool = item["tool"] as? String else { return true }
+      return !disabled.contains(tool.lowercased())
+    }
     let outData = try JSONSerialization.data(
-      withJSONObject: filtered,
+      withJSONObject: visible,
       options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     )
     return String(decoding: outData, as: UTF8.self)

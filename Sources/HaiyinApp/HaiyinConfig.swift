@@ -34,13 +34,15 @@ struct HaiyinConfig: Codable, Equatable {
   var sidebarProjects: [String] = []
   /// 会话页左栏工作区手工顺序（空数组表示按显示名字母/拼音顺序）
   var sidebarOrder: [String] = []
+  /// 「设置 → 权限」里停用的 AI 工具 id（claude / codex / agy / opencode）：全 App 不再出现，CLI 不查额度、不启动（T160）
+  var disabledTools: [String] = []
 
   enum CodingKeys: String, CodingKey {
     case workspaces, enabledPacks, defaultTool, multiAgentCollab
     case chatRateLimitWindowSeconds, chatRateLimitMaxMessages
     case showUsageInSidebar, onlyShowConfiguredWorkspaces, onboardingCompleted
     case shotHotkey, hiddenProjects, useHooksForStatus, hiddenBuiltinCards
-    case sidebarProjects, sidebarOrder
+    case sidebarProjects, sidebarOrder, disabledTools
   }
 
   init(
@@ -82,6 +84,18 @@ struct HaiyinConfig: Codable, Equatable {
     hiddenBuiltinCards = (try? c.decode([String].self, forKey: .hiddenBuiltinCards)) ?? []
     sidebarProjects = (try? c.decode([String].self, forKey: .sidebarProjects)) ?? []
     sidebarOrder = (try? c.decode([String].self, forKey: .sidebarOrder)) ?? []
+    disabledTools = (try? c.decode([String].self, forKey: .disabledTools)) ?? []
+  }
+}
+
+extension HaiyinConfig {
+  func isToolDisabled(_ id: String) -> Bool { disabledTools.contains(id) }
+
+  /// 开关某个工具（去重、保持顺序稳定）
+  mutating func setTool(_ id: String, disabled: Bool) {
+    disabledTools.removeAll { $0 == id }
+    if disabled { disabledTools.append(id) }
+    disabledTools.sort()
   }
 }
 

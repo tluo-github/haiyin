@@ -168,6 +168,44 @@ public enum ClaudeAccounts {
     }
   }
 
+  /// 主账号是否已登录：`~/.claude.json` 里有 oauthAccount，或有凭据文件；都没有时再看钥匙串
+  public static func isMainLoggedIn(allowKeychain: Bool = true) -> Bool {
+    if email(profile: defaultProfile) != nil || ClaudeCredentials.loadFile(profile: defaultProfile) != nil { return true }
+    return allowKeychain && AccountKeychain.read(service: keychainService(configDir: nil), account: nil) != nil
+  }
+
+  /// 退出主账号：先跑官方 `claude auth logout`，再兜底清凭据（钥匙串、`.credentials.json`、`.claude.json` 的 oauthAccount）。
+  /// 会话记录、设置、附加账号一律不动。
+  public static func logoutMain() throws {
+    AccountMigration.migrateFromLegacyClixIfNeeded()
+    if let claude = try? binary() {
+      var env = AccountConfig.environment(proxy: AccountConfig.effectiveProxy())
+      env.removeValue(forKey: "CLAUDE_CONFIG_DIR")
+      let r = accountRunProcess(claude, ["auth", "logout"], env: env, timeout: 30)
+      if r.status != 0, !r.stderrText.isEmpty {
+        accountPrintErr("haiyin: claude auth logout 未成功（\(r.stderrText.trimmingCharacters(in: .whitespacesAndNewlines))），改为直接清凭据")
+      }
+    }
+    try clearCredentials(home: mainHome, configFile: mainConfigFile, keychainService: keychainService(configDir: nil))
+    AccountUsageCache.removeAccount(defaultProfile, tool: .claude)
+  }
+
+  /// 只清登录凭据：钥匙串条目、`<home>/.credentials.json`、配置文件里的 `oauthAccount`（其余字段原样保留）。
+  /// 官方 logout 已清干净时这里什么也不改。单测用临时目录与假服务名。
+  static func clearCredentials(home: URL, configFile: URL, keychainService service: String) throws {
+    AccountKeychain.delete(service: service, account: nil)
+    let fm = FileManager.default
+    let cred = home.appendingPathComponent(".credentials.json")
+    if fm.fileExists(atPath: cred.path) { try fm.removeItem(at: cred) }
+    guard let data = try? Data(contentsOf: configFile),
+          var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          root["oauthAccount"] != nil else { return }
+    root.removeValue(forKey: "oauthAccount")
+    let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    try out.write(to: configFile, options: .atomic)
+    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configFile.path)
+  }
+
   public static func remove(_ name: String) throws {
     AccountMigration.migrateFromLegacyClixIfNeeded()
     guard name != defaultProfile else { throw AccountError("主账号（~/.claude）不能删除") }

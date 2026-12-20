@@ -92,11 +92,18 @@ struct LaunchPreset: Codable, Hashable, Identifiable {
     ("codex", "Codex", "chevron.left.forwardslash.chevron.right"),
   ]
 
-  /// 本机已安装的 CLI 工具（若一个都没检测到，兜底返回全部三项以免界面空洞）
+  /// 本机已安装且没在「设置 → 权限」里停用的 CLI 工具（一个都没检测到时兜底全部三项以免界面空洞，停用的仍去掉）。
+  /// 全 App 选工具的统一入口（选 AI、快捷按钮、默认工具）。
   static var installedTools: [(id: String, name: String, icon: String)] {
-    let installed = Set(AccountManager.installedTools().map(\.rawValue))
+    availableTools(
+      installed: Set(AccountManager.installedTools().map(\.rawValue)),
+      disabled: Set(ConfigStore.shared.config.disabledTools)
+    )
+  }
+
+  static func availableTools(installed: Set<String>, disabled: Set<String>) -> [(id: String, name: String, icon: String)] {
     let filtered = cliTools.filter { installed.contains($0.id) }
-    return filtered.isEmpty ? cliTools : filtered
+    return (filtered.isEmpty ? cliTools : filtered).filter { !disabled.contains($0.id) }
   }
 
   enum CodingKeys: String, CodingKey {

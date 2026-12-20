@@ -65,11 +65,15 @@ final class AIModelChooserState {
   }
 
   var canLaunch: Bool {
-    source.allowsLaunch(runnerInstalled: openCodeInstalled, localEnabled: lmConfig.enabled, hasModel: hasModel)
+    // 停用的工具不能从这里启动（三家 CLI 都停用时 CLI 来源无可选工具）
+    if source == .cli && !AIModelChooser.installedTools.contains(where: { $0.id == tool }) { return false }
+    if source != .cli && !ModelSource.available.contains(source) { return false }
+    return source.allowsLaunch(runnerInstalled: openCodeInstalled, localEnabled: lmConfig.enabled, hasModel: hasModel)
   }
 
   /// 切换来源。`afterToolChange` 在工具改完、恢复上次 CLI 账号之前调用（与原新建会话的顺序一致）。
   func selectSource(_ next: ModelSource, afterToolChange: () -> Void = {}) {
+    let next = ModelSource.available.contains(next) ? next : .cli
     guard next != source else { return }
     if source == .cli { previousCLI = (tool, account) }
     source = next
@@ -150,14 +154,9 @@ struct AIModelChooser: View {
   /// 工具变了（点工具胶囊或切来源）之后，账号已按偏好恢复
   var onToolChanged: (String) -> Void = { _ in }
 
+  /// 走统一入口：已去掉「设置 → 权限」里停用的工具（三家都停用时为空，只剩本地模型 / API）
   static var installedTools: [(id: String, name: String, icon: String)] {
-    let list = LaunchPreset.installedTools
-    if !list.isEmpty { return list }
-    return [
-      ("claude", "Claude", "sparkles"),
-      ("agy", "agy", "wand.and.stars"),
-      ("codex", "Codex", "chevron.left.forwardslash.chevron.right"),
-    ]
+    LaunchPreset.installedTools
   }
 
   /// 当列表里没有 isDefault 档案（如 agy）时，若当前登录账号的邮箱已在档案列表中，
@@ -229,8 +228,11 @@ struct AIModelChooser: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ModelSourcePicker(selection: Binding(get: { state.source }, set: selectSource), compact: true)
-        .disabled(disabled)
+      let sources = ModelSource.available
+      if sources.count > 1 {
+        ModelSourcePicker(selection: Binding(get: { state.source }, set: selectSource), compact: true, sources: sources)
+          .disabled(disabled)
+      }
       switch state.source {
       case .cli:
         cliSection

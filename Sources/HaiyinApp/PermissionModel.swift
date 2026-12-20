@@ -100,10 +100,13 @@ final class PermissionModel {
   var message: String?
 
   var needsAttention: Bool {
-    [automation, recording, notifications].contains(where: \.needsAttention)
+    // 「停用」的 AI 工具不算缺项（T160）
+    let disabled = Set(ConfigStore.shared.config.disabledTools)
+    let active = tools.filter { !disabled.contains($0.tool.rawValue) }
+    return [automation, recording, notifications].contains(where: \.needsAttention)
       || (cliLink?.needsAttention ?? false)
-      || tools.contains(where: \.needsAttention)
-      || (!ConfigStore.shared.config.useHooksForStatus && tools.contains { $0.path != nil })
+      || active.contains(where: \.needsAttention)
+      || (!ConfigStore.shared.config.useHooksForStatus && active.contains { $0.path != nil })
   }
 
   nonisolated private static let iterm = "com.googlecode.iterm2"
@@ -138,8 +141,10 @@ final class PermissionModel {
   }
 
   func refresh(change: (@Sendable () throws -> Void)? = nil) {
+    // 截图预览只读扫描（不执行改动），好截到工具行
+    let preview = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"] != nil
     guard !busy, ProcessInfo.processInfo.environment["HAIYIN_BASE_DIR"] == nil,
-          ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"] == nil,
+          !preview || change == nil,
           NSClassFromString("XCTestCase") == nil else { return }
     busy = true
     if change != nil { message = nil }
