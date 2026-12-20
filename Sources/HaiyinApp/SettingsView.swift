@@ -76,11 +76,11 @@ struct SettingsView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(DS.canvas)
+      .wallpaperPageBackground()
     }
     .frame(minWidth: embedded ? 600 : 940, minHeight: embedded ? 480 : 620)
     .modifier(SettingsFrameModifier(embedded: embedded))
-    .background(DS.canvas)
+    .wallpaperPageBackground()
     .onAppear {
       if embedded {
         section = desk.settingsTab == .accounts ? .presets : desk.settingsTab
@@ -135,7 +135,7 @@ struct SettingsView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 16)
     .frame(width: 168)
-    .background(DS.listBg)
+    .wallpaperListBackground()
   }
 }
 
@@ -2640,6 +2640,9 @@ private struct AISkillLinksSection: View {
 
 private struct GeneralSettingsPane: View {
   @AppStorage(Theme.key) private var theme: Theme = .light
+  @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
+  @AppStorage(Wallpaper.dimKey) private var wallpaperDim = Wallpaper.defaultDim
+  @AppStorage(Wallpaper.fitKey) private var wallpaperFit = Wallpaper.FitMode.fit.rawValue
   @State private var store = ConfigStore.shared
 
   var body: some View {
@@ -2648,7 +2651,7 @@ private struct GeneralSettingsPane: View {
         VStack(alignment: .leading, spacing: 4) {
           Text("通用")
             .font(.system(size: 22, weight: .bold))
-          Text("外观主题、默认 AI、多 AI 协作模式与本地数据目录。")
+          Text("外观主题、窗口背景图、默认 AI、多 AI 协作模式与本地数据目录。")
             .font(.callout)
             .foregroundStyle(.secondary)
         }
@@ -2688,6 +2691,8 @@ private struct GeneralSettingsPane: View {
         }
         .padding(16)
         .surfaceCard(radius: 12)
+
+        wallpaperCard
 
         VStack(alignment: .leading, spacing: 14) {
           Toggle(isOn: Binding(
@@ -2786,6 +2791,122 @@ private struct GeneralSettingsPane: View {
     .onAppear {
       store.reload()
     }
+  }
+
+  private var wallpaperCard: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("窗口背景图").font(.callout.weight(.semibold))
+          Text("选一张本地图片铺在海印主窗口底层；只记录路径，不复制也不上传。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        if wallpaperPath.isEmpty {
+          Button("选择图片…") { chooseWallpaperImage() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        } else {
+          Button("更换图片…") { chooseWallpaperImage() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          Button("移除") { wallpaperPath = "" }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+      }
+
+      if !wallpaperPath.isEmpty {
+        Rectangle().fill(DS.divider).frame(height: 1)
+        if Wallpaper.isActive(wallpaperPath) {
+          HStack(alignment: .center, spacing: 12) {
+            wallpaperThumbnail
+            VStack(alignment: .leading, spacing: 4) {
+              Text(URL(fileURLWithPath: Wallpaper.resolvedPath(wallpaperPath)).lastPathComponent)
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+              Text(Paths.pretty(Wallpaper.resolvedPath(wallpaperPath)))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+            Spacer(minLength: 12)
+          }
+          HStack(spacing: 10) {
+            Text("显示方式")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.secondary)
+            Picker("", selection: $wallpaperFit) {
+              ForEach(Wallpaper.FitMode.allCases) { mode in
+                Text(mode.title).tag(mode.rawValue)
+              }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 170)
+            Spacer()
+            Text("竖图建议完整显示，不裁掉主体").font(.caption2).foregroundStyle(.tertiary)
+          }
+          HStack(spacing: 10) {
+            Text("背景遮罩")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.secondary)
+            Slider(value: $wallpaperDim, in: 0...Wallpaper.maxDim)
+              .frame(maxWidth: 220)
+            Text("\(Int((wallpaperDim * 100).rounded()))%")
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.secondary)
+              .frame(width: 38, alignment: .trailing)
+            Spacer()
+            Text("越高图片越淡、文字越清晰").font(.caption2).foregroundStyle(.tertiary)
+          }
+        } else {
+          HStack(spacing: 8) {
+            Label("找不到这张图片：\(Paths.pretty(Wallpaper.resolvedPath(wallpaperPath)))",
+                  systemImage: "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(.orange)
+              .lineLimit(1)
+              .truncationMode(.middle)
+            Spacer()
+            Button("重新选择…") { chooseWallpaperImage() }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+          }
+        }
+      }
+    }
+    .padding(16)
+    .surfaceCard(radius: 12)
+  }
+
+  @ViewBuilder
+  private var wallpaperThumbnail: some View {
+    if let image = Wallpaper.loadImage(wallpaperPath) {
+      Image(nsImage: image)
+        .resizable()
+        .aspectRatio(contentMode: .fill)
+        .frame(width: 96, height: 60)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(DS.border, lineWidth: 1)
+        )
+    }
+  }
+
+  private func chooseWallpaperImage() {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    panel.canChooseFiles = true
+    panel.allowedContentTypes = [.image]
+    panel.directoryURL = URL(fileURLWithPath: Paths.expand("~/Pictures"))
+    NSApp.activate()
+    guard panel.runModal() == .OK, let picked = panel.url else { return }
+    wallpaperPath = picked.path
   }
 }
 

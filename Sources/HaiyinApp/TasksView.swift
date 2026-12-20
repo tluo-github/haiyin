@@ -49,7 +49,7 @@ struct TasksView: View {
           }
         }
       }
-      .background(DS.listBg)
+      .wallpaperListBackground()
       .frame(minWidth: 260, idealWidth: 310, maxWidth: 420)
 
       Group {
@@ -61,7 +61,7 @@ struct TasksView: View {
         }
       }
       .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-      .background(DS.readingPane)
+      .wallpaperReadingBackground()
     }
   }
 }

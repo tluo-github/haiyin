@@ -149,6 +149,142 @@ struct Themed: ViewModifier {
   }
 }
 
+/// 主窗口自定义背景图（只存本地路径，图片原地读取，不复制不上传）
+enum Wallpaper {
+  static let pathKey = "windowBackgroundImagePath"
+  /// V2：默认遮罩从 60% 降到 30%，避开旧值；旧值仍留在 UserDefaults 里不再读取
+  static let dimKey = "windowBackgroundDimV2"
+  static let fitKey = "windowBackgroundFitMode"
+  static let defaultDim: Double = 0.3
+  static let maxDim: Double = 0.85
+
+  enum FitMode: String, CaseIterable, Identifiable {
+    case fit, fill
+
+    var id: String { rawValue }
+    var title: String { self == .fit ? "完整显示" : "铺满窗口" }
+  }
+
+  private static var cachedPath = ""
+  private static var cachedMtime: Date?
+  private static var cachedImage: NSImage?
+
+  /// 把用户填的路径展开成绝对路径（支持 `~`）
+  static func resolvedPath(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    return (trimmed as NSString).expandingTildeInPath
+  }
+
+  /// 路径非空且文件真实存在（目录不算）
+  static func isActive(_ raw: String) -> Bool {
+    let p = resolvedPath(raw)
+    guard !p.isEmpty else { return false }
+    var isDir: ObjCBool = false
+    return FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue
+  }
+
+  /// 按路径缓存 NSImage，文件修改时间变了才重新读盘
+  static func loadImage(_ raw: String) -> NSImage? {
+    let p = resolvedPath(raw)
+    guard !p.isEmpty else { return nil }
+    let mtime = (try? FileManager.default.attributesOfItem(atPath: p))?[.modificationDate] as? Date
+    if p == cachedPath, let cachedImage, cachedMtime == mtime { return cachedImage }
+    guard let image = NSImage(contentsOfFile: p) else { return nil }
+    cachedPath = p
+    cachedMtime = mtime
+    cachedImage = image
+    return image
+  }
+}
+
+/// 主窗口最底层：默认是 DS.canvas；设了背景图就铺满窗口，再盖一层可调浓度的画布色遮罩保证文字可读。
+struct WallpaperBackdrop: View {
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+  @AppStorage(Wallpaper.dimKey) private var dim = Wallpaper.defaultDim
+  @AppStorage(Wallpaper.fitKey) private var fitMode = Wallpaper.FitMode.fit.rawValue
+
+  var body: some View {
+    GeometryReader { geo in
+      ZStack {
+        DS.canvas
+        if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
+          if fitMode == Wallpaper.FitMode.fit.rawValue {
+            // 完整显示：竖图/长图不裁掉主体，两侧用同一张图的放大模糊铺底
+            Image(nsImage: image)
+              .resizable()
+              .aspectRatio(contentMode: .fill)
+              .frame(width: geo.size.width, height: geo.size.height)
+              .scaleEffect(1.08)
+              .blur(radius: 38)
+              .clipped()
+            Image(nsImage: image)
+              .resizable()
+              .aspectRatio(contentMode: .fit)
+              .frame(width: geo.size.width, height: geo.size.height)
+          } else {
+            Image(nsImage: image)
+              .resizable()
+              .aspectRatio(contentMode: .fill)
+              .frame(width: geo.size.width, height: geo.size.height)
+              .clipped()
+          }
+          DS.canvas.opacity(min(max(dim, 0), 1))
+        }
+      }
+      .frame(width: geo.size.width, height: geo.size.height)
+    }
+    .ignoresSafeArea()
+  }
+}
+
+extension View {
+  /// 主窗口页面大底：设了背景图就透明，让主窗口背景图透出来；没设就是原来的 DS.canvas。
+  func wallpaperPageBackground() -> some View {
+    modifier(WallpaperSurfaceModifier(kind: .page))
+  }
+
+  /// 列表 / 顶栏 / 图标轨底：设了背景图时变半透明。
+  func wallpaperListBackground() -> some View {
+    modifier(WallpaperSurfaceModifier(kind: .list))
+  }
+
+  /// 阅读 / 详情面板底：设了背景图时半透明，保证文字可读。
+  func wallpaperReadingBackground() -> some View {
+    modifier(WallpaperSurfaceModifier(kind: .reading))
+  }
+
+  /// 表面面板底（工具栏 / 卡片）：设了背景图时半透明，让背景图透出来。
+  func wallpaperSurfaceBackground() -> some View {
+    modifier(WallpaperSurfaceModifier(kind: .surface))
+  }
+}
+
+private struct WallpaperSurfaceModifier: ViewModifier {
+  enum Kind { case page, list, reading, surface }
+  var kind: Kind
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+
+  private var active: Bool { Wallpaper.isActive(path) }
+
+  func body(content: Content) -> some View {
+    content.background(background)
+  }
+
+  @ViewBuilder private var background: some View {
+    switch kind {
+    case .page:
+      if active { Color.clear } else { DS.canvas }
+    case .list:
+      if active { DS.listBg.opacity(0.7) } else { DS.listBg }
+    case .reading:
+      if active { DS.readingPane.opacity(0.82) } else { DS.readingPane }
+    case .surface:
+      if active { DS.surface.opacity(0.82) } else { DS.surface }
+    }
+  }
+}
+
 /// 切换主题的控件（菜单里用）
 struct ThemePicker: View {
   @AppStorage(Theme.key) private var theme: Theme = .light

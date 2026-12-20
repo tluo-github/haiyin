@@ -30,12 +30,17 @@ struct SurfaceCardModifier: ViewModifier {
   var hovered: Bool = false
   var selected: Bool = false
   var accentBorder: Color? = nil
+  @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
+
+  private var fillColor: Color {
+    Wallpaper.isActive(wallpaperPath) ? DS.surface.opacity(0.82) : DS.surface
+  }
 
   func body(content: Content) -> some View {
     content
       .background(
         RoundedRectangle(cornerRadius: radius, style: .continuous)
-          .fill(DS.surface)
+          .fill(fillColor)
       )
       .overlay(
         RoundedRectangle(cornerRadius: radius, style: .continuous)

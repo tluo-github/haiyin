@@ -303,7 +303,7 @@ struct DiscussionTabs<Content: View>: View {
         content(selected)
       }
     }
-    .background(DS.listBg)
+    .wallpaperListBackground()
   }
 
   private var tabs: some View {
@@ -323,7 +323,7 @@ struct DiscussionTabs<Content: View>: View {
       Spacer()
     }
     .padding(.horizontal, 17)
-    .background(DS.surface)
+    .wallpaperSurfaceBackground()
     .overlay(alignment: .bottom) { Divider() }
   }
 }
@@ -388,7 +388,7 @@ struct ProjectTimelineView: View {
 
       if loading && nodes.isEmpty {
         ChatLoadingView(text: "正在加载项目时间线…")
-          .background(DS.canvas)
+          .wallpaperPageBackground()
       } else if visibleNodes.isEmpty {
         ContentUnavailableView(
           query.isEmpty ? "还没有项目讨论记录" : "没有匹配的时间线节点",
@@ -398,7 +398,7 @@ struct ProjectTimelineView: View {
             : "换个关键词试试")
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DS.canvas)
+        .wallpaperPageBackground()
       } else {
         GeometryReader { geo in
           let contentWidth = min(geo.size.width, 1260)
@@ -436,7 +436,7 @@ struct ProjectTimelineView: View {
               .frame(maxWidth: .infinity, alignment: .center)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .background(DS.readingPane)
+            .wallpaperReadingBackground()
             .onChange(of: nodes.count) { oldCount, newCount in
               if oldCount == 0 && newCount > 0 {
                 proxy.scrollTo("timeline-bottom", anchor: .bottom)
@@ -446,7 +446,7 @@ struct ProjectTimelineView: View {
         }
       }
     }
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
     .task(id: project) {
       lastSignature = ""
       expandedIDs.removeAll()
@@ -508,7 +508,7 @@ struct ProjectTimelineView: View {
     }
     .padding(.horizontal, 24)
     .frame(height: 36)
-    .background(DS.surface)
+    .wallpaperSurfaceBackground()
   }
 
   /// 跨日期分隔条上需要保持连通的竖线（不要把正在进行中的分支线在日期条处切断）

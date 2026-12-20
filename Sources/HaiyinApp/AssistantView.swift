@@ -178,7 +178,7 @@ struct AssistantView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.canvas)
+    .wallpaperPageBackground()
     .onAppear {
       applyTabConstraints(for: tab)
     }
@@ -371,7 +371,7 @@ struct AssistantView: View {
       }
     }
     .padding(.horizontal, 20)
-    .background(DS.surface)
+    .wallpaperSurfaceBackground()
   }
 
   private var refreshResultsButton: some View {

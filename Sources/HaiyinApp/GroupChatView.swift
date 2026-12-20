@@ -181,10 +181,10 @@ struct GroupChatView: View {
           }
         }
       }
-      .background(DS.canvas)
+      .wallpaperPageBackground()
     } else if model.isLoading {
       ChatLoadingView()
-        .background(DS.canvas)
+        .wallpaperPageBackground()
     } else {
       rightEmptyState
     }
@@ -296,7 +296,7 @@ struct GroupChatView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(DS.canvas)
+      .wallpaperPageBackground()
 
       readonlyFooter(thread)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -304,9 +304,9 @@ struct GroupChatView: View {
         .padding(.bottom, 12)
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
-        .background(DS.canvas)
+        .wallpaperPageBackground()
     }
-    .background(DS.canvas)
+    .wallpaperPageBackground()
   }
 
   /// 顶部筛选条：项目（多选胶囊）+ 成员（下拉），筛选只影响显示
@@ -431,7 +431,7 @@ struct GroupChatView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 7)
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
   }
 
   private func timelineScroll(_ thread: ChatStore.ChatThread, displayRows: [GroupTimelineRow]) -> some View {
@@ -719,7 +719,7 @@ struct GroupChatView: View {
     }
     .padding(32)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
   }
 
   /// 极简单行顶栏（46pt，与会话页对齐），不设暂停/结束按钮；导出与访达放在右侧图标按钮区。
@@ -781,7 +781,7 @@ struct GroupChatView: View {
     }
     .padding(.horizontal, 16)
     .frame(height: 46)
-    .background(DS.readingPane)
+    .wallpaperReadingBackground()
     .zIndex(20)
   }
 
@@ -937,7 +937,7 @@ struct GroupChatView: View {
       .padding(.vertical, 12)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.listBg)
+    .wallpaperListBackground()
   }
 
   private func inspectorMemberRow(_ name: String, thread: ChatStore.ChatThread) -> some View {
