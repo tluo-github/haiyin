@@ -398,7 +398,7 @@ struct CollabLiveView: View {
       if workingCount > 0 {
         HStack(spacing: 4) {
           Circle().fill(AgentState.working.color).frame(width: 6, height: 6)
-          Text("\(workingCount) working").font(.caption.weight(.medium)).foregroundStyle(AgentState.working.color)
+          Text("\(workingCount) working").font(.caption.weight(.medium)).wallpaperWarmText(AgentState.working.color)
         }
       }
       if waitingCount > 0 {
@@ -1308,7 +1308,7 @@ private struct AgentListRow: View {
         ProgressView().controlSize(.mini).scaleEffect(0.7)
         Text("working")
           .font(.system(size: 10.5, weight: .medium))
-          .foregroundStyle(AgentState.working.color)
+          .wallpaperWarmText(AgentState.working.color)
       }
       .padding(.horizontal, 6)
       .padding(.vertical, 1.5)

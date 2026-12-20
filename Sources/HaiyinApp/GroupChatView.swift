@@ -1694,11 +1694,11 @@ private struct SystemNoticeRow: View {
         if !message.delivered {
           Image(systemName: "exclamationmark.triangle.fill")
             .font(.system(size: 10))
-            .foregroundStyle(.orange)
+            .wallpaperWarmText()
         }
         Text(message.text)
           .font(.system(size: 11))
-          .foregroundStyle(message.delivered ? Color.secondary : Color.orange)
+          .wallpaperWarmText(message.delivered ? Color.secondary : Color.orange, enabled: !message.delivered)
           .multilineTextAlignment(.center)
       }
       .padding(.horizontal, 10)
@@ -1862,7 +1862,7 @@ private struct BubbleRow: View {
         if !message.delivered {
           Label("未投递\(message.error.map { "：\($0)" } ?? "")", systemImage: "exclamationmark.triangle.fill")
             .font(.caption2)
-            .foregroundStyle(.orange)
+            .wallpaperWarmText()
             .lineLimit(2)
         }
         if !inbox.isEmpty {

@@ -229,7 +229,8 @@ struct MainView: View {
     }
     .frame(height: 38)
     .frame(maxWidth: .infinity)
-    .wallpaperGlass(.bar, solid: DS.listBg)
+    // 只有会话 / 群聊页用玻璃，其他页面保持实色
+    .wallpaperGlass(desk.pane == .collab ? .bar : .solid, solid: DS.listBg)
   }
 
   private func chromeIconButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -630,7 +631,7 @@ private struct IconRail: View {
     .padding(.vertical, 10)
     .frame(width: 54)
     .frame(maxHeight: .infinity)
-    .wallpaperGlass(.bar, solid: DS.listBg)
+    .wallpaperGlass(selection == .collab ? .bar : .solid, solid: DS.listBg)
   }
 
   private func railButton(_ pane: Pane) -> some View {

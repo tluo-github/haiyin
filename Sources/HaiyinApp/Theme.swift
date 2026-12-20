@@ -157,7 +157,7 @@ enum Wallpaper {
   static let pathKey = "windowBackgroundImagePath"
   /// 照片浓度（0.2…1）：越高照片越清楚、面板越透；越低照片越淡、面板越实
   static let strengthKey = "windowBackgroundStrength"
-  static let defaultStrength: Double = 0.75
+  static let defaultStrength: Double = 0.85
   static let strengthRange: ClosedRange<Double> = 0.2...1
 
   /// 两侧补底的模糊半径占源图宽度的比例
@@ -235,7 +235,7 @@ enum Wallpaper {
       return s >= 0.7 ? .ultraThinMaterial : (s >= 0.45 ? .thinMaterial : .regularMaterial)
     case .card:
       return s >= 0.7 ? .thinMaterial : (s >= 0.45 ? .regularMaterial : .thickMaterial)
-    case .clear:
+    case .clear, .solid:
       return .ultraThinMaterial
     }
   }
@@ -254,6 +254,8 @@ enum WallpaperGlass {
   case card
   /// 容器：设了图时完全透明，让下层照片或子面板的材质透出来
   case clear
+  /// 始终实色（全局顶栏、图标栏在会话页以外的页面用）
+  case solid
 }
 
 /// 统一面板背景：没设背景图返回原来的 DS.* 实色，设了图返回对应档位的窗口内材质（不透桌面）
@@ -265,7 +267,7 @@ struct WallpaperGlassBackground<S: Shape>: ViewModifier {
   @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
 
   private var style: AnyShapeStyle {
-    guard Wallpaper.isActive(path) else { return AnyShapeStyle(solid) }
+    guard level != .solid, Wallpaper.isActive(path) else { return AnyShapeStyle(solid) }
     if level == .clear { return AnyShapeStyle(Color.clear) }
     return AnyShapeStyle(Wallpaper.material(level, strength: strength))
   }
@@ -310,6 +312,27 @@ struct WallpaperPlate: ViewModifier {
 
 extension View {
   func wallpaperPlate() -> some View { modifier(WallpaperPlate()) }
+}
+
+/// 照片上的橙色状态字（working、未投递）：设了图且浅色时压深一档，免得和暖金色玻璃糊在一起；其余情况用原色
+struct WallpaperWarmText: ViewModifier {
+  var base: Color
+  var enabled = true
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+  @Environment(\.colorScheme) private var scheme
+
+  private static let deepOrange = Color(nsColor: NSColor(srgbRed: 158 / 255, green: 72 / 255, blue: 0, alpha: 1))
+
+  func body(content: Content) -> some View {
+    content.foregroundStyle(enabled && Wallpaper.isActive(path) && scheme == .light ? Self.deepOrange : base)
+  }
+}
+
+extension View {
+  /// 橙色状态字的前景色，设了背景图的浅色下自动压深
+  func wallpaperWarmText(_ base: Color = .orange, enabled: Bool = true) -> some View {
+    modifier(WallpaperWarmText(base: base, enabled: enabled))
+  }
 }
 
 /// 主窗口最底层：设了背景图就是整窗照片（fill、偏下对齐，按浓度盖画布色），没设就是原来的 DS.canvas
