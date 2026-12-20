@@ -76,11 +76,11 @@ struct SettingsView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .wallpaperPageBackground()
+      .background(DS.canvas)
     }
     .frame(minWidth: embedded ? 600 : 940, minHeight: embedded ? 480 : 620)
     .modifier(SettingsFrameModifier(embedded: embedded))
-    .wallpaperPageBackground()
+    .background(DS.canvas)
     .onAppear {
       if embedded {
         section = desk.settingsTab == .accounts ? .presets : desk.settingsTab
@@ -135,7 +135,7 @@ struct SettingsView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 16)
     .frame(width: 168)
-    .wallpaperListBackground()
+    .background(DS.listBg)
   }
 }
 
@@ -2641,8 +2641,7 @@ private struct AISkillLinksSection: View {
 private struct GeneralSettingsPane: View {
   @AppStorage(Theme.key) private var theme: Theme = .light
   @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
-  @AppStorage(Wallpaper.dimKey) private var wallpaperDim = Wallpaper.defaultDim
-  @AppStorage(Wallpaper.fitKey) private var wallpaperFit = Wallpaper.FitMode.fit.rawValue
+  @AppStorage(Wallpaper.strengthKey) private var wallpaperStrength = Wallpaper.defaultStrength
   @State private var store = ConfigStore.shared
 
   var body: some View {
@@ -2798,7 +2797,7 @@ private struct GeneralSettingsPane: View {
       HStack(alignment: .top, spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
           Text("窗口背景图").font(.callout.weight(.semibold))
-          Text("选一张本地图片铺在海印主窗口底层；只记录路径，不复制也不上传。")
+          Text("显示在会话对话区底下，左右两栏不变；没选会话时清楚显示原图。只记录路径，不复制也不上传。")
             .font(.caption)
             .foregroundStyle(.secondary)
         }
@@ -2835,32 +2834,17 @@ private struct GeneralSettingsPane: View {
             Spacer(minLength: 12)
           }
           HStack(spacing: 10) {
-            Text("显示方式")
+            Text("照片浓度")
               .font(.caption.weight(.medium))
               .foregroundStyle(.secondary)
-            Picker("", selection: $wallpaperFit) {
-              ForEach(Wallpaper.FitMode.allCases) { mode in
-                Text(mode.title).tag(mode.rawValue)
-              }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 170)
-            Spacer()
-            Text("竖图建议完整显示，不裁掉主体").font(.caption2).foregroundStyle(.tertiary)
-          }
-          HStack(spacing: 10) {
-            Text("背景遮罩")
-              .font(.caption.weight(.medium))
-              .foregroundStyle(.secondary)
-            Slider(value: $wallpaperDim, in: 0...Wallpaper.maxDim)
+            Slider(value: $wallpaperStrength, in: Wallpaper.strengthRange)
               .frame(maxWidth: 220)
-            Text("\(Int((wallpaperDim * 100).rounded()))%")
+            Text("\(Int((wallpaperStrength * 100).rounded()))%")
               .font(.caption.monospacedDigit())
               .foregroundStyle(.secondary)
               .frame(width: 38, alignment: .trailing)
             Spacer()
-            Text("越高图片越淡、文字越清晰").font(.caption2).foregroundStyle(.tertiary)
+            Text("越高照片越清楚，越低越素净、文字越清晰").font(.caption2).foregroundStyle(.tertiary)
           }
         } else {
           HStack(spacing: 8) {

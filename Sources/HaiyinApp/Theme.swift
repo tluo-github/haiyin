@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import SwiftUI
 
 /// 全局主题：浅色 / 暗夜，所有窗口（主窗口、终端窗口、拖拽区、菜单栏面板）一起换。
@@ -150,24 +151,25 @@ struct Themed: ViewModifier {
 }
 
 /// 主窗口自定义背景图（只存本地路径，图片原地读取，不复制不上传）
+/// T159：左栏、顶栏、右栏保持原样；只有会话对话区透明露出照片，会话页空闲时清楚显示原图。
 enum Wallpaper {
   static let pathKey = "windowBackgroundImagePath"
-  /// V2：默认遮罩从 60% 降到 30%，避开旧值；旧值仍留在 UserDefaults 里不再读取
-  static let dimKey = "windowBackgroundDimV2"
-  static let fitKey = "windowBackgroundFitMode"
-  static let defaultDim: Double = 0.3
-  static let maxDim: Double = 0.85
+  /// 照片浓度（0.2…1）：越高照片越清楚，越低越接近原来的素色画布
+  static let strengthKey = "windowBackgroundStrength"
+  static let defaultStrength: Double = 0.7
+  static let strengthRange: ClosedRange<Double> = 0.2...1
+  /// 空闲视图图下方是否显示「在左侧选择一个会话」小字（候选期开关，定稿后去掉）
+  static let idleHintKey = "windowBackgroundIdleHint"
 
-  enum FitMode: String, CaseIterable, Identifiable {
-    case fit, fill
-
-    var id: String { rawValue }
-    var title: String { self == .fit ? "完整显示" : "铺满窗口" }
-  }
+  /// 两侧补底的模糊半径占源图宽度的比例
+  private static let blurFraction: CGFloat = 0.06
+  /// 预模糊时把源图缩到这个宽度再算，缓存成小图，窗口缩放不重算
+  private static let ambientWidth: CGFloat = 320
 
   private static var cachedPath = ""
   private static var cachedMtime: Date?
   private static var cachedImage: NSImage?
+  private static var cachedAmbient: NSImage?
 
   /// 把用户填的路径展开成绝对路径（支持 `~`）
   static func resolvedPath(_ raw: String) -> String {
@@ -194,94 +196,109 @@ enum Wallpaper {
     cachedPath = p
     cachedMtime = mtime
     cachedImage = image
+    cachedAmbient = nil
     return image
   }
+
+  /// 两侧补底：缩小 → 稍提饱和 → 重度高斯模糊（边缘先 clamp 再裁回，四周不发黑），按图缓存
+  static func ambientImage(_ raw: String) -> NSImage? {
+    guard let image = loadImage(raw) else { return nil }
+    if let cachedAmbient { return cachedAmbient }
+    guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    let source = CIImage(cgImage: cg)
+    let scale = min(1, ambientWidth / source.extent.width)
+    let small = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    let extent = small.extent
+    let blurred = small
+      .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.2])
+      .clampedToExtent()
+      .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: extent.width * blurFraction])
+      .cropped(to: extent)
+    guard let out = CIContext().createCGImage(blurred, from: extent) else { return nil }
+    let result = NSImage(cgImage: out, size: extent.size)
+    cachedAmbient = result
+    return result
+  }
+
+  /// 照片上的消息卡片底：半透明，透出照片又压得住文字
+  static let cardFill = DS.surface.opacity(0.88)
 }
 
-/// 主窗口最底层：默认是 DS.canvas；设了背景图就铺满窗口，再盖一层可调浓度的画布色遮罩保证文字可读。
-struct WallpaperBackdrop: View {
-  @AppStorage(Wallpaper.pathKey) private var path = ""
-  @AppStorage(Wallpaper.dimKey) private var dim = Wallpaper.defaultDim
-  @AppStorage(Wallpaper.fitKey) private var fitMode = Wallpaper.FitMode.fit.rawValue
+/// 照片层：两侧用同图模糊色补满，中间完整显示（fit）原图、四边柔和渐隐；wash 是盖在上面的画布色浓度（0 = 原图）。
+struct WallpaperPhotoLayer: View {
+  var image: NSImage
+  var ambient: NSImage?
+  var wash: Double
+  var bottomInset: CGFloat = 0
+
+  private let feather: CGFloat = 22
 
   var body: some View {
-    GeometryReader { geo in
-      ZStack {
-        DS.canvas
-        if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
-          if fitMode == Wallpaper.FitMode.fit.rawValue {
-            // 完整显示：竖图/长图不裁掉主体，两侧用同一张图的放大模糊铺底
-            Image(nsImage: image)
-              .resizable()
-              .aspectRatio(contentMode: .fill)
-              .frame(width: geo.size.width, height: geo.size.height)
-              .scaleEffect(1.08)
-              .blur(radius: 38)
-              .clipped()
-            Image(nsImage: image)
-              .resizable()
-              .aspectRatio(contentMode: .fit)
-              .frame(width: geo.size.width, height: geo.size.height)
-          } else {
-            Image(nsImage: image)
-              .resizable()
-              .aspectRatio(contentMode: .fill)
-              .frame(width: geo.size.width, height: geo.size.height)
-              .clipped()
-          }
-          DS.canvas.opacity(min(max(dim, 0), 1))
+    DS.canvas
+      .overlay {
+        if let ambient {
+          Image(nsImage: ambient)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fill)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
+          DS.canvas.opacity(0.35)
         }
       }
-      .frame(width: geo.size.width, height: geo.size.height)
-    }
-    .ignoresSafeArea()
+      .overlay {
+        Image(nsImage: image)
+          .resizable()
+          .interpolation(.high)
+          .aspectRatio(contentMode: .fit)
+          .mask {
+            Rectangle()
+              .padding(feather)
+              .blur(radius: feather)
+          }
+          .padding(.bottom, bottomInset)
+      }
+      .overlay {
+        if wash > 0 {
+          DS.canvas.opacity(min(wash, 1))
+        }
+      }
+      .clipped()
+      .allowsHitTesting(false)
   }
 }
 
-extension View {
-  /// 主窗口页面大底：设了背景图就透明，让主窗口背景图透出来；没设就是原来的 DS.canvas。
-  func wallpaperPageBackground() -> some View {
-    modifier(WallpaperSurfaceModifier(kind: .page))
-  }
-
-  /// 列表 / 顶栏 / 图标轨底：设了背景图时变半透明。
-  func wallpaperListBackground() -> some View {
-    modifier(WallpaperSurfaceModifier(kind: .list))
-  }
-
-  /// 阅读 / 详情面板底：设了背景图时半透明，保证文字可读。
-  func wallpaperReadingBackground() -> some View {
-    modifier(WallpaperSurfaceModifier(kind: .reading))
-  }
-
-  /// 表面面板底（工具栏 / 卡片）：设了背景图时半透明，让背景图透出来。
-  func wallpaperSurfaceBackground() -> some View {
-    modifier(WallpaperSurfaceModifier(kind: .surface))
-  }
-}
-
-private struct WallpaperSurfaceModifier: ViewModifier {
-  enum Kind { case page, list, reading, surface }
-  var kind: Kind
+/// 会话对话区底：设了背景图就是照片层（按「照片浓度」盖一层画布色），没设就是原来的 DS.canvas。
+struct WallpaperChatBackdrop: View {
   @AppStorage(Wallpaper.pathKey) private var path = ""
+  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
 
-  private var active: Bool { Wallpaper.isActive(path) }
-
-  func body(content: Content) -> some View {
-    content.background(background)
-  }
-
-  @ViewBuilder private var background: some View {
-    switch kind {
-    case .page:
-      if active { Color.clear } else { DS.canvas }
-    case .list:
-      if active { DS.listBg.opacity(0.7) } else { DS.listBg }
-    case .reading:
-      if active { DS.readingPane.opacity(0.82) } else { DS.readingPane }
-    case .surface:
-      if active { DS.surface.opacity(0.82) } else { DS.surface }
+  var body: some View {
+    if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
+      let s = min(max(strength, Wallpaper.strengthRange.lowerBound), Wallpaper.strengthRange.upperBound)
+      WallpaperPhotoLayer(image: image, ambient: Wallpaper.ambientImage(path), wash: (1 - s) * 0.85)
+    } else {
+      DS.canvas
     }
+  }
+}
+
+/// 会话页空闲（没选会话）时的详情区：完整、清楚地显示原图，不加遮罩
+struct WallpaperIdleView: View {
+  var image: NSImage
+  var ambient: NSImage?
+  var showHint: Bool
+
+  var body: some View {
+    WallpaperPhotoLayer(image: image, ambient: ambient, wash: 0, bottomInset: showHint ? 34 : 0)
+      .overlay(alignment: .bottom) {
+        if showHint {
+          Text("在左侧选择一个会话")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.bottom, 14)
+        }
+      }
   }
 }
 

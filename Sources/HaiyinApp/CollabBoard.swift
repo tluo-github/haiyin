@@ -267,7 +267,7 @@ struct TaskBoardView: View {
         controls(b, tasks: allTasks, today: allTasks.filter { $0.branch == .done && calendar.includes($0.merged, in: .today) }.count)
           .padding(.horizontal, 20)
           .padding(.vertical, 10)
-          .wallpaperSurfaceBackground()
+          .background(DS.surface)
         Rectangle().fill(DS.divider).frame(height: 1)
 
         HStack(spacing: 0) {
@@ -295,7 +295,7 @@ struct TaskBoardView: View {
               }
             }
           }
-          .wallpaperPageBackground()
+          .background(DS.canvas)
           .onChange(of: b.project) { expandedDone = false }
           .onChange(of: sec) { expandedDone = false }
           .onChange(of: query) { expandedDone = false }
@@ -314,7 +314,7 @@ struct TaskBoardView: View {
         ContentUnavailableView("没有任务清单", systemImage: "checklist",
                                description: Text("工人所在项目的根目录里还没有 TODO.md（带「条目 / 编号」「状态」两列的表格）"))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .wallpaperPageBackground()
+        .background(DS.canvas)
       }
     }
     .onChange(of: desk.focusedBoardProject, initial: true) { _, target in
@@ -1417,7 +1417,7 @@ private struct TodayTimeline: View {
     }
     .padding(.horizontal, 20)
     .padding(.vertical, 8)
-    .wallpaperSurfaceBackground()
+    .background(DS.surface)
   }
 
   private var summary: String {
@@ -1690,7 +1690,7 @@ struct EventHistoryView: View {
         ContentUnavailableView("还没有协作事件", systemImage: "clock.arrow.circlepath",
                                description: Text("大脑 Claude 派活、验收、合并时会写进 ~/.haiyin/events.jsonl"))
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .wallpaperPageBackground()
+          .background(DS.canvas)
       } else {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 20) {
@@ -1718,7 +1718,7 @@ struct EventHistoryView: View {
           .frame(maxWidth: 960, alignment: .leading)
           .frame(maxWidth: .infinity)
         }
-        .wallpaperPageBackground()
+        .background(DS.canvas)
       }
     }
   }
@@ -1821,6 +1821,6 @@ struct BoardInspectorPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
-    .wallpaperReadingBackground()
+    .background(DS.readingPane)
   }
 }

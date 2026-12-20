@@ -212,7 +212,6 @@ struct ChatView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .wallpaperPageBackground()
 
       StatusFooterBar(row: row)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -220,9 +219,9 @@ struct ChatView: View {
         .padding(.bottom, 12)
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
-        .wallpaperPageBackground()
     }
-    .wallpaperPageBackground()
+    // T159：设了背景图时对话区透明，露出照片；没设就是原来的 DS.canvas
+    .background(WallpaperChatBackdrop())
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
   }
 }

@@ -370,7 +370,7 @@ struct ChatMessageCardModifier: ViewModifier {
   @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
 
   private var fillColor: Color {
-    Wallpaper.isActive(wallpaperPath) ? DS.surface.opacity(0.86) : DS.surface
+    Wallpaper.isActive(wallpaperPath) ? Wallpaper.cardFill : DS.surface
   }
 
   func body(content: Content) -> some View {

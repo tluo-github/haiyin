@@ -886,7 +886,7 @@ struct MQMonitorView: View {
       .frame(maxWidth: 1140, alignment: .leading)
       .frame(maxWidth: .infinity)
     }
-    .wallpaperPageBackground()
+    .background(DS.canvas)
     // 仅在「消息队列」选项卡挂载时运行轮询，切走自动 cancel，零后台空耗
     .task(id: model.autoRefresh) {
       await model.refreshAsync(memberHints: currentHints)

@@ -94,6 +94,8 @@ struct CollabLiveView: View {
   @Environment(Haiyin.self) private var desk
   @State private var configStore = ConfigStore.shared
   @State private var pages = SessionPages()
+  @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
+  @AppStorage(Wallpaper.idleHintKey) private var wallpaperIdleHint = true
   /// 左栏底部「归档群 (N)」折叠开关（默认折叠）
   @State private var archivedChatsExpanded = false
   /// 群聊列表（T102：顶部「AI 群」只列全局「AI 群」与独立「微信流」，旧群折叠到底部「归档群 (N)」）
@@ -364,7 +366,7 @@ struct CollabLiveView: View {
         .padding(.vertical, 8)
       }
     }
-    .wallpaperListBackground()
+    .background(DS.listBg)
   }
 
   private var summaryHeader: some View {
@@ -449,7 +451,7 @@ struct CollabLiveView: View {
     .padding(.horizontal, 12)
     .padding(.top, 10)
     .padding(.bottom, 8)
-    .wallpaperListBackground()
+    .background(DS.listBg)
   }
 
   private func projectSection(
@@ -813,13 +815,16 @@ struct CollabLiveView: View {
         GroupChatView()
       } else if let r = collab.row {
         AgentDetail(row: r).id(r.id)
+      } else if Wallpaper.isActive(wallpaperPath), let image = Wallpaper.loadImage(wallpaperPath) {
+        // T159：空闲时详情区完整、清楚地显示原图
+        WallpaperIdleView(image: image, ambient: Wallpaper.ambientImage(wallpaperPath), showHint: wallpaperIdleHint)
       } else {
         ContentUnavailableView("选择一个会话", systemImage: "bubble.left.and.bubble.right",
                                description: Text("在左侧点击任意会话查看对话与交付内容"))
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .wallpaperReadingBackground()
+    .background(DS.readingPane)
   }
 }
 
@@ -1572,7 +1577,7 @@ struct AgentDetail: View {
         }
       }
     }
-    .wallpaperPageBackground()
+    .background(DS.canvas)
     // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台重载
     .task(id: row.session?.file ?? row.id) {
       // 换了会话：先清掉上一个会话的内容，读完前中间显示大菊花
@@ -1685,7 +1690,7 @@ struct AgentDetail: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
     .frame(minHeight: 46)
-    .wallpaperReadingBackground()
+    .background(DS.readingPane)
     .zIndex(20)
   }
 
@@ -1814,7 +1819,7 @@ struct AgentDetail: View {
     }
     .padding(.horizontal, 16)
     .frame(height: 46)
-    .wallpaperReadingBackground()
+    .background(DS.readingPane)
     .zIndex(20)
   }
 
@@ -2005,7 +2010,7 @@ struct FilePreviewPane: View {
       Rectangle().fill(DS.divider).frame(height: 1)
       markdownBody(target.path)
     }
-    .wallpaperReadingBackground()
+    .background(DS.readingPane)
     .task(id: target) {
       await loadContent()
     }

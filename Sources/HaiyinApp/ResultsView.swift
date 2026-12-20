@@ -115,7 +115,7 @@ struct AssistantResultsView: View {
             .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .wallpaperPageBackground()
+        .background(DS.canvas)
       } else if snapshot.isEmpty {
         ContentUnavailableView(
           "\(range.title)还没有记录到工作成果",
@@ -123,7 +123,7 @@ struct AssistantResultsView: View {
           description: Text("当大脑合并工人任务、触发发版，或本机 AI 产生会话记录后，这里会自动以图表呈现工作量与 token 消耗。")
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .wallpaperPageBackground()
+        .background(DS.canvas)
       } else {
         ScrollView {
           VStack(alignment: .leading, spacing: 14) {
@@ -165,7 +165,7 @@ struct AssistantResultsView: View {
           .frame(maxWidth: 1140, alignment: .leading)
           .frame(maxWidth: .infinity)
         }
-        .wallpaperPageBackground()
+        .background(DS.canvas)
       }
     }
     .onChange(of: snapshot.range) { _, _ in

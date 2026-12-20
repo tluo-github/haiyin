@@ -379,7 +379,7 @@ struct MemberCardPane: View {
       .id(memberID)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .wallpaperListBackground()
+    .background(DS.listBg)
   }
 }
 

@@ -828,7 +828,7 @@ struct AssistantPanoramaView: View {
         }
       }
     }
-    .wallpaperPageBackground()
+    .background(DS.canvas)
     .alert(
       "从全景移除「\(pendingHideProject ?? "")」？",
       isPresented: Binding(
@@ -916,7 +916,7 @@ struct AssistantPanoramaView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 7)
-    .wallpaperSurfaceBackground()
+    .background(DS.surface)
   }
 
   private func zoomButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -1619,7 +1619,7 @@ struct AssistantTimelineView: View {
             : "各项目大脑派活、汇报、验收、合并、发版等动态会自动按项目落进对应泳道。")
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .wallpaperPageBackground()
+        .background(DS.canvas)
       } else {
         let isDefaultScale = abs(m.scale - 1.0) < 0.005
         ScrollView([.horizontal, .vertical], showsIndicators: true) {
@@ -1636,7 +1636,7 @@ struct AssistantTimelineView: View {
             .frame(width: max(viewport.width, m.scaledWidth), alignment: m.scaledWidth < viewport.width ? .top : .topLeading)
           }
         }
-        .wallpaperPageBackground()
+        .background(DS.canvas)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { old in
           let first = viewport.height < 1
           viewport = old
@@ -1820,10 +1820,10 @@ struct AssistantTimelineView: View {
           swimlaneHeader(lanes: lanes, laneWidth: m.laneWidth)
           Rectangle().fill(DS.divider).frame(height: 1)
         }
-        .wallpaperSurfaceBackground()
+        .background(DS.surface)
       }
     }
-    .wallpaperPageBackground()
+    .background(DS.canvas)
   }
 
   // MARK: - 顶部筛选、分类汇总与右上角缩放按钮组
@@ -1912,7 +1912,7 @@ struct AssistantTimelineView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 6)
-    .wallpaperSurfaceBackground()
+    .background(DS.surface)
   }
 
   private func zoomControlBar(metrics m: AssistantTimelineZoom.LayoutMetrics) -> some View {
@@ -2008,7 +2008,7 @@ struct AssistantTimelineView: View {
       }
       .padding(.trailing, 10)
       .frame(width: AssistantTimelineZoom.timeColWidth, height: AssistantTimelineZoom.headerHeight)
-      .wallpaperSurfaceBackground()
+      .background(DS.surface)
 
       ForEach(Array(lanes.enumerated()), id: \.element.id) { idx, lane in
         let color = AssistantTimelineData.laneColor(lane.laneIndex, isGlobal: lane.isGlobal)
@@ -2068,7 +2068,7 @@ struct AssistantTimelineView: View {
         .frame(width: laneWidth, height: AssistantTimelineZoom.headerHeight)
       }
     }
-    .wallpaperSurfaceBackground()
+    .background(DS.surface)
   }
 
   private func dayDividerRow(group: DayGroup, totalWidth: CGFloat) -> some View {

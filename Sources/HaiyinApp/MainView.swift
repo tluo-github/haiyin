@@ -41,7 +41,7 @@ struct MainView: View {
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
     .environment(collab)
     .ignoresSafeArea(.container, edges: .top)
-    .background(WallpaperBackdrop())
+    .background(DS.canvas)
     .sheet(item: $desk.request) { r in RunSheet(request: r) }
     .sheet(item: $desk.newSessionTarget) { ws in
       NewSessionSheet(
@@ -226,7 +226,7 @@ struct MainView: View {
     }
     .frame(height: 38)
     .frame(maxWidth: .infinity)
-    .wallpaperListBackground()
+    .background(DS.listBg)
   }
 
   private func chromeIconButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -257,7 +257,7 @@ struct MainView: View {
       WorkspacesView()
     case .accounts:
       AccountsSettingsPane()
-        .wallpaperPageBackground()
+        .background(DS.canvas)
     case .settings:
       SettingsView(embedded: true)
     case .assistant:
@@ -428,6 +428,14 @@ struct MainView: View {
               collab.sessionMemberCard = true
               UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
             }
+          } else if opt.hasPrefix("wp=") {
+            // T159 背景图候选：wp=<图片路径>（wp=off 移除）、strength=<0.2…1>、idlehint=on|off
+            let v = String(opt.dropFirst(3))
+            UserDefaults.standard.set(v == "off" ? "" : v, forKey: Wallpaper.pathKey)
+          } else if opt.hasPrefix("strength="), let v = Double(opt.dropFirst(9)) {
+            UserDefaults.standard.set(v, forKey: Wallpaper.strengthKey)
+          } else if opt.hasPrefix("idlehint=") {
+            UserDefaults.standard.set(opt == "idlehint=on", forKey: Wallpaper.idleHintKey)
           } else if opt.hasPrefix("q=") {
             UserDefaults.standard.set(String(opt.dropFirst(2)), forKey: "boardPreviewQuery")
           } else if opt == "done=open" || opt == "done=closed" {
@@ -614,7 +622,7 @@ private struct IconRail: View {
     .padding(.vertical, 10)
     .frame(width: 54)
     .frame(maxHeight: .infinity)
-    .wallpaperListBackground()
+    .background(DS.listBg)
   }
 
   private func railButton(_ pane: Pane) -> some View {
@@ -771,7 +779,7 @@ struct WorkbenchView: View {
       .frame(maxWidth: .infinity)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .wallpaperPageBackground()
+    .background(DS.canvas)
   }
 
   // MARK: - 上半部分：技能
