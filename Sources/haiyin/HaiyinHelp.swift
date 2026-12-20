@@ -750,7 +750,7 @@ enum HaiyinHelp {
       选项：
         --source <来源>  必填，来源标识（如 wechatflow）
         --chat <聊天名>  必填，群名或聊天人
-        --agent <工具>   可选，claude / codex / agy
+        --agent <工具>   可选，claude / codex / agy / opencode
         --skill <id>     可选，直接指定技能 ID
         --pick [new]     打开收件面板选择（--pick new 命中群记忆可自动接续）
         --meta <路径>    附带元数据 manifest.json

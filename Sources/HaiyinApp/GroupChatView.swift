@@ -296,7 +296,6 @@ struct GroupChatView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(DS.canvas)
 
       readonlyFooter(thread)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -304,9 +303,9 @@ struct GroupChatView: View {
         .padding(.bottom, 12)
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
-        .background(DS.canvas)
     }
-    .background(DS.canvas)
+    // T159：设了背景图时群聊消息区和会话对话区一样透出照片；没设就是原来的 DS.canvas
+    .background(WallpaperChatBackdrop())
   }
 
   /// 顶部筛选条：项目（多选胶囊）+ 成员（下拉），筛选只影响显示

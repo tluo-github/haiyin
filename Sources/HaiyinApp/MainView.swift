@@ -435,6 +435,12 @@ struct MainView: View {
             // 截图预览：只在内存里停用工具（disabled=codex,agy；disabled= 清空），不写 config.json
             let ids = opt.dropFirst(9).split(separator: ",").map(String.init)
             ConfigStore.shared.config.disabledTools = ids.sorted()
+          } else if opt.hasPrefix("wp=") {
+            // T159 背景图候选：wp=<图片路径>（wp=off 移除）、strength=<0.2…1>
+            let v = String(opt.dropFirst(3))
+            UserDefaults.standard.set(v == "off" ? "" : v, forKey: Wallpaper.pathKey)
+          } else if opt.hasPrefix("strength="), let v = Double(opt.dropFirst(9)) {
+            UserDefaults.standard.set(v, forKey: Wallpaper.strengthKey)
           } else if opt.hasPrefix("q=") {
             UserDefaults.standard.set(String(opt.dropFirst(2)), forKey: "boardPreviewQuery")
           } else if opt == "done=open" || opt == "done=closed" {

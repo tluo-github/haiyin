@@ -367,6 +367,11 @@ struct TimeSeparator: View {
 
 struct ChatMessageCardModifier: ViewModifier {
   var highlighted: Bool = false
+  @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
+
+  private var fillColor: Color {
+    Wallpaper.isActive(wallpaperPath) ? Wallpaper.cardFill : DS.surface
+  }
 
   func body(content: Content) -> some View {
     content
@@ -374,7 +379,7 @@ struct ChatMessageCardModifier: ViewModifier {
       .padding(.vertical, 11)
       .background(
         RoundedRectangle(cornerRadius: ChatLayout.cardCornerRadius, style: .continuous)
-          .fill(DS.surface)
+          .fill(fillColor)
       )
       .overlay(
         RoundedRectangle(cornerRadius: ChatLayout.cardCornerRadius, style: .continuous)

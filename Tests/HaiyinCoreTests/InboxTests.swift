@@ -25,6 +25,42 @@ final class InboxTests: XCTestCase {
     }
   }
 
+  /// T158：`_inbox-pick … --agent opencode --model lmstudio:<id>` 解析通过，launch 的 values 带 `--model`
+  func testPickArgumentsWithModel() throws {
+    let id = UUID()
+    let pick = try InboxPickArgs([id.uuidString, "", "--agent", "opencode", "--model", "lmstudio:qwen3-8b", "--account", ""])
+    XCTAssertEqual(pick.id, id)
+    XCTAssertEqual(pick.picked, "")
+    XCTAssertEqual(pick.agent, "opencode")
+    XCTAssertEqual(pick.model, "lmstudio:qwen3-8b")
+    XCTAssertNil(pick.account)
+    XCTAssertNil(pick.previous)
+    let values = InboxPickArgs.launchValues(member: "opencode-inbox-1", title: "微信·群\n一", account: pick.account, model: pick.model)
+    XCTAssertEqual(values, ["--id": "opencode-inbox-1", "--name": "微信·群 一", "--model": "lmstudio:qwen3-8b"])
+
+    let cont = try InboxPickArgs([id.uuidString, "", "--continue", "claude-inbox-x", "--conversation", "c1"])
+    XCTAssertEqual(cont.previous, "claude-inbox-x")
+    XCTAssertEqual(cont.conversationId, "c1")
+    XCTAssertNil(cont.model)
+    XCTAssertEqual(InboxPickArgs.launchValues(member: "m", title: "t", account: "main", model: nil),
+                   ["--id": "m", "--name": "t", "--account": "main"])
+    for bad in [[id.uuidString], ["x", ""], [id.uuidString, "", "--agent", "gpt"], [id.uuidString, "", "--foo", "1"],
+                [id.uuidString, "", "--model"]] {
+      XCTAssertThrowsError(try InboxPickArgs(bad))
+    }
+    XCTAssertNoThrow(try InboxOptions(["--source", "s", "--chat", "c", "--agent", "opencode", "--", "x"]))
+  }
+
+  /// T158：记忆多了 model 字段，旧文件没有这项也能读
+  func testMemoryModelBackwardCompatible() throws {
+    let old = #"[{"source":"s","chat":"c","skill":"","updatedAt":"2026-12-01T00:00:00Z","agent":"claude","account":"main"}]"#
+    let rows = try JSONDecoder().decode([InboxMemory].self, from: Data(old.utf8))
+    XCTAssertNil(rows.first?.model)
+    let row = InboxMemory(source: "s", chat: "c", skill: "", agent: "opencode", model: "lmstudio:qwen3-8b")
+    let back = try JSONDecoder().decode(InboxMemory.self, from: JSONEncoder().encode(row))
+    XCTAssertEqual(back.model, "lmstudio:qwen3-8b")
+  }
+
   func testSelectionAndWorkspace() throws {
     let file = tmp.appendingPathComponent("SKILL.md")
     try "---\nname: demo\nmetadata:\n  workspace: '\(tmp.path)' # 路径\n---".write(to: file, atomically: true, encoding: .utf8)
