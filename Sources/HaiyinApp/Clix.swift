@@ -288,6 +288,27 @@ enum AILaunchPrefs {
   private static func presetKey(_ scope: String) -> String { "aiLaunch.preset.\(scope)" }
   private static func lmStudioModelKey(_ scope: String) -> String { "aiLaunch.lmStudioModel.\(scope)" }
   private static let globalLMStudioModelKey = "aiLaunch.lastLMStudioModel"
+  private static func sourceKey(_ scope: String) -> String { "aiLaunch.source.\(scope)" }
+  private static func apiModelKey(_ scope: String) -> String { "aiLaunch.apiModel.\(scope)" }
+
+  static func preferredSource(scope: String) -> ModelSource {
+    ModelSource(rawValue: defaults.string(forKey: sourceKey(scope)) ?? "cli") ?? .cli
+  }
+
+  static func preferredAPIModel(scope: String) -> String {
+    defaults.string(forKey: apiModelKey(scope)) ?? ""
+  }
+
+  /// 记住来源；API 来源顺带记住模型（本地模型走 `saveLMStudioModel`）
+  static func saveSource(scope: String, source: ModelSource, apiModel: String) {
+    defaults.set(source.rawValue, forKey: sourceKey(scope))
+    if source == .api, !apiModel.isEmpty { defaults.set(apiModel, forKey: apiModelKey(scope)) }
+  }
+
+  /// 只记角色预设（本地模型 / API 来源时用，不把 opencode 记成偏好工具）
+  static func savePresetID(scope: String, presetID: String) {
+    defaults.set(presetID, forKey: presetKey(scope))
+  }
 
   static func preferredTool(scope: String, fallback: String?) -> String {
     if let saved = defaults.string(forKey: toolKey(scope)), !saved.isEmpty { return saved }

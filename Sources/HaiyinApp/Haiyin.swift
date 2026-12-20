@@ -1,4 +1,5 @@
 import AppKit
+import AccountCore
 import HaiyinCore
 import Foundation
 import UserNotifications
@@ -99,6 +100,34 @@ struct RunRequest: Identifiable {
   init() {
     reload()
     loadTasks()
+    startRunSheetPreviewHook()
+  }
+
+  /// 隔离截图预览专用：`RunSheet` 打开时按它预选来源（平时恒为 nil）
+  var previewRunSource: ModelSource?
+
+  /// 隔离截图自测专用（仅设置了 HAIYIN_PREVIEW_CMD_FILE 时生效，平时零开销）：
+  /// 命令带 `run-skill=<技能名或显示名>` 时弹出该技能的「开会话」面板，`run-source=local|api|cli` 预选来源。
+  private func startRunSheetPreviewHook() {
+    guard let file = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !file.isEmpty else { return }
+    Task { @MainActor [weak self] in
+      var last = ""
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard let self, let raw = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+        let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cmd != last else { continue }
+        last = cmd
+        let opts = cmd.split(separator: ":").map(String.init)
+        guard let skillOpt = opts.first(where: { $0.hasPrefix("run-skill=") }) else { continue }
+        let name = String(skillOpt.dropFirst("run-skill=".count))
+        let sourceOpt = opts.first(where: { $0.hasPrefix("run-source=") }).map { String($0.dropFirst("run-source=".count)) }
+        previewRunSource = sourceOpt.flatMap(ModelSource.init(rawValue:))
+        guard let skill = skills.first(where: { $0.name == name || $0.displayName == name }) else { continue }
+        let action = HaiyinAction.fromSkill(skill)
+        if request?.action?.id != action.id { ask(action) }
+      }
+    }
   }
 
   // MARK: 配置（全部从 ~/.haiyin/config.json 与 ~/Documents/海印/config/ 读取）
@@ -379,14 +408,16 @@ struct RunRequest: Identifiable {
   // MARK: 运行
 
   func runAI(_ a: HaiyinAction, files: [String], tool: String, account: String?,
-             prompt: String, contextPrompt: String? = nil, preset: LaunchPreset?) {
+             prompt: String, contextPrompt: String? = nil, preset: LaunchPreset?,
+             model: String? = nil, lmContext: Int? = nil, lmStudioConfig: LMStudioConfig? = nil) {
     let cwd = Paths.expand(a.cwd ?? "~")
     let groups: [[String]] = (a.perFile ?? false) && !files.isEmpty ? files.map { [$0] } : [files]
     let now = Date()
 
     for g in groups {
       let fullPrompt = a.renderPrompt(userPrompt: prompt, files: g, contextOverride: contextPrompt)
-      let cmd = Clix.promptLaunchCommand(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd)
+      let cmd = Clix.promptLaunchCommand(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd,
+                                         model: model, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
       Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: account, directory: cwd)
       openAISession(.card(cmd, cwd))
       let snippet = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
