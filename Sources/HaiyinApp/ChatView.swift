@@ -220,7 +220,7 @@ struct ChatView: View {
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
     }
-    // 设了背景图时对话区透明，露出整窗照片；没设就是原来的 DS.canvas
+    // 设了背景图时对话区铺照片（只这一块）；没设就是原来的 DS.canvas
     .background(WallpaperChatBackdrop())
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
   }

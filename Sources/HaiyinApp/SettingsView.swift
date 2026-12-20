@@ -2894,7 +2894,7 @@ private struct GeneralSettingsPane: View {
       HStack(alignment: .top, spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
           Text("窗口背景图").font(.callout.weight(.semibold))
-          Text("铺满整个主窗口，会话和群聊的左栏、顶栏、右栏、消息卡片变成毛玻璃透出照片；没选会话时清楚显示原图。只记录路径，不复制也不上传。")
+          Text("只在会话和群聊中间的对话区显示，左栏、顶栏、右栏不变；没选会话时清楚显示原图。只记录路径，不复制也不上传。")
             .font(.caption)
             .foregroundStyle(.secondary)
         }
@@ -2941,7 +2941,7 @@ private struct GeneralSettingsPane: View {
               .foregroundStyle(.secondary)
               .frame(width: 38, alignment: .trailing)
             Spacer()
-            Text("越高照片越清楚、面板越透，越低照片越淡、面板越实").font(.caption2).foregroundStyle(.tertiary)
+            Text("越高照片越清楚、卡片越透，越低照片越淡、卡片越实").font(.caption2).foregroundStyle(.tertiary)
           }
         } else {
           HStack(spacing: 8) {
