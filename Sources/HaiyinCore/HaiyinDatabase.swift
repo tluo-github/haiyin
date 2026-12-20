@@ -189,7 +189,7 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private var db: OpaquePointer?
   private var localWriteCounter: Int64 = 0
 
-  private static let schemaVersion = "5"
+  static let currentSchemaVersion = "5"
 
   private init(path: String) throws {
     self.path = path
@@ -359,7 +359,7 @@ public final class HaiyinDatabase: @unchecked Sendable {
       );
       CREATE INDEX IF NOT EXISTS idx_asks_project_status ON asks(project, status);
       """)
-    try setMetaLocked("schema_version", value: Self.schemaVersion)
+    try setMetaLocked("schema_version", value: Self.currentSchemaVersion)
   }
 
   // MARK: - 底层执行辅助

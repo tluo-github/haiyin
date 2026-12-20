@@ -448,7 +448,7 @@ final class SkillSystemTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: legacyPath), "迁移后旧 skills.json 应保留不删")
 
     let db = try HaiyinDatabase.open(path: SkillLinks.databasePath(env: env))
-    XCTAssertEqual(db.schemaVersionValue(), "3")
+    XCTAssertEqual(db.schemaVersionValue(), HaiyinDatabase.currentSchemaVersion)
     XCTAssertTrue(db.isSkillsMigrated())
     XCTAssertEqual(db.skillCount(), 1)
     XCTAssertEqual(db.loadSkills().first?.sourcePath, "~/Code/legacy-skill")

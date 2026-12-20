@@ -50,6 +50,13 @@ final class DataLayoutTests: XCTestCase {
   }
 
   func testCreateRoomLandsInNewLayoutAndBlocksNewDM() throws {
+    // 旧私聊归档 projects/<项目>/chats/dm-archive/：T156 起只在首次迁移进 haiyin.sqlite 时读入，必须在第一次碰 ChatStore 前写好
+    let archive = HaiyinPaths.projectDMArchiveDir("新项目")
+    let oldMeta = ChatMeta(room: "新项目-a-b", kind: .dm, topic: "a ↔ b", creator: "a", members: ["a", "b"], workspace: "新项目")
+    try HaiyinPaths.atomicWrite(JSONEncoder().encode(oldMeta), to: archive + "/新项目-a-b/meta.json")
+    let oldMsg = ChatMessage(seq: 1, ts: "2026-12-10T10:00:00+08:00", from: "a", to: ["b"], text: "归档旧私聊", delivered: true)
+    try HaiyinPaths.appendLine(String(decoding: JSONEncoder().encode(oldMsg), as: UTF8.self), to: archive + "/新项目-a-b.jsonl")
+
     // 项目群：没登记进 members / config 的项目也按提示进 projects/<项目>/chats/
     let project = try ChatStore.ensureProjectRoom(project: "新项目")
     XCTAssertEqual(project.project, "新项目")
@@ -68,13 +75,7 @@ final class DataLayoutTests: XCTestCase {
     XCTAssertThrowsError(try ChatStore.createRoom(room: "私聊", kind: .dm, topic: "a ↔ b", creator: "a", members: ["b"]))
     XCTAssertThrowsError(try ChatStore.appendMessage(room: "私聊", kind: .dm, from: "a", to: ["b"], body: "悄悄话", delivered: true))
 
-    // 旧私聊归档到 projects/<项目>/chats/dm-archive/ 后仍可只读加载并并入项目时间线
-    let archive = HaiyinPaths.projectDMArchiveDir("新项目")
-    let oldMeta = ChatMeta(room: "新项目-a-b", kind: .dm, topic: "a ↔ b", creator: "a", members: ["a", "b"], workspace: "新项目")
-    try HaiyinPaths.atomicWrite(JSONEncoder().encode(oldMeta), to: archive + "/新项目-a-b/meta.json")
-    let oldMsg = ChatMessage(seq: 1, ts: "2026-12-10T10:00:00+08:00", from: "a", to: ["b"], text: "归档旧私聊", delivered: true)
-    try HaiyinPaths.appendLine(String(decoding: JSONEncoder().encode(oldMsg), as: UTF8.self), to: archive + "/新项目-a-b.jsonl")
-
+    // 旧私聊归档只读加载并并入项目时间线（归档在首次迁移进 SQLite 前已写好）
     let rooms = ChatStore.listAllRooms().map(\.meta.room).sorted()
     XCTAssertEqual(rooms, ["新项目", "新项目-a-b", "通用 讨论's"].sorted())
     XCTAssertEqual(Set(ChatStore.roomLogFiles().map(\.room)), ["新项目", "通用 讨论's"], "只读归档私聊不进活跃收件箱监听")
