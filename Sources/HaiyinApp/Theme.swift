@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import SwiftUI
 
 /// 全局主题：浅色 / 暗夜，所有窗口（主窗口、终端窗口、拖拽区、菜单栏面板）一起换。
@@ -146,6 +147,145 @@ struct Themed: ViewModifier {
     content
       .preferredColorScheme(theme.scheme)
       .onChange(of: theme, initial: true) { _, t in Theme.apply(t) }
+  }
+}
+
+/// 主窗口自定义背景图（只存本地路径，图片原地读取，不复制不上传）
+/// T159：左栏、顶栏、右栏保持原样；只有会话 / 群聊的消息区透明露出照片，会话页空闲时清楚显示原图。
+enum Wallpaper {
+  static let pathKey = "windowBackgroundImagePath"
+  /// 照片浓度（0.2…1）：越高照片越清楚，越低越接近原来的素色画布
+  static let strengthKey = "windowBackgroundStrength"
+  static let defaultStrength: Double = 0.75
+  static let strengthRange: ClosedRange<Double> = 0.2...1
+
+  /// 两侧补底的模糊半径占源图宽度的比例
+  private static let blurFraction: CGFloat = 0.06
+  /// 预模糊时把源图缩到这个宽度再算，缓存成小图，窗口缩放不重算
+  private static let ambientWidth: CGFloat = 320
+
+  private static var cachedPath = ""
+  private static var cachedMtime: Date?
+  private static var cachedImage: NSImage?
+  private static var cachedAmbient: NSImage?
+
+  /// 把用户填的路径展开成绝对路径（支持 `~`）
+  static func resolvedPath(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    return (trimmed as NSString).expandingTildeInPath
+  }
+
+  /// 路径非空且文件真实存在（目录不算）
+  static func isActive(_ raw: String) -> Bool {
+    let p = resolvedPath(raw)
+    guard !p.isEmpty else { return false }
+    var isDir: ObjCBool = false
+    return FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue
+  }
+
+  /// 按路径缓存 NSImage，文件修改时间变了才重新读盘
+  static func loadImage(_ raw: String) -> NSImage? {
+    let p = resolvedPath(raw)
+    guard !p.isEmpty else { return nil }
+    let mtime = (try? FileManager.default.attributesOfItem(atPath: p))?[.modificationDate] as? Date
+    if p == cachedPath, let cachedImage, cachedMtime == mtime { return cachedImage }
+    guard let image = NSImage(contentsOfFile: p) else { return nil }
+    cachedPath = p
+    cachedMtime = mtime
+    cachedImage = image
+    cachedAmbient = nil
+    return image
+  }
+
+  /// 两侧补底：缩小 → 稍提饱和 → 重度高斯模糊（边缘先 clamp 再裁回，四周不发黑），按图缓存
+  static func ambientImage(_ raw: String) -> NSImage? {
+    guard let image = loadImage(raw) else { return nil }
+    if let cachedAmbient { return cachedAmbient }
+    guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    let source = CIImage(cgImage: cg)
+    let scale = min(1, ambientWidth / source.extent.width)
+    let small = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    let extent = small.extent
+    let blurred = small
+      .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.2])
+      .clampedToExtent()
+      .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: extent.width * blurFraction])
+      .cropped(to: extent)
+    guard let out = CIContext().createCGImage(blurred, from: extent) else { return nil }
+    let result = NSImage(cgImage: out, size: extent.size)
+    cachedAmbient = result
+    return result
+  }
+
+  /// 照片上的消息卡片底：半透明，透出照片又压得住文字
+  static let cardFill = DS.surface.opacity(0.88)
+}
+
+/// 照片层：两侧用同图模糊色补满，中间完整显示（fit）原图、四边柔和渐隐；wash 是盖在上面的画布色浓度（0 = 原图）。
+struct WallpaperPhotoLayer: View {
+  var image: NSImage
+  var ambient: NSImage?
+  var wash: Double
+
+  private let feather: CGFloat = 22
+
+  var body: some View {
+    DS.canvas
+      .overlay {
+        if let ambient {
+          Image(nsImage: ambient)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fill)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
+          DS.canvas.opacity(0.35)
+        }
+      }
+      .overlay {
+        Image(nsImage: image)
+          .resizable()
+          .interpolation(.high)
+          .aspectRatio(contentMode: .fit)
+          .mask {
+            Rectangle()
+              .padding(feather)
+              .blur(radius: feather)
+          }
+      }
+      .overlay {
+        if wash > 0 {
+          DS.canvas.opacity(min(wash, 1))
+        }
+      }
+      .clipped()
+      .allowsHitTesting(false)
+  }
+}
+
+/// 会话 / 群聊消息区底：设了背景图就是照片层（按「照片浓度」盖一层画布色），没设就是原来的 DS.canvas。
+struct WallpaperChatBackdrop: View {
+  @AppStorage(Wallpaper.pathKey) private var path = ""
+  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
+
+  var body: some View {
+    if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
+      let s = min(max(strength, Wallpaper.strengthRange.lowerBound), Wallpaper.strengthRange.upperBound)
+      WallpaperPhotoLayer(image: image, ambient: Wallpaper.ambientImage(path), wash: (1 - s) * 0.85)
+    } else {
+      DS.canvas
+    }
+  }
+}
+
+/// 会话页空闲（没选会话）时的详情区：只有照片，完整、清楚地显示原图，不加遮罩
+struct WallpaperIdleView: View {
+  var image: NSImage
+  var ambient: NSImage?
+
+  var body: some View {
+    WallpaperPhotoLayer(image: image, ambient: ambient, wash: 0)
   }
 }
 

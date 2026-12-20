@@ -94,6 +94,7 @@ struct CollabLiveView: View {
   @Environment(Haiyin.self) private var desk
   @State private var configStore = ConfigStore.shared
   @State private var pages = SessionPages()
+  @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
   /// 左栏底部「归档群 (N)」折叠开关（默认折叠）
   @State private var archivedChatsExpanded = false
   /// 群聊列表（T102：顶部「AI 群」只列全局「AI 群」与独立「微信流」，旧群折叠到底部「归档群 (N)」）
@@ -813,6 +814,9 @@ struct CollabLiveView: View {
         GroupChatView()
       } else if let r = collab.row {
         AgentDetail(row: r).id(r.id)
+      } else if Wallpaper.isActive(wallpaperPath), let image = Wallpaper.loadImage(wallpaperPath) {
+        // T159：空闲时详情区完整、清楚地显示原图
+        WallpaperIdleView(image: image, ambient: Wallpaper.ambientImage(wallpaperPath))
       } else {
         ContentUnavailableView("选择一个会话", systemImage: "bubble.left.and.bubble.right",
                                description: Text("在左侧点击任意会话查看对话与交付内容"))
