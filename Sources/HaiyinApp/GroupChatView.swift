@@ -181,10 +181,10 @@ struct GroupChatView: View {
           }
         }
       }
-      .background(DS.canvas)
+      .wallpaperGlass(.clear, solid: DS.canvas)
     } else if model.isLoading {
       ChatLoadingView()
-        .background(DS.canvas)
+        .wallpaperGlass(.clear, solid: DS.canvas)
     } else {
       rightEmptyState
     }
@@ -304,7 +304,7 @@ struct GroupChatView: View {
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
     }
-    // T159：设了背景图时群聊消息区和会话对话区一样透出照片；没设就是原来的 DS.canvas
+    // 设了背景图时群聊消息区和会话对话区一样透出整窗照片；没设就是原来的 DS.canvas
     .background(WallpaperChatBackdrop())
   }
 
@@ -430,7 +430,7 @@ struct GroupChatView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 7)
-    .background(DS.readingPane)
+    .wallpaperGlass(.bar, solid: DS.readingPane)
   }
 
   private func timelineScroll(_ thread: ChatStore.ChatThread, displayRows: [GroupTimelineRow]) -> some View {
@@ -780,7 +780,7 @@ struct GroupChatView: View {
     }
     .padding(.horizontal, 16)
     .frame(height: 46)
-    .background(DS.readingPane)
+    .wallpaperGlass(.bar, solid: DS.readingPane)
     .zIndex(20)
   }
 
@@ -936,7 +936,8 @@ struct GroupChatView: View {
       .padding(.vertical, 12)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.listBg)
+    // 外层 DiscussionTabs 已是栏位材质
+    .wallpaperGlass(.clear, solid: DS.listBg)
   }
 
   private func inspectorMemberRow(_ name: String, thread: ChatStore.ChatThread) -> some View {
@@ -1151,7 +1152,7 @@ struct GroupChatView: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 9)
-    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(DS.elevated))
+    .wallpaperGlass(.card, solid: DS.elevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: 12, style: .continuous)
         .strokeBorder(
@@ -1244,7 +1245,7 @@ struct GroupChatView: View {
     .foregroundStyle(.primary)
     .padding(.horizontal, 12)
     .padding(.vertical, 6)
-    .background(DS.readingPane, in: RoundedRectangle(cornerRadius: 10))
+    .wallpaperGlass(.card, solid: DS.readingPane, in: RoundedRectangle(cornerRadius: 10))
     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DS.border))
   }
 
@@ -1705,6 +1706,7 @@ private struct SystemNoticeRow: View {
       .background(
         Capsule().fill(message.delivered ? DS.subtleFill : Color.orange.opacity(0.1))
       )
+      .wallpaperGlass(.card, solid: .clear, in: Capsule())
       Spacer(minLength: 24)
     }
   }
@@ -1781,6 +1783,7 @@ private struct BubbleRow: View {
             .font(.system(size: 10.5).monospacedDigit())
             .foregroundStyle(.tertiary)
         }
+        .wallpaperPlate()
 
         VStack(alignment: .leading, spacing: 8) {
           if !mentions.isEmpty {
@@ -1893,6 +1896,7 @@ private struct BubbleRow: View {
           }
         }
       }
+      .wallpaperPlate()
       .padding(.leading, 4)
     }
   }

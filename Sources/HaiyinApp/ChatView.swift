@@ -220,7 +220,7 @@ struct ChatView: View {
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
     }
-    // T159：设了背景图时对话区透明，露出照片；没设就是原来的 DS.canvas
+    // 设了背景图时对话区透明，露出整窗照片；没设就是原来的 DS.canvas
     .background(WallpaperChatBackdrop())
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
   }
@@ -287,6 +287,7 @@ private struct ChatMessage: View {
           Text(ChatTime.clock(d))
             .font(.system(size: 10.5).monospacedDigit())
             .foregroundStyle(.tertiary)
+            .wallpaperPlate()
             .padding(.trailing, 4)
         }
       }
@@ -313,6 +314,7 @@ private struct ChatMessage: View {
                 .foregroundStyle(.tertiary)
             }
           }
+          .wallpaperPlate()
 
           VStack(alignment: .leading, spacing: 8) {
             if !item.text.isEmpty {
@@ -763,10 +765,7 @@ private struct ThinkingBlockView: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      RoundedRectangle(cornerRadius: 10, style: .continuous)
-        .fill(DS.surface)
-    )
+    .wallpaperGlass(.card, solid: DS.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -1727,7 +1726,7 @@ private struct StatusFooterBar: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
-    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(DS.elevated))
+    .wallpaperGlass(.card, solid: DS.elevated, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: 13, style: .continuous)
         .strokeBorder(row.state == .error || row.state == .waiting || row.state == .done ? row.state.color.opacity(row.state == .error ? 0.55 : 0.45) : DS.borderStrong, lineWidth: 1)

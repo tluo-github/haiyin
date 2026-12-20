@@ -303,7 +303,7 @@ struct DiscussionTabs<Content: View>: View {
         content(selected)
       }
     }
-    .background(DS.listBg)
+    .wallpaperGlass(.bar, solid: DS.listBg)
   }
 
   private var tabs: some View {
@@ -323,7 +323,7 @@ struct DiscussionTabs<Content: View>: View {
       Spacer()
     }
     .padding(.horizontal, 17)
-    .background(DS.surface)
+    .wallpaperGlass(.clear, solid: DS.surface)
     .overlay(alignment: .bottom) { Divider() }
   }
 }

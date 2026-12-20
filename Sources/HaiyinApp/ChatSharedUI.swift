@@ -367,20 +367,14 @@ struct TimeSeparator: View {
 
 struct ChatMessageCardModifier: ViewModifier {
   var highlighted: Bool = false
-  @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
-
-  private var fillColor: Color {
-    Wallpaper.isActive(wallpaperPath) ? Wallpaper.cardFill : DS.surface
-  }
 
   func body(content: Content) -> some View {
     content
       .padding(.horizontal, 14)
       .padding(.vertical, 11)
-      .background(
-        RoundedRectangle(cornerRadius: ChatLayout.cardCornerRadius, style: .continuous)
-          .fill(fillColor)
-      )
+      // 设了背景图时是卡片那一档材质
+      .wallpaperGlass(.card, solid: DS.surface,
+                      in: RoundedRectangle(cornerRadius: ChatLayout.cardCornerRadius, style: .continuous))
       .overlay(
         RoundedRectangle(cornerRadius: ChatLayout.cardCornerRadius, style: .continuous)
           .strokeBorder(highlighted ? Color.accentColor.opacity(0.65) : DS.border, lineWidth: highlighted ? 1.5 : 1)

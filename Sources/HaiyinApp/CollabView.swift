@@ -365,7 +365,7 @@ struct CollabLiveView: View {
         .padding(.vertical, 8)
       }
     }
-    .background(DS.listBg)
+    .wallpaperGlass(.bar, solid: DS.listBg)
   }
 
   private var summaryHeader: some View {
@@ -450,7 +450,8 @@ struct CollabLiveView: View {
     .padding(.horizontal, 12)
     .padding(.top, 10)
     .padding(.bottom, 8)
-    .background(DS.listBg)
+    // 叠在左栏材质上，设了图时透明，免得两层材质
+    .wallpaperGlass(.clear, solid: DS.listBg)
   }
 
   private func projectSection(
@@ -823,7 +824,7 @@ struct CollabLiveView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.readingPane)
+    .wallpaperGlass(.clear, solid: DS.readingPane)
   }
 }
 
@@ -1576,7 +1577,8 @@ struct AgentDetail: View {
         }
       }
     }
-    .background(DS.canvas)
+    // 整页时透明露出照片；群聊右栏里滑出时整块算右栏，用栏位材质
+    .wallpaperGlass(side == nil ? .clear : .bar, solid: DS.canvas)
     // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台重载
     .task(id: row.session?.file ?? row.id) {
       // 换了会话：先清掉上一个会话的内容，读完前中间显示大菊花
@@ -1689,7 +1691,8 @@ struct AgentDetail: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
     .frame(minHeight: 46)
-    .background(DS.readingPane)
+    // 群聊右栏里滑出时外层已是栏位材质，这里透明免得叠两层
+    .wallpaperGlass(.clear, solid: DS.readingPane)
     .zIndex(20)
   }
 
@@ -1818,7 +1821,7 @@ struct AgentDetail: View {
     }
     .padding(.horizontal, 16)
     .frame(height: 46)
-    .background(DS.readingPane)
+    .wallpaperGlass(.bar, solid: DS.readingPane)
     .zIndex(20)
   }
 

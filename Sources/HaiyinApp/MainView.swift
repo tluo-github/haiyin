@@ -36,12 +36,15 @@ struct MainView: View {
 
         contentArea
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+          // T162：整窗照片只给会话 / 群聊这套三栏用，其他页面补回实色底（没设图时和根底同色，无变化）
+          .background(desk.pane == .collab ? Color.clear : DS.canvas)
       }
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
     .environment(collab)
     .ignoresSafeArea(.container, edges: .top)
-    .background(DS.canvas)
+    // T162：设了背景图时最底层是整窗照片，没设就是原来的 DS.canvas
+    .background(WallpaperWindowBackdrop().ignoresSafeArea())
     .sheet(item: $desk.request) { r in RunSheet(request: r) }
     .sheet(item: $desk.newSessionTarget) { ws in
       NewSessionSheet(
@@ -226,7 +229,7 @@ struct MainView: View {
     }
     .frame(height: 38)
     .frame(maxWidth: .infinity)
-    .background(DS.listBg)
+    .wallpaperGlass(.bar, solid: DS.listBg)
   }
 
   private func chromeIconButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -627,7 +630,7 @@ private struct IconRail: View {
     .padding(.vertical, 10)
     .frame(width: 54)
     .frame(maxHeight: .infinity)
-    .background(DS.listBg)
+    .wallpaperGlass(.bar, solid: DS.listBg)
   }
 
   private func railButton(_ pane: Pane) -> some View {
