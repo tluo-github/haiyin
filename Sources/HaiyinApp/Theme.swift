@@ -219,7 +219,7 @@ enum Wallpaper {
     return result
   }
 
-  /// 整窗照片裁切时的竖直取景：0 = 顶对齐，1 = 底对齐。这张图主体（师父和水池）在中下部
+  /// 对话区照片裁切时的竖直取景：0 = 顶对齐，1 = 底对齐。这张图主体（师父和水池）在中下部
   static let verticalBias: CGFloat = 0.85
 
   /// 夹到合法范围的照片浓度
@@ -227,17 +227,10 @@ enum Wallpaper {
     min(max(s, strengthRange.lowerBound), strengthRange.upperBound)
   }
 
-  /// 面板材质：栏位一档、卡片比栏位实一档；浓度越高越透
-  static func material(_ level: WallpaperGlass, strength: Double) -> Material {
+  /// 对话区里卡片的材质：浓度越高越透
+  static func cardMaterial(strength: Double) -> Material {
     let s = clampedStrength(strength)
-    switch level {
-    case .bar:
-      return s >= 0.7 ? .ultraThinMaterial : (s >= 0.45 ? .thinMaterial : .regularMaterial)
-    case .card:
-      return s >= 0.7 ? .thinMaterial : (s >= 0.45 ? .regularMaterial : .thickMaterial)
-    case .clear, .solid:
-      return .ultraThinMaterial
-    }
+    return s >= 0.7 ? .thinMaterial : (s >= 0.45 ? .regularMaterial : .thickMaterial)
   }
 
   /// 照片上盖的画布色浓度：浓度 1 时为 0（原图），越低照片越淡
@@ -246,52 +239,31 @@ enum Wallpaper {
   }
 }
 
-/// 设了背景图时面板背景的档位（T162）
-enum WallpaperGlass {
-  /// 栏位：图标栏、会话左栏、顶栏、右侧信息栏
-  case bar
-  /// 卡片：消息卡片、输入框 / 底部状态条、思考块、文档预览
-  case card
-  /// 容器：设了图时完全透明，让下层照片或子面板的材质透出来
-  case clear
-  /// 始终实色（全局顶栏、图标栏在会话页以外的页面用）
-  case solid
-}
-
-/// 统一面板背景：没设背景图返回原来的 DS.* 实色，设了图返回对应档位的窗口内材质（不透桌面）
-struct WallpaperGlassBackground<S: Shape>: ViewModifier {
-  var level: WallpaperGlass
+/// 对话区里的卡片背景（消息卡片、输入框 / 底部状态条、思考块、导出提示）：没设背景图是原来的 DS.* 实色，设了图是卡片材质（不透桌面）
+struct WallpaperCardBackground<S: Shape>: ViewModifier {
   var solid: Color
-  var shape: S?
+  var shape: S
   @AppStorage(Wallpaper.pathKey) private var path = ""
   @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
 
-  private var style: AnyShapeStyle {
-    guard level != .solid, Wallpaper.isActive(path) else { return AnyShapeStyle(solid) }
-    if level == .clear { return AnyShapeStyle(Color.clear) }
-    return AnyShapeStyle(Wallpaper.material(level, strength: strength))
-  }
-
   func body(content: Content) -> some View {
-    if let shape {
-      content.background(style, in: shape)
+    if Wallpaper.isActive(path) {
+      content.background(Wallpaper.cardMaterial(strength: strength), in: shape)
     } else {
-      content.background(style)
+      content.background(solid, in: shape)
     }
   }
 }
 
 extension View {
-  /// 整块面板背景（铺满，含安全区，和原来的 `.background(DS.xxx)` 等价）
-  func wallpaperGlass(_ level: WallpaperGlass, solid: Color) -> some View {
-    modifier(WallpaperGlassBackground<Rectangle>(level: level, solid: solid, shape: nil))
-  }
-
-  /// 指定形状的面板背景（卡片圆角等）
+  /// 对话区卡片背景，和原来的 `.background(DS.xxx, in: shape)` 等价
   func wallpaperGlass<S: Shape>(_ level: WallpaperGlass, solid: Color, in shape: S) -> some View {
-    modifier(WallpaperGlassBackground(level: level, solid: solid, shape: shape))
+    modifier(WallpaperCardBackground(solid: solid, shape: shape))
   }
 }
+
+/// 只剩卡片一档，保留调用处的 `.card` 写法
+enum WallpaperGlass { case card }
 
 /// 直接落在照片上的小字（发言人名、时间戳、投递状态）：设了图时垫一块卡片材质的胶囊底，往外扩、不改布局；没设图原样
 struct WallpaperPlate: ViewModifier {
@@ -302,7 +274,7 @@ struct WallpaperPlate: ViewModifier {
     content.background {
       if Wallpaper.isActive(path) {
         Capsule()
-          .fill(Wallpaper.material(.card, strength: strength))
+          .fill(Wallpaper.cardMaterial(strength: strength))
           .padding(.horizontal, -7)
           .padding(.vertical, -2.5)
       }
@@ -335,21 +307,7 @@ extension View {
   }
 }
 
-/// 主窗口最底层：设了背景图就是整窗照片（fill、偏下对齐，按浓度盖画布色），没设就是原来的 DS.canvas
-struct WallpaperWindowBackdrop: View {
-  @AppStorage(Wallpaper.pathKey) private var path = ""
-  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
-
-  var body: some View {
-    if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
-      WallpaperPhotoLayer(image: image, wash: Wallpaper.wash(strength: strength))
-    } else {
-      DS.canvas
-    }
-  }
-}
-
-/// 整窗照片层：按 fill 铺满、竖直方向按 `Wallpaper.verticalBias` 偏下取景；wash 是盖在上面的画布色浓度（0 = 原图）。
+/// 对话区照片层：按 fill 铺满、竖直方向按 `Wallpaper.verticalBias` 偏下取景；wash 是盖在上面的画布色浓度（0 = 原图）。
 struct WallpaperPhotoLayer: View {
   var image: NSImage
   var wash: Double
@@ -413,12 +371,17 @@ struct WallpaperFitLayer: View {
   }
 }
 
-/// 会话 / 群聊消息区底：设了背景图时透明（照片由窗口底层 `WallpaperWindowBackdrop` 提供），没设就是原来的 DS.canvas。
+/// 会话 / 群聊中间对话区的底：设了背景图就在这块区域里铺照片（fill、偏下取景，按浓度盖画布色），没设就是原来的 DS.canvas。
 struct WallpaperChatBackdrop: View {
   @AppStorage(Wallpaper.pathKey) private var path = ""
+  @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
 
   var body: some View {
-    Wallpaper.isActive(path) ? Color.clear : DS.canvas
+    if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
+      WallpaperPhotoLayer(image: image, wash: Wallpaper.wash(strength: strength))
+    } else {
+      DS.canvas
+    }
   }
 }
 

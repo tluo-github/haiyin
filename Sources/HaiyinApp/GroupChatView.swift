@@ -181,10 +181,10 @@ struct GroupChatView: View {
           }
         }
       }
-      .wallpaperGlass(.clear, solid: DS.canvas)
+      .background(DS.canvas)
     } else if model.isLoading {
       ChatLoadingView()
-        .wallpaperGlass(.clear, solid: DS.canvas)
+        .background(DS.canvas)
     } else {
       rightEmptyState
     }
@@ -304,7 +304,7 @@ struct GroupChatView: View {
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
     }
-    // 设了背景图时群聊消息区和会话对话区一样透出整窗照片；没设就是原来的 DS.canvas
+    // 设了背景图时群聊消息区和会话对话区一样铺照片；没设就是原来的 DS.canvas
     .background(WallpaperChatBackdrop())
   }
 
@@ -430,7 +430,7 @@ struct GroupChatView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 7)
-    .wallpaperGlass(.bar, solid: DS.readingPane)
+    .background(DS.readingPane)
   }
 
   private func timelineScroll(_ thread: ChatStore.ChatThread, displayRows: [GroupTimelineRow]) -> some View {
@@ -780,7 +780,7 @@ struct GroupChatView: View {
     }
     .padding(.horizontal, 16)
     .frame(height: 46)
-    .wallpaperGlass(.bar, solid: DS.readingPane)
+    .background(DS.readingPane)
     .zIndex(20)
   }
 
@@ -936,8 +936,7 @@ struct GroupChatView: View {
       .padding(.vertical, 12)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    // 外层 DiscussionTabs 已是栏位材质
-    .wallpaperGlass(.clear, solid: DS.listBg)
+    .background(DS.listBg)
   }
 
   private func inspectorMemberRow(_ name: String, thread: ChatStore.ChatThread) -> some View {
