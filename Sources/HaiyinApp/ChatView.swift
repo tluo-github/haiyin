@@ -249,7 +249,6 @@ private struct ChatMessage: View {
   @State private var expanded = false
   @State private var toolsExpanded = false
   @State private var replyHintExpanded = false
-  @State private var hovering = false
 
   var body: some View {
     switch item.role {
@@ -299,7 +298,7 @@ private struct ChatMessage: View {
         if item.date != nil || !item.text.isEmpty {
           HStack(spacing: 8) {
             if !item.text.isEmpty {
-              CopyHoverButton(text: item.text, visible: hovering)
+              CopyMessageButton(text: item.text)
             }
             if let d = item.date {
               Text(ChatTime.clock(d))
@@ -311,8 +310,6 @@ private struct ChatMessage: View {
           .padding(.trailing, 4)
         }
       }
-      .contentShape(Rectangle())
-      .onHoverAlways { hovering = $0 }
       .frame(maxWidth: .infinity, alignment: .trailing)
 
     case .reply:
@@ -340,7 +337,7 @@ private struct ChatMessage: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .overlay(alignment: .trailing) {
             if !item.text.isEmpty {
-              CopyHoverButton(text: item.text, visible: hovering)
+              CopyMessageButton(text: item.text)
                 .padding(.trailing, 4)
             }
           }
@@ -363,8 +360,6 @@ private struct ChatMessage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-      .onHoverAlways { hovering = $0 }
 
     case .thinking:
       ThinkingBlockView(
@@ -386,9 +381,9 @@ private struct ChatMessage: View {
     }
   }
 
-  /// 右键菜单和悬停按钮共用：复制整条 Markdown 原文
+  /// 右键菜单和复制按钮共用：复制整条 Markdown 原文
   private func copyText() {
-    CopyHoverButton.copy(item.text)
+    CopyMessageButton.copy(item.text)
   }
 
   @ViewBuilder private var copyMenu: some View {
