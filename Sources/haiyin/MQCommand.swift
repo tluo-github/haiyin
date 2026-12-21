@@ -280,7 +280,7 @@ enum MQCommand {
     let autoAck = parsed.flags.contains("--auto-ack")
     let fromNow = parsed.flags.contains("--from-now")
     let jsonMode = parsed.flags.contains("--json")
-    let kinds = try parseKinds(parsed.values["--kind"])
+    let (kinds, skipKinds) = try parseKinds(parsed.values["--kind"])
 
     if fromNow {
       _ = try MQStore.shared.seekToLatest(topic: topic, consumerId: consumerId)
@@ -299,7 +299,8 @@ enum MQCommand {
       batchMs: batchMs,
       livenessInterval: livenessInterval,
       livenessCheck: livenessMonitor.map { monitor in { _ = monitor.checkOnce() } },
-      kinds: kinds
+      kinds: kinds,
+      skipKinds: skipKinds
     )
 
     if events.isEmpty {
@@ -350,7 +351,7 @@ enum MQCommand {
     let autoAck = parsed.flags.contains("--auto-ack")
     let fromNow = parsed.flags.contains("--from-now")
     let jsonMode = parsed.flags.contains("--json")
-    let kinds = try parseKinds(parsed.values["--kind"])
+    let (kinds, skipKinds) = try parseKinds(parsed.values["--kind"])
 
     if fromNow {
       _ = try MQStore.shared.seekToLatest(topic: topic, consumerId: consumerId)
@@ -370,7 +371,8 @@ enum MQCommand {
         batchMs: batchMs,
         livenessInterval: livenessInterval,
         livenessCheck: livenessMonitor.map { monitor in { _ = monitor.checkOnce() } },
-        kinds: kinds
+        kinds: kinds,
+        skipKinds: skipKinds
       )
       guard !events.isEmpty else { continue }
       for ev in events {
@@ -553,9 +555,9 @@ enum MQCommand {
     return HaiyinPaths.sanitizeFileName(first)
   }
 
-  /// `--kind a,b`：显式列出才领取；不给时用 `MQWaiter.defaultKinds`（不含 `input`）
-  static func parseKinds(_ raw: String?) throws -> Set<MQEventKind> {
-    guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return MQWaiter.defaultKinds }
+  /// `--kind a,b`：显式列出才领取、不跳过别的；不给时领全部类型，但跳过 `input`（归成员 Stop 补推的消费者管）
+  static func parseKinds(_ raw: String?) throws -> (kinds: Set<MQEventKind>?, skipKinds: Set<MQEventKind>) {
+    guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return (nil, MQWaiter.defaultSkipKinds) }
     var out: Set<MQEventKind> = []
     for item in splitCSV(raw) {
       guard let k = MQEventKind(rawValue: item.lowercased()) else {
@@ -563,7 +565,7 @@ enum MQCommand {
       }
       out.insert(k)
     }
-    return out
+    return (out, [])
   }
 
   private static func splitCSV(_ raw: String) -> [String] {

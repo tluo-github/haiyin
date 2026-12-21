@@ -267,7 +267,8 @@ final class MQCommandTests: XCTestCase {
     XCTAssertEqual(skip.status, 0, skip.stderr)
     XCTAssertTrue(skip.stdout.contains(#""event":"timeout""#), skip.stdout)
 
-    let got = try runCLI(["mq", "wait", "--for", "claude-x", "--consumer", "claude-x", "--kind", "input", "--timeout", "1", "--json"])
+    // 默认 wait 已把 input 跳过（不卡提交进度）；显式 --kind input 用另一个消费者能领到
+    let got = try runCLI(["mq", "wait", "--for", "claude-x", "--consumer", "claude-x-input", "--kind", "input", "--timeout", "1", "--json"])
     XCTAssertEqual(got.status, 0, got.stderr)
     let ev = try JSONDecoder().decode(MQEvent.self, from: Data(got.stdout.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
     XCTAssertEqual(ev.kind, .input)

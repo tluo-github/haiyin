@@ -567,20 +567,42 @@ final class MQTests: XCTestCase {
     XCTAssertEqual(lines.count, 1)
   }
 
-  // MARK: - 7f. T166：MQWaiter 默认不领 input，显式 kinds 才领
+  // MARK: - 7f. T166：大脑 wait/watch 默认跳过 input 且不卡提交进度；input 仍归成员 Stop 补推
 
-  func testWaiterSkipsInputByDefault() throws {
+  func testBrainWaitSkipsInputWithoutStallingAndStopStillFlushes() throws {
+    let brain = MemberRecord(id: "claude-brain", name: "claude-brain", tool: .claude, sessionId: "PANE-B", path: "/tmp/haiyin", project: "haiyin", role: .brain)
     let store = MQStore(baseDir: tempRoot.appendingPathComponent("mq-input-wait").path)
-    _ = try store.publish(eventInput: MQEventInput(kind: .input, from: "user", to: ["brain"], summary: "直发"))
-    _ = try store.publish(eventInput: MQEventInput(kind: .state, from: "w1", to: ["brain"], summary: "状态"))
+    _ = try store.publish(eventInput: MQEventInput(kind: .input, from: "user", to: ["claude-brain"], summary: "直发"))
+    _ = try store.publish(eventInput: MQEventInput(kind: .mention, from: "w1", to: ["claude-brain"], summary: "@大脑"))
     let waiter = MQWaiter(store: store, topic: MQStore.defaultTopic)
-    let batch = try waiter.waitForEvents(consumerId: "brain", matchTargets: ["brain"], timeoutSeconds: 1, batchMs: 0)
-    XCTAssertEqual(batch.map(\.kind), [.state])
+    let targets = ["claude-brain", "role:brain"]
+
+    let batch = try waiter.waitForEvents(consumerId: "brain", matchTargets: targets, timeoutSeconds: 1, batchMs: 0)
+    XCTAssertEqual(batch.map(\.kind), [.mention])
     _ = try store.ack(consumerId: "brain", seqs: batch.map(\.seq))
-    let empty = try waiter.waitForEvents(consumerId: "brain", matchTargets: ["brain"], timeoutSeconds: 0.3, batchMs: 0)
+    let st = store.status(consumerId: "brain").consumers.first
+    XCTAssertEqual(st?.committedSeq, 2, "input 被跳过，提交前缀推进到末尾")
+    XCTAssertEqual(st?.inflightCount, 0)
+    let empty = try waiter.waitForEvents(consumerId: "brain", matchTargets: targets, timeoutSeconds: 0.3, batchMs: 0)
     XCTAssertTrue(empty.isEmpty)
-    let inputs = try waiter.waitForEvents(consumerId: "brain", matchTargets: ["brain"], timeoutSeconds: 1, batchMs: 0, kinds: [.input])
-    XCTAssertEqual(inputs.map(\.summary), ["直发"])
+
+    // 显式 --kind input 能领到（另一个消费者）
+    let explicit = try waiter.waitForEvents(consumerId: "brain-input", matchTargets: targets, timeoutSeconds: 1, batchMs: 0, kinds: [.input])
+    XCTAssertEqual(explicit.map(\.summary), ["直发"])
+
+    // Stop 补推（consumer = 成员 ID）仍能领到这条 input
+    let now = Date()
+    var pasted: [String] = []
+    let rec = HookStateRecord(
+      tool: .claude, sessionId: "s-b", cwd: "/tmp/haiyin", paneId: "PANE-B",
+      event: "Stop", state: .done, updatedAt: HaiyinTime.iso(now), updatedAtEpoch: now.timeIntervalSince1970
+    )
+    let r = MQHookBridge.handleIngestedHook(
+      record: rec, previousState: .working, store: store, members: [brain], now: now,
+      deliverLine: { _, _ in }, deliverText: { _, text in pasted.append(text) }
+    )
+    XCTAssertEqual(pasted, ["直发"])
+    XCTAssertEqual(r.autoPushedSeqs, [1])
   }
 
   // MARK: - 8. MQWaiter 毫秒级唤醒、防抖合并与进程存活巡检

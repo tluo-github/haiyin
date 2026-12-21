@@ -706,6 +706,7 @@ public final class MQStore: @unchecked Sendable {
     consumerId: String,
     matchTargets: [String],
     kinds: Set<MQEventKind>? = nil,
+    skipKinds: Set<MQEventKind> = [],
     excludeFrom: Set<String> = [],
     limit: Int = 20,
     leaseSeconds: Int = MQStore.defaultLeaseSeconds,
@@ -779,7 +780,8 @@ public final class MQStore: @unchecked Sendable {
           continue
         }
 
-        let matchesTarget = event.matches(targets: matchTargets)
+        // skipKinds：这个消费者不负责的类型（如大脑 wait/watch 不管 input），按「目标不匹配」安全跳过，不卡提交进度
+        let matchesTarget = event.matches(targets: matchTargets) && !skipKinds.contains(event.kind)
         let matchesKind = kinds.map { $0.contains(event.kind) } ?? true
         let isSelf = !lowerExcluded.isEmpty && lowerExcluded.contains(event.from.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
 

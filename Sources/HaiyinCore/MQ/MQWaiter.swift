@@ -15,8 +15,8 @@ public final class MQWaiter {
   public let store: MQStore
   public let topic: String
 
-  /// `wait` / `watch` 默认领取的事件类型：除 `input`（站长直发给某成员的原文，由 Stop 补推）以外全部
-  public static let defaultKinds: Set<MQEventKind> = Set(MQEventKind.allCases).subtracting([.input])
+  /// `wait` / `watch` 默认跳过的事件类型：`input`（站长直发给某成员的原文）归该成员 Stop 补推的消费者管
+  public static let defaultSkipKinds: Set<MQEventKind> = [.input]
 
   private var watches: [String: Watch] = [:]
   private let wake = DispatchSemaphore(value: 0)
@@ -93,11 +93,14 @@ public final class MQWaiter {
     batchMs: Int = 300,
     livenessInterval: TimeInterval? = nil,
     livenessCheck: (() -> Void)? = nil,
-    kinds: Set<MQEventKind>? = MQWaiter.defaultKinds
+    kinds: Set<MQEventKind>? = nil,
+    skipKinds: Set<MQEventKind> = MQWaiter.defaultSkipKinds
   ) throws -> [MQEvent] {
     let startTime = Date()
     let overallDeadline: Date? = timeoutSeconds > 0 ? startTime.addingTimeInterval(timeoutSeconds) : nil
     var lastLiveness = startTime
+    // 显式要领的类型不再跳过（如 --kind input）
+    let effectiveSkip = skipKinds.subtracting(kinds ?? [])
 
     refreshWatches()
 
@@ -108,6 +111,7 @@ public final class MQWaiter {
         consumerId: consumerId,
         matchTargets: matchTargets,
         kinds: kinds,
+        skipKinds: effectiveSkip,
         limit: limit,
         leaseSeconds: leaseSeconds,
         now: now
@@ -140,6 +144,7 @@ public final class MQWaiter {
             consumerId: consumerId,
             matchTargets: matchTargets,
             kinds: kinds,
+            skipKinds: effectiveSkip,
             limit: extraLimit,
             leaseSeconds: leaseSeconds,
             now: Date()
