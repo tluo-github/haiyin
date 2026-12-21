@@ -4,7 +4,7 @@ import SwiftUI
 
 // 协作详情的「对话」：把会话文件（agy transcript / Claude / Codex 的 jsonl）画成与群聊统一视觉的聊天界面。
 // 特点：柔和画布底色、居中 ~800pt 阅读列、用户发言靠右气泡、AI 回复左对齐圆角卡片（T20 角色配色头像 + 工具角标 + 名字 + 身份标签 + 时间戳）、
-// Markdown 按块折叠、可展开工具调用、内嵌缩略图与底部克制只读状态栏。
+// Markdown 按块折叠、可展开工具调用、内嵌缩略图与底部状态栏与输入框（经 haiyin send 投递）。
 
 struct ChatView: View {
   var row: AgentRow
@@ -214,6 +214,7 @@ struct ChatView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       StatusFooterBar(row: row)
+        .id(row.id)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
         .padding(.horizontal, ChatLayout.readingHorizontalMargin)
         .padding(.bottom, 12)
@@ -1674,11 +1675,45 @@ private struct ChatCodeBlock: View {
   }
 }
 
-/// 底部只读状态栏：克制悬浮条，清楚表明当前状态并提供「去 iTerm / 去 iTerm 批准」入口
+/// 底栏：状态行 + 多行输入框 + 去 iTerm。回车经 `haiyin send` 原文投给这个会话（App 自己不打字），对方忙时排队、停下后送达。
 private struct StatusFooterBar: View {
   var row: AgentRow
 
+  @State private var draft = ""
+  @State private var composerHeight = ComposerTextView.minHeight
+  @State private var sending = false
+  @State private var feedback: Feedback?
+
+  private enum Feedback: Equatable {
+    case queued
+    case failed(String)
+  }
+
   var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      statusRow
+      composerRow
+      if let feedback {
+        feedbackLine(feedback)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .wallpaperGlass(.card, solid: DS.elevated, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 13, style: .continuous)
+        .strokeBorder(row.state == .error || row.state == .waiting || row.state == .done ? row.state.color.opacity(row.state == .error ? 0.55 : 0.45) : DS.borderStrong, lineWidth: 1)
+    )
+    .shadow(color: DS.shadow, radius: 8, y: 2)
+    .onAppear {
+      if let t = PreviewCompose.text { draft = t }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: PreviewCompose.notification)) { _ in
+      if let t = PreviewCompose.text { draft = t }
+    }
+  }
+
+  private var statusRow: some View {
     HStack(alignment: .center, spacing: 12) {
       indicator
 
@@ -1722,16 +1757,109 @@ private struct StatusFooterBar: View {
       }
       .buttonStyle(.plain)
       .disabled(row.paneSessionId == nil)
-      .help("切到 iTerm 里的这个分屏去回复或批准（本界面只读）")
+      .help("切到 iTerm 里的这个分屏（批准、菜单选择等仍要去 iTerm）")
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
-    .wallpaperGlass(.card, solid: DS.elevated, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 13, style: .continuous)
-        .strokeBorder(row.state == .error || row.state == .waiting || row.state == .done ? row.state.color.opacity(row.state == .error ? 0.55 : 0.45) : DS.borderStrong, lineWidth: 1)
-    )
-    .shadow(color: DS.shadow, radius: 8, y: 2)
+  }
+
+  private var composerRow: some View {
+    HStack(alignment: .bottom, spacing: 8) {
+      ZStack(alignment: .topLeading) {
+        ComposerTextView(
+          text: $draft,
+          height: $composerHeight,
+          isEnabled: canCompose && !sending,
+          onSubmit: submit
+        )
+        .frame(height: composerHeight)
+        if draft.isEmpty {
+          Text(placeholder)
+            .font(.system(size: 13))
+            .foregroundStyle(.tertiary)
+            .padding(.top, ComposerTextView.inset.height)
+            .lineLimit(1)
+            .allowsHitTesting(false)
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 6)
+      .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(DS.subtleFill))
+      .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+      .opacity(canCompose ? 1 : 0.6)
+
+      Button(action: submit) {
+        ZStack {
+          if sending {
+            ProgressView().controlSize(.small)
+          } else {
+            Image(systemName: "arrow.up")
+              .font(.system(size: 12, weight: .bold))
+          }
+        }
+        .frame(width: 28, height: 28)
+        .background(Circle().fill(canSubmit ? Color.accentColor : DS.subtleFill))
+        .foregroundStyle(canSubmit ? Color.white : Color.secondary)
+      }
+      .buttonStyle(.plain)
+      .disabled(!canSubmit)
+      .padding(.bottom, 3)
+      .help("发送（回车），Shift+回车换行")
+    }
+  }
+
+  @ViewBuilder private func feedbackLine(_ f: Feedback) -> some View {
+    switch f {
+    case .queued:
+      Label("已排队，停下后送达", systemImage: "clock")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    case .failed(let msg):
+      Label(msg, systemImage: "exclamationmark.triangle.fill")
+        .font(.caption)
+        .foregroundStyle(DS.stateError)
+        .lineLimit(3)
+        .textSelection(.enabled)
+    }
+  }
+
+  /// 离线 / 无分屏 / 普通终端不能发
+  private var canCompose: Bool {
+    row.state != .missing && row.paneSessionId != nil && row.tool != "shell"
+  }
+
+  private var canSubmit: Bool {
+    canCompose && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private var placeholder: String {
+    if row.state == .missing { return "对方已离线，无法发送" }
+    if row.paneSessionId == nil { return "没有 iTerm 分屏，无法发送" }
+    if row.tool == "shell" { return "普通终端不支持直接发送，请去 iTerm" }
+    switch row.state {
+    case .working: return "对方正忙，发送后排队，停下后送达"
+    case .waiting: return "对方在等批准（批准请去 iTerm），现在发送会排队"
+    default: return "发消息给 \(row.title)，回车发送，Shift+回车换行"
+    }
+  }
+
+  private func submit() {
+    guard canSubmit else { return }
+    let text = draft
+    let memberId = row.id
+    sending = true
+    feedback = nil
+    Task {
+      let outcome = await DirectSendRunner.send(memberId: memberId, text: text)
+      sending = false
+      switch outcome {
+      case .delivered:
+        if draft == text { draft = "" }
+      case .queued:
+        if draft == text { draft = "" }
+        feedback = .queued
+      case .failed(let msg):
+        feedback = .failed(msg)
+      }
+    }
   }
 
   private var detailLine: String? {
@@ -1755,7 +1883,7 @@ private struct StatusFooterBar: View {
         "error · 会话报错"
       }
     case .done: "done"
-    case .idle: row.unrecognized ? "未接入" : "idle · 只读视图"
+    case .idle: row.unrecognized ? "未接入" : "idle"
     case .unknown: "unknown"
     case .missing: "off · 未打开 iTerm 分屏"
     }

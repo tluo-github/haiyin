@@ -258,6 +258,26 @@ final class MQCommandTests: XCTestCase {
     XCTAssertEqual(status.consumers.first?.inflightCount, 0)
   }
 
+  /// T166：mq wait 默认不输出 input 事件，显式 --kind input 才领取
+  func testCLIMQWaitSkipsInputByDefault() throws {
+    let pub = try runCLI(["mq", "pub", "--kind", "input", "--to", "claude-x", "--from", "user", "站长直发"])
+    XCTAssertEqual(pub.status, 0, pub.stderr)
+
+    let skip = try runCLI(["mq", "wait", "--for", "claude-x", "--consumer", "claude-x", "--timeout", "1", "--json"])
+    XCTAssertEqual(skip.status, 0, skip.stderr)
+    XCTAssertTrue(skip.stdout.contains(#""event":"timeout""#), skip.stdout)
+
+    // 默认 wait 已把 input 跳过（不卡提交进度）；显式 --kind input 用另一个消费者能领到
+    let got = try runCLI(["mq", "wait", "--for", "claude-x", "--consumer", "claude-x-input", "--kind", "input", "--timeout", "1", "--json"])
+    XCTAssertEqual(got.status, 0, got.stderr)
+    let ev = try JSONDecoder().decode(MQEvent.self, from: Data(got.stdout.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
+    XCTAssertEqual(ev.kind, .input)
+    XCTAssertEqual(ev.summary, "站长直发")
+
+    let bad = try runCLI(["mq", "wait", "--for", "claude-x", "--kind", "nope", "--timeout", "1"])
+    XCTAssertNotEqual(bad.status, 0)
+  }
+
   func testCLIMQWaitTimeoutExitsZero() throws {
     let res = try runCLI([
       "mq", "wait",

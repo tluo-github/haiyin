@@ -487,7 +487,7 @@ public final class MQStore: @unchecked Sendable {
       let mentionEpoch = HaiyinTime.parse(event.ts)?.timeIntervalSince1970 ?? Date().timeIntervalSince1970
       _ = try? cancelPendingDone(topic: topic, agentAliases: aliases, mentionEpoch: mentionEpoch)
 
-    case .ask, .system:
+    case .ask, .system, .input:
       return
     }
   }
@@ -706,6 +706,7 @@ public final class MQStore: @unchecked Sendable {
     consumerId: String,
     matchTargets: [String],
     kinds: Set<MQEventKind>? = nil,
+    skipKinds: Set<MQEventKind> = [],
     excludeFrom: Set<String> = [],
     limit: Int = 20,
     leaseSeconds: Int = MQStore.defaultLeaseSeconds,
@@ -731,6 +732,7 @@ public final class MQStore: @unchecked Sendable {
       var skippedSet = Set(state.skippedSeqs)
       var deadSet = Set(state.deadLetters.map(\.seq))
       var reclaimedMeta: [UInt64: (deliveryCount: Int, pushFailureCount: Int)] = [:]
+      var reclaimedEntries: [UInt64: MQInflightEntry] = [:]
       var dirty = false
 
       // Step 1: 回收已过期的 inflight 租约（自动推终端超限的移入 deadLetters；普通大脑重领不进死信）
@@ -759,6 +761,7 @@ public final class MQStore: @unchecked Sendable {
             deadSet.insert(seq)
           } else {
             reclaimedMeta[seq] = (entry.deliveryCount, entry.pushFailureCount)
+            reclaimedEntries[seq] = entry
           }
         }
       }
@@ -777,7 +780,8 @@ public final class MQStore: @unchecked Sendable {
           continue
         }
 
-        let matchesTarget = event.matches(targets: matchTargets)
+        // skipKinds：这个消费者不负责的类型（如大脑 wait/watch 不管 input），按「目标不匹配」安全跳过，不卡提交进度
+        let matchesTarget = event.matches(targets: matchTargets) && !skipKinds.contains(event.kind)
         let matchesKind = kinds.map { $0.contains(event.kind) } ?? true
         let isSelf = !lowerExcluded.isEmpty && lowerExcluded.contains(event.from.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
 
@@ -814,6 +818,13 @@ public final class MQStore: @unchecked Sendable {
           // 已达本次领取上限，停止扫描后续事件，绝不提前跳过未检查的事件
           break
         }
+      }
+
+      // Step 2b: 过期租约本次没被重新领取（kinds / 目标过滤或已达上限）：原样放回，保留推终端失败计数，
+      // 免得按类型分开领取（如 input 与 mention）时互相清零对方的失败次数。
+      let claimedSeqs = Set(claimed.map(\.seq))
+      for (seq, entry) in reclaimedEntries where !claimedSeqs.contains(seq) {
+        state.setInflight(entry, for: seq)
       }
 
       // Step 3: 压缩推进连续已确认/无关/死信的前缀

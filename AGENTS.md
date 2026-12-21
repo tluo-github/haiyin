@@ -6,7 +6,7 @@
 - 数据只在本地：系统数据 `~/.haiyin/`，用户数据 `~/Documents/海印/`。App 与 `HaiyinCore` 不联网；`AccountCore` 未启用时不碰钥匙串、不联网、不挂代理。
 - AI CLI 零配置：不写 MCP、不改各家设置。仅允许：skill 软链、启动免信任弹窗、带 `# haiyin-hook` 标记且只调 `haiyin hook` 的 hooks 条目、站长在「设置 → 权限」开启的步骤清单；一律合并写入，关掉只删自己那段。
 - 只读文件、不读屏幕：状态只来自 hooks、会话文件、进程；不读/截 iTerm 屏幕、不用 iTerm2 Python API；不删改其他仓库。
-- App 只看：往 iTerm 打字只走 `haiyin`；App 只写本地文件（群聊控停、拍板作答）。
+- App 往终端投递一律经 `haiyin send`（单会话页输入框），App 自己不打字；其余只写本地文件（群聊控停、拍板作答）。
 - `haiyin start` 权限固定：Claude/Codex 固定自动审核参数，agy 用 `--dangerously-skip-permissions`；聊天记录只增不改；不动真实讲课录音；装新工具先问；不擅自 `git push`。
 
 ## 架构（Swift Package，macOS 15+，Swift 5，零第三方依赖）

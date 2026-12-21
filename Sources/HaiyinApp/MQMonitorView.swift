@@ -76,6 +76,7 @@ enum MQEventFilterKind: String, CaseIterable, Identifiable, Sendable {
   case ask
   case live
   case system
+  case input
 
   var id: String { rawValue }
 
@@ -87,6 +88,7 @@ enum MQEventFilterKind: String, CaseIterable, Identifiable, Sendable {
     case .ask: "拍板 ask"
     case .live: "报到 live"
     case .system: "系统 system"
+    case .input: "直发 input"
     }
   }
 
@@ -98,6 +100,7 @@ enum MQEventFilterKind: String, CaseIterable, Identifiable, Sendable {
     case .ask: .ask
     case .live: .live
     case .system: .system
+    case .input: .input
     }
   }
 }
@@ -1692,6 +1695,7 @@ extension View {
     case .ask: label = "拍板"
     case .live: label = "报到"
     case .system: label = "系统"
+    case .input: label = "直发"
     }
     return Text(label)
       .font(.system(size: 10.5, weight: .semibold))
@@ -1709,6 +1713,7 @@ extension View {
     case .ask: DS.roleQA
     case .live: DS.quotaNormal
     case .system: DS.roleNone
+    case .input: DS.roleAssistant
     }
   }
 
@@ -1720,6 +1725,7 @@ extension View {
     case .ask: DS.roleQA
     case .live: DS.quotaNormal
     case .system: DS.roleNone
+    case .input: DS.roleAssistant
     }
   }
 }

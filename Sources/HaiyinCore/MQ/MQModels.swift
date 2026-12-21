@@ -7,6 +7,8 @@ public enum MQEventKind: String, Codable, CaseIterable, Sendable {
   case ask
   case live
   case system
+  /// 站长经 `haiyin send` 发给某成员的原文（对方忙时入队，Stop 时补推；`mq wait/watch` 默认不输出）
+  case input
 }
 
 /// MQ 事件优先级：`urgent` 立即唤醒返回，`normal` 可经短防抖窗口合并同批

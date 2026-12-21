@@ -5,6 +5,7 @@ import Foundation
 ///    向 `event` Topic 发布 `kind: state` 事件；
 /// 2. 非大脑成员收到 `Stop`（进入 `done` / `idle`）时，检查 `event` Topic 中发给自己的未 `ack` `mention` 事件，
 ///    若有则限时快速尝试投递到该成员分屏，成功立刻 `ack`，失败计入推终端失败次数。
+/// 3. 任何成员（含大脑）收到 `Stop`（进入 `done` / `idle`）时，先把站长经 `haiyin send` 排队的 `input` 原文全部补推，再走第 2 条。
 public enum MQHookBridge {
 
   public struct ResolvedAgent: Hashable, Sendable {
@@ -91,7 +92,9 @@ public enum MQHookBridge {
     now: Date = Date(),
     doneDebounceSeconds: TimeInterval = MQHookBridge.defaultDoneDebounceSeconds,
     autoPushTimeout: TimeInterval = 3.0,
-    deliverLine: ((String, String) throws -> Void)? = nil
+    inputPushTimeout: TimeInterval = 10.0,
+    deliverLine: ((String, String) throws -> Void)? = nil,
+    deliverText: ((String, String) throws -> Void)? = nil
   ) -> Result {
     let memberList = members ?? MemberStore.load()
     let agent = resolveAgent(record: record, members: memberList)
@@ -190,9 +193,27 @@ public enum MQHookBridge {
       }
     }
 
-    // 空闲自动补推给工人：仅非大脑成员在 Stop 进入 done/idle 且有明确 paneId 时执行
     var pushed: [UInt64] = []
     var failed: [UInt64] = []
+
+    // T166：先补推站长经 `haiyin send` 排队的原文（`input`），大脑与工人都执行
+    if record.event == "Stop",
+       (finalState == .done || finalState == .idle),
+       let paneId = record.paneId, !paneId.isEmpty {
+      let inputRes = flushPendingInputs(
+        agent: agent,
+        paneId: paneId,
+        store: store,
+        topic: topic,
+        now: now,
+        timeout: inputPushTimeout,
+        deliverText: deliverText
+      )
+      pushed += inputRes.pushed
+      failed += inputRes.failed
+    }
+
+    // 空闲自动补推给工人：仅非大脑成员在 Stop 进入 done/idle 且有明确 paneId 时执行
     if record.event == "Stop",
        (finalState == .done || finalState == .idle),
        !RoleStore.isBrain(agent.role),
@@ -206,8 +227,8 @@ public enum MQHookBridge {
         timeout: autoPushTimeout,
         deliverLine: deliverLine
       )
-      pushed = pushRes.pushed
-      failed = pushRes.failed
+      pushed += pushRes.pushed
+      failed += pushRes.failed
     }
 
     return Result(
@@ -254,6 +275,75 @@ public enum MQHookBridge {
       return "\(agentId): \(transition) · 已交付"
     }
     return "\(agentId): \(transition)"
+  }
+
+  /// 补推发给该成员的全部未 ack `input` 事件：按 seq 顺序拼成一段（空行分隔），原文括号粘贴一次送入，成功后全部 ack。
+  /// 没有待补推事件时零副作用直接返回（不碰 AppleScript）。
+  static func flushPendingInputs(
+    agent: ResolvedAgent,
+    paneId: String,
+    store: MQStore,
+    topic: String,
+    now: Date,
+    timeout: TimeInterval,
+    deliverText: ((String, String) throws -> Void)?
+  ) -> (pushed: [UInt64], failed: [UInt64]) {
+    var matchTargets = [agent.id]
+    if agent.name != agent.id {
+      matchTargets.append(agent.name)
+    }
+    let consumerId = agent.id
+
+    guard let pending = try? store.claim(
+      topic: topic,
+      consumerId: consumerId,
+      matchTargets: matchTargets,
+      kinds: [.input],
+      limit: 50,
+      leaseSeconds: 60,
+      now: now
+    ), !pending.isEmpty else {
+      return ([], [])
+    }
+
+    let events = pending.sorted { $0.seq < $1.seq }
+    let seqs = events.map(\.seq)
+    let text = events
+      .map { HaiyinCoordinator.inputText(of: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+      .joined(separator: "\n\n")
+
+    let deadline = Date().addingTimeInterval(max(0.5, timeout))
+    let sender: (String, String) throws -> Void = deliverText ?? { sid, body in
+      let remain = max(0.5, deadline.timeIntervalSinceNow)
+      try ITermBridge.pasteText(sessionId: sid, text: body, timeout: remain)
+    }
+
+    do {
+      if !text.isEmpty {
+        try sender(paneId, text)
+      }
+      _ = try? store.ack(
+        topic: topic,
+        consumerId: consumerId,
+        seqs: seqs,
+        matchTargets: matchTargets,
+        now: Date()
+      )
+      return (seqs, [])
+    } catch {
+      for seq in seqs {
+        _ = try? store.recordPushFailure(
+          topic: topic,
+          consumerId: consumerId,
+          seq: seq,
+          reason: error.localizedDescription,
+          maxRetries: MQStore.defaultMaxPushRetries,
+          now: Date()
+        )
+      }
+      return ([], seqs)
+    }
   }
 
   /// 快速补推发给该工人的未 ack `mention` 事件（默认一次最多补推 1 条，整体受短超时保护，绝不阻塞 hook 退出）。
