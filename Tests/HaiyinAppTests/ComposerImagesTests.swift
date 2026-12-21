@@ -75,4 +75,75 @@ final class ComposerImagesTests: XCTestCase {
       XCTAssertFalse(ComposerImages.isImagePath(p), p)
     }
   }
+
+  // MARK: T169 剪贴板判断
+
+  private func makePasteboard() -> NSPasteboard {
+    NSPasteboard(name: .init("haiyin-test-\(UUID())"))
+  }
+
+  private func pngData() throws -> Data {
+    let tiff = try XCTUnwrap(makeImage().tiffRepresentation)
+    let rep = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+    return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+  }
+
+  func testPngOnPasteboardIsAttachable() throws {
+    let pb = makePasteboard()
+    defer { pb.releaseGlobally() }
+    pb.clearContents()
+    let png = try pngData()
+    XCTAssertTrue(pb.setData(png, forType: .png))
+    XCTAssertTrue(ComposerImages.hasAttachableImage(on: pb))
+    let path = try XCTUnwrap(ComposerImages.pastedImagePath(from: pb, in: tmp))
+    XCTAssertTrue(path.hasPrefix(tmp + "/"))
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), png)
+  }
+
+  func testTiffOnlyPasteboardSavesAsPng() throws {
+    let pb = makePasteboard()
+    defer { pb.releaseGlobally() }
+    pb.clearContents()
+    XCTAssertTrue(pb.setData(try XCTUnwrap(makeImage().tiffRepresentation), forType: .tiff))
+    XCTAssertTrue(ComposerImages.hasAttachableImage(on: pb))
+    let path = try XCTUnwrap(ComposerImages.pastedImagePath(from: pb, in: tmp))
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    XCTAssertEqual(Array(data.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+  }
+
+  func testStringOnlyPasteboardNotAttachable() {
+    let pb = makePasteboard()
+    defer { pb.releaseGlobally() }
+    pb.clearContents()
+    pb.setString("只有文字", forType: .string)
+    XCTAssertFalse(ComposerImages.hasAttachableImage(on: pb))
+  }
+
+  func testImageFileURLIsAttachable() throws {
+    let pb = makePasteboard()
+    defer { pb.releaseGlobally() }
+    pb.clearContents()
+    let url = URL(fileURLWithPath: "/tmp/截屏 2026-12-21.png")
+    XCTAssertTrue(pb.writeObjects([url as NSURL]))
+    XCTAssertTrue(ComposerImages.hasAttachableImage(on: pb))
+    XCTAssertEqual(ComposerImages.imagePaths(on: pb), [url.path])
+  }
+
+  func testNonImageFileURLNotAttachable() {
+    let pb = makePasteboard()
+    defer { pb.releaseGlobally() }
+    pb.clearContents()
+    pb.writeObjects([URL(fileURLWithPath: "/tmp/readme.md") as NSURL])
+    XCTAssertFalse(ComposerImages.hasAttachableImage(on: pb))
+  }
+
+  func testReadablePasteboardTypesIncludeImages() {
+    let tv = ComposerNSTextView(frame: .zero)
+    tv.isRichText = false
+    tv.importsGraphics = false
+    let types = tv.readablePasteboardTypes
+    for t in [NSPasteboard.PasteboardType.png, .tiff, .fileURL] {
+      XCTAssertTrue(types.contains(t), t.rawValue)
+    }
+  }
 }
