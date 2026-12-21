@@ -80,10 +80,13 @@ enum ComposerImages {
     imageExts.contains((path as NSString).pathExtension.lowercased())
   }
 
-  /// 拼正文：文字 + 空行 + 每张图一行绝对路径；只有图时只发路径行
+  /// 拼正文：文字 + 空行 + 每张图一行绝对路径；只有图时只发路径行。
+  /// 路径带空白（如系统截图「截屏 2026-… .png」）用反引号包住，会话页才认得出来回显
   static func compose(text: String, attachments: [String]) -> String {
     guard !attachments.isEmpty else { return text }
-    let paths = attachments.joined(separator: "\n")
+    let paths = attachments
+      .map { $0.contains(where: \.isWhitespace) ? "`" + $0 + "`" : $0 }
+      .joined(separator: "\n")
     var body = text
     while let last = body.last, last.isWhitespace { body.removeLast() }
     return body.isEmpty ? paths : body + "\n\n" + paths

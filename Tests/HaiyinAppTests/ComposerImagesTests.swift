@@ -58,6 +58,15 @@ final class ComposerImagesTests: XCTestCase {
     )
   }
 
+  func testComposeQuotesPathsWithWhitespace() {
+    let spaced = "/Users/me/Desktop/截屏 2026-12-21 下午3.04.05.png"
+    XCTAssertEqual(
+      ComposerImages.compose(text: "看图", attachments: [spaced, "/a/1.png"]),
+      "看图\n\n`\(spaced)`\n/a/1.png"
+    )
+    XCTAssertEqual(ComposerImages.compose(text: "", attachments: ["/a/b\tc.png"]), "`/a/b\tc.png`")
+  }
+
   func testIsImagePath() {
     for p in ["/x/a.png", "/x/a.JPG", "/x/a.jpeg", "/x/a.gif", "/x/a.HEIC", "/x/a.webp"] {
       XCTAssertTrue(ComposerImages.isImagePath(p), p)
