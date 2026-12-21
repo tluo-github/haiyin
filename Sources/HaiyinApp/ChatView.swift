@@ -249,6 +249,7 @@ private struct ChatMessage: View {
   @State private var expanded = false
   @State private var toolsExpanded = false
   @State private var replyHintExpanded = false
+  @State private var hovering = false
 
   var body: some View {
     switch item.role {
@@ -295,14 +296,23 @@ private struct ChatMessage: View {
         .frame(maxWidth: ChatLayout.userBubbleMaxWidth(for: readingWidth), alignment: .trailing)
         .contextMenu { copyMenu }
 
-        if let d = item.date {
-          Text(ChatTime.clock(d))
-            .font(.system(size: 10.5).monospacedDigit())
-            .foregroundStyle(.tertiary)
-            .wallpaperPlate()
-            .padding(.trailing, 4)
+        if item.date != nil || !item.text.isEmpty {
+          HStack(spacing: 8) {
+            if !item.text.isEmpty {
+              CopyHoverButton(text: item.text, visible: hovering)
+            }
+            if let d = item.date {
+              Text(ChatTime.clock(d))
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .wallpaperPlate()
+            }
+          }
+          .padding(.trailing, 4)
         }
       }
+      .contentShape(Rectangle())
+      .onHover { hovering = $0 }
       .frame(maxWidth: .infinity, alignment: .trailing)
 
     case .reply:
@@ -327,6 +337,13 @@ private struct ChatMessage: View {
             }
           }
           .wallpaperPlate()
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .overlay(alignment: .trailing) {
+            if !item.text.isEmpty {
+              CopyHoverButton(text: item.text, visible: hovering)
+                .padding(.trailing, 4)
+            }
+          }
 
           VStack(alignment: .leading, spacing: 8) {
             if !item.text.isEmpty {
@@ -346,6 +363,8 @@ private struct ChatMessage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
+      .onHover { hovering = $0 }
 
     case .thinking:
       ThinkingBlockView(
@@ -367,11 +386,15 @@ private struct ChatMessage: View {
     }
   }
 
+  /// 右键菜单和悬停按钮共用：复制整条 Markdown 原文
+  private func copyText() {
+    CopyHoverButton.copy(item.text)
+  }
+
   @ViewBuilder private var copyMenu: some View {
     if !item.text.isEmpty {
       Button {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.text, forType: .string)
+        copyText()
       } label: {
         Label("复制本条内容", systemImage: "doc.on.doc")
       }
