@@ -13,6 +13,8 @@ struct ChatView: View {
   var loading: Bool = false
   var hasEarlier: Bool
   var loadEarlier: () async -> Void
+  /// T168：会话实时步骤清单，未全部完成时在底栏上方显示步骤条
+  var steps: AgentStepPlan? = nil
   @State private var loadingEarlier = false
   @State private var firstMessage = CGRect.zero
   @State private var firstRow = CGRect.zero
@@ -212,6 +214,15 @@ struct ChatView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+      if ChatStepsStrip.shouldShow(steps), let steps {
+        ChatStepsStrip(plan: steps)
+          .frame(maxWidth: ChatLayout.readingMaxWidth)
+          .padding(.horizontal, ChatLayout.readingHorizontalMargin)
+          .padding(.bottom, 6)
+          .padding(.top, 8)
+          .frame(maxWidth: .infinity)
+      }
 
       StatusFooterBar(row: row)
         .id(row.id)
