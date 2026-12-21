@@ -126,10 +126,29 @@ enum ComposerImages {
     return urls ?? []
   }
 
+  /// 剪贴板 / 拖入里的图片文件路径
+  static func imagePaths(on pb: NSPasteboard) -> [String] {
+    fileURLs(on: pb).map(\.path).filter(isImagePath)
+  }
+
+  /// 剪贴板里的位图类型（截图是 png + tiff，部分 App 只给 jpeg）
+  static let bitmapTypes: [String] = [
+    NSPasteboard.PasteboardType.png.rawValue,
+    NSPasteboard.PasteboardType.tiff.rawValue,
+    "public.jpeg",
+  ]
+
+  /// T169：剪贴板能否当附件粘贴——有文件 URL 时看其中有无图片文件；
+  /// 否则无字符串且有位图（截图）。粘贴与菜单校验共用
+  static func hasAttachableImage(on pb: NSPasteboard) -> Bool {
+    if !fileURLs(on: pb).isEmpty { return !imagePaths(on: pb).isEmpty }
+    return pb.string(forType: .string) == nil && pb.canReadItem(withDataConformingToTypes: bitmapTypes)
+  }
+
   /// 剪贴板里的位图（截图等）：优先原样 png，否则转 png
-  static func pastedImagePath(from pb: NSPasteboard) -> String? {
-    if let png = pb.data(forType: .png) { return write(png) }
-    if let image = NSImage(pasteboard: pb) { return save(image) }
+  static func pastedImagePath(from pb: NSPasteboard, in dir: String = dir) -> String? {
+    if let png = pb.data(forType: .png) { return write(png, in: dir) }
+    if let image = NSImage(pasteboard: pb) { return save(image, in: dir) }
     return nil
   }
 }
@@ -140,19 +159,40 @@ final class ComposerNSTextView: NSTextView {
 
   override func paste(_ sender: Any?) {
     let pb = NSPasteboard.general
-    let files = ComposerImages.fileURLs(on: pb)
-    if !files.isEmpty {
-      let images = files.map(\.path).filter(ComposerImages.isImagePath)
+    // 图片一律在这里 return，不交给 super（纯文本框读不了图，避免插入空内容）
+    if ComposerImages.hasAttachableImage(on: pb) {
+      let images = ComposerImages.imagePaths(on: pb)
       if !images.isEmpty {
         onAttach?(images)
-        return
+      } else if let path = ComposerImages.pastedImagePath(from: pb) {
+        onAttach?([path])
       }
-    } else if pb.string(forType: .string) == nil,
-              pb.canReadItem(withDataConformingToTypes: [NSPasteboard.PasteboardType.png.rawValue, NSPasteboard.PasteboardType.tiff.rawValue]) {
-      if let path = ComposerImages.pastedImagePath(from: pb) { onAttach?([path]) }
       return
     }
     super.paste(sender)
+  }
+
+  /// T169：纯文本框默认只认文字类型，只有图片的剪贴板会让「粘贴」被判不可用、⌘V 被吞
+  override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+    var types = super.readablePasteboardTypes
+    for t in [NSPasteboard.PasteboardType.png, .tiff, .fileURL] where !types.contains(t) {
+      types.append(t)
+    }
+    return types
+  }
+
+  private var canPasteImage: Bool {
+    isEditable && ComposerImages.hasAttachableImage(on: .general)
+  }
+
+  override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(paste(_:)), canPasteImage { return true }
+    return super.validateUserInterfaceItem(item)
+  }
+
+  override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    if menuItem.action == #selector(paste(_:)), canPasteImage { return true }
+    return super.validateMenuItem(menuItem)
   }
 
   private func draggedImages(_ info: NSDraggingInfo) -> [String]? {
