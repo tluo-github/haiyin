@@ -413,6 +413,10 @@ struct MainView: View {
             // 看板作战地图：直接打开某个成员（pick=member:<id>）或任务（pick=task:<编号>）的信息卡
             UserDefaults.standard.set(String(opt.dropFirst(5)), forKey: "boardPick")
             UserDefaults.standard.set(true, forKey: "boardInspectorVisible")
+          } else if opt.hasPrefix("compose=") {
+            // 会话页底栏输入框预填文字（只在内存里，截图用）
+            PreviewCompose.text = String(opt.dropFirst(8))
+            NotificationCenter.default.post(name: PreviewCompose.notification, object: nil)
           } else if opt.hasPrefix("select=") {
             // 会话页：直接选中指定成员（确保展示该成员的会话概览）
             let id = String(opt.dropFirst(7))

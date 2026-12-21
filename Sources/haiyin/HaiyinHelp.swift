@@ -123,6 +123,31 @@ enum HaiyinHelp {
     ),
 
     CommandEntry(
+      "send",
+      group: .collab,
+      summary: "原文直发给某个成员的分屏（对方忙时排队，停下后送达）",
+      detail: """
+      用法：
+        haiyin send <成员> "<内容>" [--json]
+        haiyin send <成员> --file <路径> [--json]
+        haiyin send <成员> - [--json]
+
+      原文直发给某个成员的分屏，效果等同在 iTerm 那个分屏里敲字回车。
+
+      选项：
+        --file <路径>  从文件读取正文
+        --json         以 JSON 输出结果（status：delivered / queued）
+
+      说明与注意：
+        - 正文位置填 - 可从标准输入读取内容；不加「【群·…】」前缀，不写 AI 群与聊天记录。
+        - 对方 idle / done：立即投递并确认送达；多行或较长正文走括号粘贴保留换行。
+        - 对方 working / waiting：写一条 MQ input 事件排队，对方 Stop 停下时按顺序原文补推，退出码 0。
+        - 对方离线或没有分屏、投递未确认：报错，退出码非 0。
+        - 大脑同样原文投递，不走 watch --inbox；mq wait / watch 默认不输出 input 事件。
+      """
+    ),
+
+    CommandEntry(
       "read",
       group: .collab,
       summary: "读取全局 AI 群、微信流或归档群发言（自动展开长文）",
@@ -314,7 +339,7 @@ enum HaiyinHelp {
 
         选项：
           --topic <名>         目标 Topic，默认 event
-          --kind <类型>        必填，mention / state / ask / live / system
+          --kind <类型>        必填，mention / state / ask / live / system / input
           --to <目标,...>      必填，逗号分隔路由目标（成员 ID、role:brain、brain:<项目> 等）
           --priority <级别>    urgent 或 normal（默认 normal）
           --project <项目>     关联项目名
@@ -344,7 +369,7 @@ enum HaiyinHelp {
         """),
         SubcommandEntry("wait", detail: """
         用法：
-          haiyin mq wait --for <目标,...> [--consumer <消费组ID>] [--topic event] [--timeout 1800] [--batch-ms 300] [--lease 180] [--interval 45] [--auto-ack] [--from-now] [--json]
+          haiyin mq wait --for <目标,...> [--consumer <消费组ID>] [--topic event] [--timeout 1800] [--batch-ms 300] [--lease 180] [--interval 45] [--kind <类型,...>] [--auto-ack] [--from-now] [--json]
 
         阻塞等待匹配事件并在命中后立即输出退出。
 
@@ -358,11 +383,12 @@ enum HaiyinHelp {
           --interval <秒>      可选进程存活巡检间隔，发现进程异常退出补发 state: off
           --auto-ack           输出并刷新 stdout 成功后自动 ack
           --from-now           显式跳过历史积压，从当前末尾开始等待
+          --kind <类型,...>    只领这些类型；默认除 input（haiyin send 排队原文）外全部
           --json               每条事件输出一行紧凑 JSON
         """),
         SubcommandEntry("watch", detail: """
         用法：
-          haiyin mq watch --for <目标,...> [--consumer <消费组ID>] [--topic event] [--batch-ms 300] [--lease 180] [--interval 45] [--auto-ack] [--from-now] [--json]
+          haiyin mq watch --for <目标,...> [--consumer <消费组ID>] [--topic event] [--batch-ms 300] [--lease 180] [--interval 45] [--kind <类型,...>] [--auto-ack] [--from-now] [--json]
 
         流式持续监听匹配事件（不退出）。
 
@@ -375,6 +401,7 @@ enum HaiyinHelp {
           --interval <秒>      进程存活巡检间隔（默认 45，填 0 关闭）
           --auto-ack           输出并刷新 stdout 成功后自动 ack
           --from-now           显式跳过历史积压，从当前末尾开始监听
+          --kind <类型,...>    只领这些类型；默认除 input（haiyin send 排队原文）外全部
           --json               每条事件输出一行紧凑 JSON
         """),
         SubcommandEntry("pull", detail: """

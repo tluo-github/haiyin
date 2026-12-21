@@ -33,6 +33,8 @@ enum HaiyinCLI {
         try handleAsk(rest)
       case "say":
         try handleSay(rest)
+      case "send":
+        try handleSend(rest)
       case "read":
         try handleRead(rest)
       case "log":
@@ -389,6 +391,37 @@ enum HaiyinCLI {
     // 发给大脑的「已存，待大脑读取」不算失败
     if outcome.deliveries.contains(where: \.isFailure) {
       exit(3)
+    }
+  }
+
+  // MARK: - send（T166：原文直投某一个成员，对方忙时入队）
+
+  private static func handleSend(_ args: [String]) throws {
+    let parsed = parseOptions(args, valueFlags: ["--file"], boolFlags: ["--json"])
+    let usage = "用法：haiyin send <成员> \"<内容>\"（正文也可 --file <文件> 或 - 从标准输入读；--json 输出结果）"
+    var rest = parsed.positionals[...]
+    guard let member = rest.first, member != "-" else {
+      throw HaiyinError.invalidArgument("请指定成员\n" + usage)
+    }
+    rest = rest.dropFirst()
+
+    let body: String
+    if let filePath = parsed.values["--file"] {
+      body = try String(contentsOfFile: HaiyinPaths.expand(filePath), encoding: .utf8)
+    } else if Array(rest) == ["-"] {
+      body = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+    } else {
+      body = rest.joined(separator: " ")
+    }
+    guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      throw HaiyinError.invalidArgument("请提供发送内容\n" + usage)
+    }
+
+    let outcome = try HaiyinCoordinator.send(member: member, body: body)
+    if parsed.flags.contains("--json") {
+      try printJSON(outcome)
+    } else {
+      print(outcome.message)
     }
   }
 

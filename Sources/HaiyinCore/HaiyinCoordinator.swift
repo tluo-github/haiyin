@@ -1247,7 +1247,7 @@ public enum HaiyinCoordinator {
   /// - 收到该分屏的其他新 hook 事件但还没对上这条指纹：不再补回车，最多等 12 秒；
   /// - 未接入 hooks 的会话不补按回车（避免误点启动弹窗或 Codex `/hooks` 信任确认框）；
   /// - 一切都不超过总时限 `deadline`；没确认就绝不报已投递（不读屏幕、不截图）。
-  private static func confirmDelivery(
+  static func confirmDelivery(
     target: AgentPresence,
     sessionId: String,
     line: String,

@@ -1,0 +1,168 @@
+import Foundation
+import XCTest
+@testable import HaiyinCore
+
+/// T166：`haiyin send` 原文直投某个成员——空闲立即投递、忙时写 MQ input 事件入队、离线报错、大脑同样原文投递，
+/// 且不写 AI 群与 chats。
+final class DirectSendTests: XCTestCase {
+  private var tempDir: URL!
+  private var saved: [String: String?] = [:]
+  private var store: MQStore!
+
+  override func setUpWithError() throws {
+    tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("HaiyinT166Tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    for key in ["HAIYIN_BASE_DIR", "HAIYIN_DOCS_DIR"] {
+      saved[key] = ProcessInfo.processInfo.environment[key]
+    }
+    setenv("HAIYIN_BASE_DIR", tempDir.path + "/base", 1)
+    setenv("HAIYIN_DOCS_DIR", tempDir.path + "/docs", 1)
+    try XCTSkipUnless(HaiyinPaths.base.hasPrefix(tempDir.standardizedFileURL.path), "必须在临时目录隔离测试")
+    store = MQStore(baseDir: tempDir.path + "/mq")
+  }
+
+  override func tearDownWithError() throws {
+    for (key, value) in saved {
+      if let value { setenv(key, value, 1) } else { unsetenv(key) }
+    }
+    if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+  }
+
+  private func presence(
+    id: String, tool: AITool = .claude, role: CollabRole = .worker,
+    state: SessionState, paneId: String? = "PANE-1"
+  ) -> AgentPresence {
+    let pane = paneId.map { ITermPane(window: 1, tab: 1, pane: 1, sessionId: $0, tty: "", path: "/tmp/haiyin", name: "") }
+    return AgentPresence(id: id, name: id, tool: tool, role: role, project: "haiyin", path: "/tmp/haiyin", pane: pane, state: state)
+  }
+
+  private func assertNoChatWritten(file: StaticString = #filePath, line: UInt = #line) {
+    let groups = HaiyinPaths.base + "/groups"
+    let items = (try? FileManager.default.contentsOfDirectory(atPath: groups)) ?? []
+    XCTAssertTrue(items.isEmpty, "send 不应写 AI 群 / chats：\(items)", file: file, line: line)
+  }
+
+  // MARK: - idle 立即投递原文
+
+  func testIdleDeliversRawTextImmediately() throws {
+    var calls: [(String, String, String)] = []
+    let body = "第一行\n第二行  保留缩进"
+    let out = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "  " + body + "\n",
+      presences: [presence(id: "claude-t1", state: .idle)],
+      store: store,
+      deliver: { target, pane, text, _ in
+        calls.append((target.id, pane, text))
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+    XCTAssertEqual(out.status, .delivered)
+    XCTAssertEqual(calls.count, 1)
+    XCTAssertEqual(calls.first?.0, "claude-t1")
+    XCTAssertEqual(calls.first?.1, "PANE-1")
+    XCTAssertEqual(calls.first?.2, body, "原文照发：不加群前缀，只去掉首尾空白")
+    XCTAssertTrue(store.readEvents(topic: MQStore.defaultTopic).isEmpty, "立即投递不入队")
+    assertNoChatWritten()
+  }
+
+  func testDoneAlsoDeliversAndFailureThrows() throws {
+    XCTAssertThrowsError(try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "hi",
+      presences: [presence(id: "claude-t1", state: .done)],
+      store: store,
+      deliver: { target, _, _, _ in
+        HaiyinCoordinator.DeliveryReport(target: target.name, delivered: false, state: target.state, error: "消息停在输入框")
+      }
+    )) { err in
+      XCTAssertTrue(err.localizedDescription.contains("消息停在输入框"))
+    }
+  }
+
+  // MARK: - working / waiting 入队写 input 事件
+
+  func testWorkingQueuesInputEvent() throws {
+    var delivered = false
+    let out = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "忙完看下日志",
+      presences: [presence(id: "claude-t1", state: .working)],
+      store: store,
+      deliver: { t, _, _, _ in
+        delivered = true
+        return HaiyinCoordinator.DeliveryReport(target: t.name, delivered: true, state: t.state)
+      }
+    )
+    XCTAssertFalse(delivered, "忙时不立即投递")
+    XCTAssertEqual(out.status, .queued)
+    XCTAssertTrue(out.message.contains("已排队，对方停下后送达"))
+    let events = store.readEvents(topic: MQStore.defaultTopic)
+    XCTAssertEqual(events.count, 1)
+    let ev = try XCTUnwrap(events.first)
+    XCTAssertEqual(ev.kind, .input)
+    XCTAssertEqual(ev.to, ["claude-t1"])
+    XCTAssertEqual(ev.from, "user")
+    XCTAssertEqual(ev.summary, "忙完看下日志")
+    XCTAssertNil(ev.file)
+    XCTAssertEqual(out.mqSeq, ev.seq)
+    assertNoChatWritten()
+  }
+
+  func testWaitingQueuesLongBodyToFile() throws {
+    let body = "标题\n" + String(repeating: "长", count: 800)
+    let out = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: body,
+      presences: [presence(id: "claude-t1", state: .waiting)],
+      store: store
+    )
+    XCTAssertEqual(out.status, .queued)
+    let ev = try XCTUnwrap(store.readEvents(topic: MQStore.defaultTopic).first)
+    let file = try XCTUnwrap(ev.file)
+    XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), body)
+    XCTAssertEqual(HaiyinCoordinator.inputText(of: ev), body)
+    XCTAssertTrue(ev.summary.hasPrefix("标题"))
+  }
+
+  // MARK: - 离线报错
+
+  func testOfflineOrNoPaneThrows() throws {
+    for p in [presence(id: "claude-t1", state: .off, paneId: nil), presence(id: "claude-t1", state: .idle, paneId: nil)] {
+      XCTAssertThrowsError(try HaiyinCoordinator.sendWithPresences(
+        member: "claude-t1", body: "hi", presences: [p], store: store,
+        deliver: { t, _, _, _ in HaiyinCoordinator.DeliveryReport(target: t.name, delivered: true, state: t.state) }
+      )) { err in
+        XCTAssertTrue(err.localizedDescription.contains("对方已离线"), err.localizedDescription)
+      }
+    }
+    XCTAssertThrowsError(try HaiyinCoordinator.sendWithPresences(
+      member: "nobody", body: "hi", presences: [], store: store
+    ))
+    XCTAssertThrowsError(try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1", body: "  \n ", presences: [presence(id: "claude-t1", state: .idle)], store: store
+    ))
+    XCTAssertTrue(store.readEvents(topic: MQStore.defaultTopic).isEmpty)
+  }
+
+  // MARK: - 大脑同样原文投递
+
+  func testBrainGetsRawTextNotInbox() throws {
+    var got: String?
+    let out = try HaiyinCoordinator.sendWithPresences(
+      member: "@claude-brain",
+      body: "站长：先合 T165",
+      presences: [presence(id: "claude-brain", role: .brain, state: .idle, paneId: "PANE-B")],
+      store: store,
+      deliver: { t, pane, text, _ in
+        XCTAssertEqual(pane, "PANE-B")
+        got = text
+        return HaiyinCoordinator.DeliveryReport(target: t.name, delivered: true, state: t.state)
+      }
+    )
+    XCTAssertEqual(out.status, .delivered)
+    XCTAssertEqual(got, "站长：先合 T165")
+    assertNoChatWritten()
+  }
+}

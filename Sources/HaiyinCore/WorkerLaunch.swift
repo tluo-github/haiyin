@@ -326,12 +326,15 @@ public enum AgyStartupDelivery {
     try? env.setSessionTitle(paneId, cleanTitle, timeout)
   }
 
+  /// 往 agy 分屏投递一段文本并按启动日志确认送达（已在运行的 agy 也适用：进程、日志、就绪标记都会立即命中）。
+  /// `label` 只影响失败说明里的称呼（`haiyin send` 传「消息」）。
   public static func deliverOpeningTask(
     paneId: String,
     memberId: String = "",
     sessionTitle: String? = nil,
     openingTask: String,
     deadline: Date,
+    label: String = "开场任务",
     config: Config = Config(),
     env: Environment = Environment()
   ) -> Outcome {
@@ -362,7 +365,7 @@ public enum AgyStartupDelivery {
     guard let proc = agyProc else {
       return Outcome(
         delivered: false,
-        warning: "等待 agy 进程启动超时，尚未投递开场任务，请检查新分屏是否卡在切号或登录"
+        warning: "等待 agy 进程启动超时，尚未投递\(label)，请检查新分屏是否卡在切号或登录"
       )
     }
 
@@ -372,7 +375,7 @@ public enum AgyStartupDelivery {
       if !env.isProcessAlive(proc.pid) {
         return Outcome(
           delivered: false,
-          warning: "agy 进程（pid \(proc.pid)）在查找启动日志阶段已退出（目录：\(env.agyLogDir)），未能投递开场任务"
+          warning: "agy 进程（pid \(proc.pid)）在查找启动日志阶段已退出（目录：\(env.agyLogDir)），未能投递\(label)"
         )
       }
       if let path = AgyLog.findLog(pid: proc.pid, startDate: proc.startDate, dir: env.agyLogDir) {
@@ -386,7 +389,7 @@ public enum AgyStartupDelivery {
     guard let logPath = foundLogPath else {
       return Outcome(
         delivered: false,
-        warning: "未找到 agy 进程（pid \(proc.pid)）的启动日志（目录：\(env.agyLogDir)），尚未投递开场任务"
+        warning: "未找到 agy 进程（pid \(proc.pid)）的启动日志（目录：\(env.agyLogDir)），尚未投递\(label)"
       )
     }
 
@@ -396,7 +399,7 @@ public enum AgyStartupDelivery {
       if !env.isProcessAlive(proc.pid) {
         return Outcome(
           delivered: false,
-          warning: "agy 进程在等待就绪阶段已退出（日志：\(logPath)），未能投递开场任务"
+          warning: "agy 进程在等待就绪阶段已退出（日志：\(logPath)），未能投递\(label)"
         )
       }
       if let content = AgyLog.readLog(at: logPath), AgyLog.isReady(logText: content) {
@@ -410,14 +413,14 @@ public enum AgyStartupDelivery {
     guard ready else {
       return Outcome(
         delivered: false,
-        warning: "等待 agy 启动就绪超时（未见 \(AgyLog.readyMarker)，日志：\(logPath)），尚未投递开场任务"
+        warning: "等待 agy 启动就绪超时（未见 \(AgyLog.readyMarker)，日志：\(logPath)），尚未投递\(label)"
       )
     }
 
     if !env.isProcessAlive(proc.pid) {
       return Outcome(
         delivered: false,
-        warning: "agy 进程在投递前已退出（日志：\(logPath)），未能投递开场任务"
+        warning: "agy 进程在投递前已退出（日志：\(logPath)），未能投递\(label)"
       )
     }
 
@@ -436,7 +439,7 @@ public enum AgyStartupDelivery {
     } catch {
       return Outcome(
         delivered: false,
-        warning: "保存 agy 开场任务文件失败（日志：\(logPath)）：\(error.localizedDescription)"
+        warning: "保存 agy \(label)文件失败（日志：\(logPath)）：\(error.localizedDescription)"
       )
     }
 
@@ -551,7 +554,7 @@ public enum AgyStartupDelivery {
             delivered: false,
             enterRetried: anyEnterRetried,
             resent: attemptsMade > 1,
-            warning: "向 agy 投递开场任务超时（已投递 \(attemptsMade) 次均未在日志确认送达，日志：\(logPath)）"
+            warning: "向 agy 投递\(label)超时（已投递 \(attemptsMade) 次均未在日志确认送达，日志：\(logPath)）"
           )
         }
       }
@@ -574,7 +577,7 @@ public enum AgyStartupDelivery {
           delivered: false,
           enterRetried: anyEnterRetried,
           resent: attempt > 1,
-          warning: "第 \(attempt) 次向 agy 投递开场任务失败（日志：\(logPath)）：\(error.localizedDescription)"
+          warning: "第 \(attempt) 次向 agy 投递\(label)失败（日志：\(logPath)）：\(error.localizedDescription)"
         )
       case .processExited(let enterRetried):
         anyEnterRetried = anyEnterRetried || enterRetried
@@ -583,7 +586,7 @@ public enum AgyStartupDelivery {
           delivered: false,
           enterRetried: anyEnterRetried,
           resent: attempt > 1,
-          warning: "agy 进程在第 \(attempt) 次投递确认期间已退出（日志：\(logPath)），开场任务未送达"
+          warning: "agy 进程在第 \(attempt) 次投递确认期间已退出（日志：\(logPath)），\(label)未送达"
         )
       case .unconfirmed(let enterRetried):
         anyEnterRetried = anyEnterRetried || enterRetried
@@ -596,7 +599,7 @@ public enum AgyStartupDelivery {
       delivered: false,
       enterRetried: anyEnterRetried,
       resent: attemptsMade > 1,
-      warning: "向 agy 投递开场任务连续 \(attemptsMade) 次均未在日志中确认送达（日志：\(logPath)）"
+      warning: "向 agy 投递\(label)连续 \(attemptsMade) 次均未在日志中确认送达（日志：\(logPath)）"
     )
   }
 }

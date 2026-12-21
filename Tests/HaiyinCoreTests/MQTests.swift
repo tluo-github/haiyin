@@ -493,6 +493,96 @@ final class MQTests: XCTestCase {
     XCTAssertEqual(workerStatus.consumers.first?.deadLetterCount, 1)
   }
 
+  // MARK: - 7e. T166：Stop 时补推 haiyin send 排队的 input 原文（大脑与工人都补推，按 seq，ack 后不重复）
+
+  func testStopFlushesQueuedInputsForBrainAndWorker() throws {
+    let worker = MemberRecord(id: "claude-t166", name: "claude-t166", tool: .claude, sessionId: "PANE-W", path: "/tmp/haiyin", project: "haiyin", role: .worker)
+    let brain = MemberRecord(id: "claude-brain", name: "claude-brain", tool: .claude, sessionId: "PANE-B", path: "/tmp/haiyin", project: "haiyin", role: .brain)
+    let members = [brain, worker]
+    let store = MQStore(baseDir: tempRoot.appendingPathComponent("mq-input").path)
+    let now = Date()
+
+    func queue(_ to: AgentPresence, _ text: String) throws {
+      _ = try HaiyinCoordinator.sendWithPresences(member: to.id, body: text, presences: [to], store: store, now: now)
+    }
+    func presence(_ m: MemberRecord) -> AgentPresence {
+      AgentPresence(
+        id: m.id, name: m.name, tool: m.tool, role: m.role, project: m.project, path: m.path,
+        pane: ITermPane(window: 1, tab: 1, pane: 1, sessionId: m.sessionId ?? "", tty: "", path: m.path, name: ""),
+        state: .working
+      )
+    }
+    let longText = "多行第一段\n第二段\n" + String(repeating: "长", count: 600)
+    try queue(presence(worker), "第一条原文")
+    try queue(presence(brain), "给大脑的话")
+    try queue(presence(worker), longText)
+    // 顺带一条 mention：input 先推，mention 后推
+    _ = try store.publish(eventInput: MQEventInput(kind: .mention, from: "claude-brain", to: ["claude-t166"], summary: "群里 @ 你"))
+
+    func stop(_ pane: String) -> HookStateRecord {
+      HookStateRecord(
+        tool: .claude, sessionId: "s-\(pane)", cwd: "/tmp/haiyin", paneId: pane,
+        event: "Stop", state: .done, updatedAt: HaiyinTime.iso(now), updatedAtEpoch: now.timeIntervalSince1970
+      )
+    }
+
+    var pasted: [(String, String)] = []
+    var lines: [(String, String)] = []
+    let rw = MQHookBridge.handleIngestedHook(
+      record: stop("PANE-W"), previousState: .working, store: store, members: members, now: now,
+      deliverLine: { lines.append(($0, $1)) },
+      deliverText: { pasted.append(($0, $1)) }
+    )
+    XCTAssertEqual(pasted.count, 1, "多条 input 一次补推")
+    XCTAssertEqual(pasted.first?.0, "PANE-W")
+    XCTAssertEqual(pasted.first?.1, "第一条原文\n\n" + longText, "原文、按 seq 顺序拼接")
+    XCTAssertEqual(lines.count, 1, "input 之后照旧补推 mention")
+    XCTAssertTrue(lines.first?.1.contains("群里 @ 你") == true)
+    XCTAssertEqual(rw.autoPushedSeqs.count, 3)
+
+    // 大脑：input 也补推（mention 规则不变：大脑不补推 mention）
+    let rb = MQHookBridge.handleIngestedHook(
+      record: stop("PANE-B"), previousState: .working, store: store, members: members, now: now,
+      deliverLine: { lines.append(($0, $1)) },
+      deliverText: { pasted.append(($0, $1)) }
+    )
+    XCTAssertEqual(pasted.count, 2)
+    XCTAssertEqual(pasted.last?.0, "PANE-B")
+    XCTAssertEqual(pasted.last?.1, "给大脑的话")
+    XCTAssertEqual(rb.autoPushedSeqs.count, 1)
+    XCTAssertEqual(lines.count, 1)
+
+    // ack 后再 Stop 不重复
+    _ = MQHookBridge.handleIngestedHook(
+      record: stop("PANE-W"), previousState: .working, store: store, members: members, now: now,
+      deliverLine: { lines.append(($0, $1)) },
+      deliverText: { pasted.append(($0, $1)) }
+    )
+    _ = MQHookBridge.handleIngestedHook(
+      record: stop("PANE-B"), previousState: .working, store: store, members: members, now: now,
+      deliverLine: { lines.append(($0, $1)) },
+      deliverText: { pasted.append(($0, $1)) }
+    )
+    XCTAssertEqual(pasted.count, 2)
+    XCTAssertEqual(lines.count, 1)
+  }
+
+  // MARK: - 7f. T166：MQWaiter 默认不领 input，显式 kinds 才领
+
+  func testWaiterSkipsInputByDefault() throws {
+    let store = MQStore(baseDir: tempRoot.appendingPathComponent("mq-input-wait").path)
+    _ = try store.publish(eventInput: MQEventInput(kind: .input, from: "user", to: ["brain"], summary: "直发"))
+    _ = try store.publish(eventInput: MQEventInput(kind: .state, from: "w1", to: ["brain"], summary: "状态"))
+    let waiter = MQWaiter(store: store, topic: MQStore.defaultTopic)
+    let batch = try waiter.waitForEvents(consumerId: "brain", matchTargets: ["brain"], timeoutSeconds: 1, batchMs: 0)
+    XCTAssertEqual(batch.map(\.kind), [.state])
+    _ = try store.ack(consumerId: "brain", seqs: batch.map(\.seq))
+    let empty = try waiter.waitForEvents(consumerId: "brain", matchTargets: ["brain"], timeoutSeconds: 0.3, batchMs: 0)
+    XCTAssertTrue(empty.isEmpty)
+    let inputs = try waiter.waitForEvents(consumerId: "brain", matchTargets: ["brain"], timeoutSeconds: 1, batchMs: 0, kinds: [.input])
+    XCTAssertEqual(inputs.map(\.summary), ["直发"])
+  }
+
   // MARK: - 8. MQWaiter 毫秒级唤醒、防抖合并与进程存活巡检
 
   func testMQWaiterUrgentWakeupNormalBatchAndLivenessMonitor() throws {

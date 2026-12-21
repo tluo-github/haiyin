@@ -15,6 +15,9 @@ public final class MQWaiter {
   public let store: MQStore
   public let topic: String
 
+  /// `wait` / `watch` 默认领取的事件类型：除 `input`（站长直发给某成员的原文，由 Stop 补推）以外全部
+  public static let defaultKinds: Set<MQEventKind> = Set(MQEventKind.allCases).subtracting([.input])
+
   private var watches: [String: Watch] = [:]
   private let wake = DispatchSemaphore(value: 0)
   private let queue = DispatchQueue(label: "local.luotao.haiyin.mq.waiter")
@@ -89,7 +92,8 @@ public final class MQWaiter {
     timeoutSeconds: TimeInterval = 1800,
     batchMs: Int = 300,
     livenessInterval: TimeInterval? = nil,
-    livenessCheck: (() -> Void)? = nil
+    livenessCheck: (() -> Void)? = nil,
+    kinds: Set<MQEventKind>? = MQWaiter.defaultKinds
   ) throws -> [MQEvent] {
     let startTime = Date()
     let overallDeadline: Date? = timeoutSeconds > 0 ? startTime.addingTimeInterval(timeoutSeconds) : nil
@@ -103,6 +107,7 @@ public final class MQWaiter {
         topic: topic,
         consumerId: consumerId,
         matchTargets: matchTargets,
+        kinds: kinds,
         limit: limit,
         leaseSeconds: leaseSeconds,
         now: now
@@ -134,6 +139,7 @@ public final class MQWaiter {
             topic: topic,
             consumerId: consumerId,
             matchTargets: matchTargets,
+            kinds: kinds,
             limit: extraLimit,
             leaseSeconds: leaseSeconds,
             now: Date()

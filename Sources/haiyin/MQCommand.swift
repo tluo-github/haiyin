@@ -55,7 +55,7 @@ enum MQCommand {
     let topic = parsed.values["--topic"] ?? MQStore.defaultTopic
     guard let rawKind = parsed.values["--kind"],
           let kind = MQEventKind(rawValue: rawKind.lowercased()) else {
-      throw HaiyinError.invalidArgument("请用 --kind 指定事件类型（mention / state / ask / live / system）")
+      throw HaiyinError.invalidArgument("请用 --kind 指定事件类型（mention / state / ask / live / system / input）")
     }
     guard let rawTo = parsed.values["--to"] else {
       throw HaiyinError.invalidArgument("请用 --to 指定目标（逗号分隔，例如 --to role:brain,agy-haiyin-brain）")
@@ -75,7 +75,7 @@ enum MQCommand {
     }
     let summary = parsed.positionals.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !summary.isEmpty else {
-      throw HaiyinError.invalidArgument("请提供事件摘要\n用法：haiyin mq pub --kind <mention|state|ask|live|system> --to <目标,...> \"<摘要>\"")
+      throw HaiyinError.invalidArgument("请提供事件摘要\n用法：haiyin mq pub --kind <mention|state|ask|live|system|input> --to <目标,...> \"<摘要>\"")
     }
 
     let from = parsed.values["--from"]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -267,7 +267,7 @@ enum MQCommand {
   private static func handleWait(_ args: [String]) throws {
     let parsed = try parseOptions(
       args,
-      valueFlags: ["--for", "--consumer", "--topic", "--timeout", "--batch-ms", "--lease", "--interval"],
+      valueFlags: ["--for", "--consumer", "--topic", "--timeout", "--batch-ms", "--lease", "--interval", "--kind"],
       boolFlags: ["--auto-ack", "--from-now", "--json"]
     )
     let targets = try requireForTargets(parsed.values["--for"])
@@ -280,6 +280,7 @@ enum MQCommand {
     let autoAck = parsed.flags.contains("--auto-ack")
     let fromNow = parsed.flags.contains("--from-now")
     let jsonMode = parsed.flags.contains("--json")
+    let kinds = try parseKinds(parsed.values["--kind"])
 
     if fromNow {
       _ = try MQStore.shared.seekToLatest(topic: topic, consumerId: consumerId)
@@ -297,7 +298,8 @@ enum MQCommand {
       timeoutSeconds: TimeInterval(timeout),
       batchMs: batchMs,
       livenessInterval: livenessInterval,
-      livenessCheck: livenessMonitor.map { monitor in { _ = monitor.checkOnce() } }
+      livenessCheck: livenessMonitor.map { monitor in { _ = monitor.checkOnce() } },
+      kinds: kinds
     )
 
     if events.isEmpty {
@@ -336,7 +338,7 @@ enum MQCommand {
   private static func handleWatch(_ args: [String]) throws {
     let parsed = try parseOptions(
       args,
-      valueFlags: ["--for", "--consumer", "--topic", "--batch-ms", "--lease", "--interval"],
+      valueFlags: ["--for", "--consumer", "--topic", "--batch-ms", "--lease", "--interval", "--kind"],
       boolFlags: ["--auto-ack", "--from-now", "--json"]
     )
     let targets = try requireForTargets(parsed.values["--for"])
@@ -348,6 +350,7 @@ enum MQCommand {
     let autoAck = parsed.flags.contains("--auto-ack")
     let fromNow = parsed.flags.contains("--from-now")
     let jsonMode = parsed.flags.contains("--json")
+    let kinds = try parseKinds(parsed.values["--kind"])
 
     if fromNow {
       _ = try MQStore.shared.seekToLatest(topic: topic, consumerId: consumerId)
@@ -366,7 +369,8 @@ enum MQCommand {
         timeoutSeconds: 0,
         batchMs: batchMs,
         livenessInterval: livenessInterval,
-        livenessCheck: livenessMonitor.map { monitor in { _ = monitor.checkOnce() } }
+        livenessCheck: livenessMonitor.map { monitor in { _ = monitor.checkOnce() } },
+        kinds: kinds
       )
       guard !events.isEmpty else { continue }
       for ev in events {
@@ -547,6 +551,19 @@ enum MQCommand {
     }
     let first = targets.first ?? "default"
     return HaiyinPaths.sanitizeFileName(first)
+  }
+
+  /// `--kind a,b`：显式列出才领取；不给时用 `MQWaiter.defaultKinds`（不含 `input`）
+  static func parseKinds(_ raw: String?) throws -> Set<MQEventKind> {
+    guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return MQWaiter.defaultKinds }
+    var out: Set<MQEventKind> = []
+    for item in splitCSV(raw) {
+      guard let k = MQEventKind(rawValue: item.lowercased()) else {
+        throw HaiyinError.invalidArgument("未知事件类型：\(item)（可选 \(MQEventKind.allCases.map(\.rawValue).joined(separator: " / "))）")
+      }
+      out.insert(k)
+    }
+    return out
   }
 
   private static func splitCSV(_ raw: String) -> [String] {
