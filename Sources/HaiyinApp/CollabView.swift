@@ -1542,7 +1542,7 @@ struct AgentDetail: View {
 
       ChatPreviewLayout(preview: preview, inspectorOpen: inspectorOpen && side == nil) {
         ChatView(row: row, items: timeline?.items ?? [], loading: loadingSession,
-                 hasEarlier: (timeline?.start ?? 0) > 0, loadEarlier: loadEarlier) { target in
+                 hasEarlier: (timeline?.start ?? 0) > 0, loadEarlier: loadEarlier, steps: steps) { target in
           openPreview(target)
         }
         .id(row.session?.file ?? row.id)
