@@ -7,4 +7,3 @@
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
 | T165 | `haiyin start` 自动起名抢走在线大脑的成员 ID（本次投产员拿走 claude-haiyin-3，大脑被改登记成 claude-haiyin-4），规格待写 | — | 待派 |
-| T171 | AI 回复正文能跨段落拖选（连续文字块合并成一个 NSTextView） | Claude | 进行中 |
