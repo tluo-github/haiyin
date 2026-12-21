@@ -312,7 +312,7 @@ private struct ChatMessage: View {
         }
       }
       .contentShape(Rectangle())
-      .onHover { hovering = $0 }
+      .onHoverAlways { hovering = $0 }
       .frame(maxWidth: .infinity, alignment: .trailing)
 
     case .reply:
@@ -364,7 +364,7 @@ private struct ChatMessage: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
-      .onHover { hovering = $0 }
+      .onHoverAlways { hovering = $0 }
 
     case .thinking:
       ThinkingBlockView(
