@@ -1691,6 +1691,7 @@ private struct StatusFooterBar: View {
   var row: AgentRow
 
   @State private var draft = ""
+  @State private var attachments: [String] = []
   @State private var composerHeight = ComposerTextView.minHeight
   @State private var sending = false
   @State private var feedback: Feedback?
@@ -1703,6 +1704,9 @@ private struct StatusFooterBar: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
       statusRow
+      if !attachments.isEmpty {
+        attachmentStrip
+      }
       composerRow
       if let feedback {
         feedbackLine(feedback)
@@ -1718,6 +1722,7 @@ private struct StatusFooterBar: View {
     .shadow(color: DS.shadow, radius: 8, y: 2)
     .onAppear {
       if let t = PreviewCompose.text { draft = t }
+      if attachments.isEmpty { attachments = PreviewCompose.attachments }
     }
     .onReceive(NotificationCenter.default.publisher(for: PreviewCompose.notification)) { _ in
       if let t = PreviewCompose.text { draft = t }
@@ -1779,10 +1784,11 @@ private struct StatusFooterBar: View {
           text: $draft,
           height: $composerHeight,
           isEnabled: canCompose && !sending,
-          onSubmit: submit
+          onSubmit: submit,
+          onAttach: addAttachments
         )
         .frame(height: composerHeight)
-        if draft.isEmpty {
+        if draft.isEmpty && attachments.isEmpty {
           Text(placeholder)
             .font(.system(size: 13))
             .foregroundStyle(.tertiary)
@@ -1817,6 +1823,41 @@ private struct StatusFooterBar: View {
     }
   }
 
+  /// 附件缩略图条：⌘V 粘贴 / 拖入的图片，右上角 × 删除
+  private var attachmentStrip: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(attachments, id: \.self) { path in
+          Thumb(path: path, height: 56)
+            .frame(minWidth: 56, maxWidth: 112)
+            .fixedSize(horizontal: true, vertical: false)
+            .overlay(alignment: .topTrailing) {
+              Button {
+                attachments.removeAll { $0 == path }
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .font(.system(size: 15))
+                  .symbolRenderingMode(.palette)
+                  .foregroundStyle(Color.white, Color.black.opacity(0.6))
+              }
+              .buttonStyle(.plain)
+              .padding(3)
+              .disabled(sending)
+              .help("移除这张图")
+            }
+        }
+      }
+      .padding(.top, 2)
+    }
+    .frame(height: 60)
+  }
+
+  private func addAttachments(_ paths: [String]) {
+    for p in paths where !attachments.contains(p) {
+      attachments.append(p)
+    }
+  }
+
   @ViewBuilder private func feedbackLine(_ f: Feedback) -> some View {
     switch f {
     case .queued:
@@ -1838,7 +1879,7 @@ private struct StatusFooterBar: View {
   }
 
   private var canSubmit: Bool {
-    canCompose && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    canCompose && !sending && (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   private var placeholder: String {
@@ -1855,22 +1896,30 @@ private struct StatusFooterBar: View {
   private func submit() {
     guard canSubmit else { return }
     let text = draft
+    let files = attachments
     let memberId = row.id
     sending = true
     feedback = nil
     Task {
-      let outcome = await DirectSendRunner.send(memberId: memberId, text: text)
+      let body = ComposerImages.compose(text: text, attachments: files)
+      let outcome = await DirectSendRunner.send(memberId: memberId, text: body)
       sending = false
       switch outcome {
       case .delivered:
-        if draft == text { draft = "" }
+        clearSent(text: text, files: files)
       case .queued:
-        if draft == text { draft = "" }
+        clearSent(text: text, files: files)
         feedback = .queued
       case .failed(let msg):
         feedback = .failed(msg)
       }
     }
+  }
+
+  /// 发出后清空；发送期间若又改了文字 / 加了图，保留新内容
+  private func clearSent(text: String, files: [String]) {
+    if draft == text { draft = "" }
+    attachments.removeAll { files.contains($0) }
   }
 
   private var detailLine: String? {

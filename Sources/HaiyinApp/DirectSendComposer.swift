@@ -62,6 +62,131 @@ enum DirectSendRunner {
 enum PreviewCompose {
   static var text: String?
   static let notification = Notification.Name("haiyin.previewCompose")
+  /// 截图用：环境变量 `HAIYIN_PREVIEW_ATTACHMENTS`（多个路径用 `|` 分隔）预填附件条
+  static var attachments: [String] {
+    guard let raw = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_ATTACHMENTS"] else { return [] }
+    return raw.split(separator: "|").map(String.init).filter { !$0.isEmpty }
+  }
+}
+
+/// T167：输入框附件（粘贴的图存盘、拖入的图用原路径），发送时路径逐行附在正文后
+enum ComposerImages {
+  static let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "webp"]
+
+  /// 粘贴图片的存放目录，不自动清理
+  static var dir: String { Paths.root + "/state/sends/images" }
+
+  static func isImagePath(_ path: String) -> Bool {
+    imageExts.contains((path as NSString).pathExtension.lowercased())
+  }
+
+  /// 拼正文：文字 + 空行 + 每张图一行绝对路径；只有图时只发路径行。
+  /// 路径带空白（如系统截图「截屏 2026-… .png」）用反引号包住，会话页才认得出来回显
+  static func compose(text: String, attachments: [String]) -> String {
+    guard !attachments.isEmpty else { return text }
+    let paths = attachments
+      .map { $0.contains(where: \.isWhitespace) ? "`" + $0 + "`" : $0 }
+      .joined(separator: "\n")
+    var body = text
+    while let last = body.last, last.isWhitespace { body.removeLast() }
+    return body.isEmpty ? paths : body + "\n\n" + paths
+  }
+
+  /// 把图片写成 png：`<dir>/<yyyyMMdd-HHmmss-SSS>.png`，同毫秒重名加 `-2`、`-3`
+  static func save(_ image: NSImage, in dir: String = dir, now: Date = Date()) -> String? {
+    guard let tiff = image.tiffRepresentation,
+          let rep = NSBitmapImageRep(data: tiff),
+          let png = rep.representation(using: .png, properties: [:]) else { return nil }
+    return write(png, in: dir, now: now)
+  }
+
+  static func write(_ png: Data, in dir: String = dir, now: Date = Date()) -> String? {
+    let fm = FileManager.default
+    do {
+      try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    } catch {
+      return nil
+    }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyyMMdd-HHmmss-SSS"
+    let stem = f.string(from: now)
+    var path = dir + "/" + stem + ".png"
+    var n = 2
+    while fm.fileExists(atPath: path) {
+      path = dir + "/" + stem + "-\(n).png"
+      n += 1
+    }
+    return fm.createFile(atPath: path, contents: png) ? path : nil
+  }
+
+  /// 剪贴板 / 拖入里的文件 URL（只取本地文件）
+  static func fileURLs(on pb: NSPasteboard) -> [URL] {
+    let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+    return urls ?? []
+  }
+
+  /// 剪贴板里的位图（截图等）：优先原样 png，否则转 png
+  static func pastedImagePath(from pb: NSPasteboard) -> String? {
+    if let png = pb.data(forType: .png) { return write(png) }
+    if let image = NSImage(pasteboard: pb) { return save(image) }
+    return nil
+  }
+}
+
+/// 输入框 NSTextView：⌘V 粘贴图片 / 图片文件、拖入图片文件 → 附件；文字照旧
+final class ComposerNSTextView: NSTextView {
+  var onAttach: (([String]) -> Void)?
+
+  override func paste(_ sender: Any?) {
+    let pb = NSPasteboard.general
+    let files = ComposerImages.fileURLs(on: pb)
+    if !files.isEmpty {
+      let images = files.map(\.path).filter(ComposerImages.isImagePath)
+      if !images.isEmpty {
+        onAttach?(images)
+        return
+      }
+    } else if pb.string(forType: .string) == nil,
+              pb.canReadItem(withDataConformingToTypes: [NSPasteboard.PasteboardType.png.rawValue, NSPasteboard.PasteboardType.tiff.rawValue]) {
+      if let path = ComposerImages.pastedImagePath(from: pb) { onAttach?([path]) }
+      return
+    }
+    super.paste(sender)
+  }
+
+  private func draggedImages(_ info: NSDraggingInfo) -> [String]? {
+    let files = ComposerImages.fileURLs(on: info.draggingPasteboard)
+    guard !files.isEmpty else { return nil }
+    return files.map(\.path).filter(ComposerImages.isImagePath)
+  }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard let images = draggedImages(sender) else { return super.draggingEntered(sender) }
+    return images.isEmpty || !isEditable ? [] : .copy
+  }
+
+  override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard let images = draggedImages(sender) else { return super.draggingUpdated(sender) }
+    return images.isEmpty || !isEditable ? [] : .copy
+  }
+
+  override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    guard let images = draggedImages(sender) else { return super.prepareForDragOperation(sender) }
+    return !images.isEmpty && isEditable
+  }
+
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    guard let images = draggedImages(sender) else { return super.performDragOperation(sender) }
+    guard !images.isEmpty, isEditable else { return false }
+    onAttach?(images)
+    return true
+  }
+
+  override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+    if let sender, draggedImages(sender) != nil { return }
+    super.concludeDragOperation(sender)
+  }
 }
 
 /// 多行输入框（原生 NSTextView）：回车发送、Shift+回车换行；输入法组字期间回车交给输入法、不发送。
@@ -70,6 +195,7 @@ struct ComposerTextView: NSViewRepresentable {
   @Binding var height: CGFloat
   var isEnabled: Bool
   var onSubmit: () -> Void
+  var onAttach: ([String]) -> Void = { _ in }
 
   static let font = NSFont.systemFont(ofSize: 13)
   static let maxLines: CGFloat = 6
@@ -80,12 +206,22 @@ struct ComposerTextView: NSViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
   func makeNSView(context: Context) -> NSScrollView {
-    let scroll = NSTextView.scrollableTextView()
+    let scroll = NSScrollView()
     scroll.drawsBackground = false
     scroll.borderType = .noBorder
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
-    guard let tv = scroll.documentView as? NSTextView else { return scroll }
+    let tv = ComposerNSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    tv.minSize = NSSize(width: 0, height: 0)
+    tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    tv.isVerticallyResizable = true
+    tv.isHorizontallyResizable = false
+    tv.autoresizingMask = [.width]
+    tv.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+    tv.textContainer?.widthTracksTextView = true
+    tv.registerForDraggedTypes([.fileURL])
+    tv.onAttach = { paths in context.coordinator.parent.onAttach(paths) }
+    scroll.documentView = tv
     tv.delegate = context.coordinator
     tv.isRichText = false
     tv.importsGraphics = false
