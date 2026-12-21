@@ -841,7 +841,7 @@ private let markdownCache = ChatMarkdownCache()
 
 /// 够聊天用的 Markdown：标题、列表、引用、代码块、表格按块画；行内只认 `代码`、**粗体**、~~删除线~~、[链接](地址) 和裸网址
 /// （T19⑥ / T15：单个 _ * ~ 一律原样显示，路径和文件名如 `~/.haiyin`、`_ollama` 不会被当成斜体或删除线）。
-/// 含链接的块用原生 NSTextView（LinkRichText），实现「鼠标放到 .md / .png 链接上立刻变小手指针 + 普通字仍可选中复制」。
+/// 连续的标题 / 段落 / 列表合成一个原生 NSTextView（LinkRichText，T171），能跨段落拖选复制；链接悬停变小手、行内代码圆角底照旧。
 struct ChatMarkdown: View {
   var text: String
   var baseDirs: [String] = []
@@ -886,7 +886,7 @@ struct ChatMarkdown: View {
     max(5, (fontSize * 0.43).rounded())
   }
 
-  fileprivate enum Block: Hashable {
+  enum Block: Hashable {
     case heading(Int, String), bullet(Int, String), numbered(Int, String, String), quote(String), code(String, String), para(String), rule
     case table([String], [[String]])
 
@@ -1078,22 +1078,69 @@ struct ChatMarkdown: View {
       .map { $0.replacingOccurrences(of: placeholder, with: "|").trimmingCharacters(in: .whitespaces) }
   }
 
-  private func blockTopSpacing(at index: Int, in blocks: [Block]) -> CGFloat {
-    guard index > 0 else { return 0 }
-    let current = blocks[index]
-    let previous = blocks[index - 1]
+  /// 相邻两块之间的竖向间距（标题下分隔线另算，见 `headingRuleExtra`）
+  nonisolated static func blockGap(previous: Block, current: Block) -> CGFloat {
     if current.isHeading { return 10 }
     if previous.isHeading { return 4 }
     if current.isListItem && previous.isListItem { return 3 }
     return 8
   }
 
+  /// h1 / h2 标题下方：文字与分隔线间 4pt + 1pt 线（再往下的 4pt 由 blockGap 给）
+  nonisolated static let headingRuleExtra: CGFloat = 5
+
+  /// 渲染分段（T171）：连续的标题 / 段落 / 列表项合成一个文字段，用一个 NSTextView 画，能跨段拖选；
+  /// 引用、代码、表格、分隔线单独画，选择在这里断开。
+  enum Segment: Equatable {
+    case text([Block])
+    case block(Block)
+  }
+
+  nonisolated static func isRunBlock(_ block: Block) -> Bool {
+    switch block {
+    case .heading, .para, .bullet, .numbered: true
+    default: false
+    }
+  }
+
+  nonisolated static func textRuns(_ blocks: [Block]) -> [Segment] {
+    var out: [Segment] = []
+    var run: [Block] = []
+    for block in blocks {
+      if isRunBlock(block) {
+        run.append(block)
+      } else {
+        if !run.isEmpty { out.append(.text(run)); run = [] }
+        out.append(.block(block))
+      }
+    }
+    if !run.isEmpty { out.append(.text(run)) }
+    return out
+  }
+
+  /// 每个分段连同它顶部的间距（前一块是 h1 / h2 标题时加上分隔线占的高度已算在文字段视图里）
+  private static func spacedSegments(_ blocks: [Block]) -> [(segment: Segment, top: CGFloat)] {
+    var out: [(Segment, CGFloat)] = []
+    var previous: Block?
+    for segment in textRuns(blocks) {
+      let first: Block
+      let last: Block
+      switch segment {
+      case .text(let run): first = run[0]; last = run[run.count - 1]
+      case .block(let block): first = block; last = block
+      }
+      out.append((segment, previous.map { blockGap(previous: $0, current: first) } ?? 0))
+      previous = last
+    }
+    return out
+  }
+
   var body: some View {
-    let blocks = visibleBlocks
+    let segments = Self.spacedSegments(visibleBlocks)
     VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-        blockView(block)
-          .padding(.top, blockTopSpacing(at: index, in: blocks))
+      ForEach(Array(segments.enumerated()), id: \.offset) { _, item in
+        segmentView(item.segment)
+          .padding(.top, item.top)
       }
     }
     .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
@@ -1104,24 +1151,164 @@ struct ChatMarkdown: View {
     .fixedSize(horizontal: false, vertical: true)
   }
 
-  @ViewBuilder private func blockView(_ block: Block) -> some View {
+  @ViewBuilder private func segmentView(_ segment: Segment) -> some View {
+    switch segment {
+    case .block(let block):
+      blockView(block)
+    case .text(let run):
+      if run.count == 1, case .para(let s) = run[0] {
+        // 单独一段：照旧走 Text / LinkRichText（用户气泡多是这种，省一个 NSTextView）
+        inline(s)
+      } else {
+        runText(run)
+      }
+    }
+  }
+
+  /// 整个文字段一个 NSTextView：行距、段距、列表悬挂缩进、标题分隔线都在属性串和绘制里复现
+  private func runText(_ run: [Block]) -> some View {
+    let hasRule = run.contains { if case .heading(let level, _) = $0 { return level <= 2 }; return false }
+    var trailing: CGFloat = 0
+    if case .heading(let level, _) = run[run.count - 1], level <= 2 { trailing = Self.headingRuleExtra }
+    return LinkRichText(
+      content: Self.runAttributed(run, fontSize: fontSize),
+      minHeight: fontSize + 4,
+      trailingSpace: trailing,
+      fillsWidth: fillWidth || hasRule,
+      colorScheme: colorScheme,
+      baseDirs: baseDirs,
+      onPreview: onPreview,
+      maxLines: folded ? Self.previewLines : nil
+    )
+    // NSTextView 文字左右各有 3pt 行片段内边距，往外让 3pt，正文左缘和代码块、表格对齐
+    .padding(.horizontal, -LinkRichText.lineFragmentPadding)
+  }
+
+  /// 列表项缩进：每层 16pt，标记与正文间 7pt（与原 HStack 一致）
+  nonisolated static let listIndentStep: CGFloat = 16
+  nonisolated static let listMarkerGap: CGFloat = 7
+
+  nonisolated static func listMarker(_ block: Block) -> (marker: String, indent: Int)? {
     switch block {
-    case .heading(let level, let s):
-      let increment: CGFloat = [6, 3.5, 1.5, 0.5, 0, 0][max(0, min(5, level - 1))]
-      VStack(alignment: .leading, spacing: 4) {
-        inline(s, fontSize: fontSize + increment, bold: true)
-          .accessibilityAddTraits(.isHeader)
+    case .bullet(let indent, _): (indent > 0 ? "◦" : "•", indent)
+    case .numbered(let indent, let n, _): (n + ".", indent)
+    default: nil
+    }
+  }
+
+  /// 把一个文字段拼成一个属性串：块之间用带 `.markdownBlockBreak` 标记的换行隔开，
+  /// 块间距放进下一块首段的 paragraphSpacingBefore（块尾行的行距由 LinkNSTextView 的排版委托去掉）。
+  static func runAttributed(_ run: [Block], fontSize: CGFloat) -> NSAttributedString {
+    let out = NSMutableAttributedString()
+    let lineSpacing = bodyLineSpacing(for: fontSize)
+    var previous: Block?
+    for block in run {
+      let para = NSMutableParagraphStyle()
+      para.lineSpacing = lineSpacing
+      var spacingBefore: CGFloat = 0
+      if let previous {
+        spacingBefore = blockGap(previous: previous, current: block)
+        if case .heading(let level, _) = previous, level <= 2 { spacingBefore += headingRuleExtra }
+        // 块分隔换行沿用上一块的段落样式，不影响上一块的排版
+        let prevStyle = out.attribute(.paragraphStyle, at: out.length - 1, effectiveRange: nil) ?? para
+        out.append(NSAttributedString(string: "\n", attributes: [
+          .markdownBlockBreak: true,
+          .paragraphStyle: prevStyle,
+          .font: NSFont.systemFont(ofSize: fontSize),
+        ]))
+      }
+      let piece: NSMutableAttributedString
+      switch block {
+      case .heading(let level, let s):
+        let increment: CGFloat = [6, 3.5, 1.5, 0.5, 0, 0][max(0, min(5, level - 1))]
+        piece = nsInline(inlineAttributed(s), fontSize: fontSize + increment, bold: true, textColor: DS.markdownStrong, paragraph: para)
         if level <= 2 {
-          Rectangle()
-            .fill(DS.divider)
-            .frame(height: 1)
+          piece.addAttribute(.markdownHeadingRule, value: true, range: NSRange(location: 0, length: piece.length))
+        }
+      case .para(let s):
+        piece = nsInline(inlineAttributed(s), fontSize: fontSize, bold: false, textColor: DS.markdownBody, paragraph: para)
+      case .bullet(_, let s), .numbered(_, _, let s):
+        let (marker, indent) = listMarker(block) ?? ("•", 0)
+        let markerFont = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular)
+        let markerWidth = ceil((marker as NSString).size(withAttributes: [.font: markerFont]).width)
+        let lead = CGFloat(indent) * listIndentStep
+        let textStart = lead + markerWidth + listMarkerGap
+        para.firstLineHeadIndent = lead
+        para.headIndent = textStart
+        para.tabStops = [NSTextTab(textAlignment: .left, location: textStart)]
+        piece = NSMutableAttributedString(string: marker + "\t", attributes: [
+          .font: markerFont,
+          .foregroundColor: DS.markdownSecondary,
+          .paragraphStyle: para,
+        ])
+        piece.append(nsInline(inlineAttributed(s), fontSize: fontSize, bold: false, textColor: DS.markdownBody, paragraph: para))
+      default:
+        continue
+      }
+      // 块间距只给块的第一段（段落内的软换行之间仍只有行距）
+      if spacingBefore > 0, piece.length > 0 {
+        let first = (piece.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        let style = (para.mutableCopy() as? NSMutableParagraphStyle) ?? para
+        style.paragraphSpacingBefore = spacingBefore
+        piece.addAttribute(.paragraphStyle, value: style, range: first)
+      }
+      out.append(piece)
+      previous = block
+    }
+    return out
+  }
+
+  /// 行内解析结果 → NSAttributedString（粗体 semibold、行内代码等宽小 1pt 带圆角底、删除线、链接）
+  static func nsInline(
+    _ attributed: AttributedString, fontSize: CGFloat, bold: Bool, textColor: NSColor, paragraph: NSParagraphStyle
+  ) -> NSMutableAttributedString {
+    let baseFont = NSFont.systemFont(ofSize: fontSize, weight: bold ? .semibold : .regular)
+    let strongFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+    let codeSize = max(10, fontSize - 1)
+    let out = NSMutableAttributedString()
+    for run in attributed.runs {
+      let piece = String(attributed[run.range].characters)
+      var attrs: [NSAttributedString.Key: Any] = [
+        .font: baseFont,
+        .foregroundColor: textColor,
+        .paragraphStyle: paragraph,
+      ]
+      if let intent = run.inlinePresentationIntent {
+        let isStrong = intent.contains(.stronglyEmphasized) || bold
+        if intent.contains(.strikethrough) {
+          attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if intent.contains(.code) {
+          attrs[.font] = NSFont.monospacedSystemFont(ofSize: codeSize, weight: isStrong ? .semibold : .regular)
+          attrs[.foregroundColor] = DS.inlineCodeText
+          attrs[.inlineCodeBackground] = DS.inlineCodeBg
+        } else {
+          if isStrong {
+            attrs[.foregroundColor] = DS.markdownStrong
+            attrs[.font] = strongFont
+          }
+          if intent.contains(.emphasized) {
+            let current = (attrs[.font] as? NSFont) ?? baseFont
+            let desc = current.fontDescriptor.withSymbolicTraits(.italic)
+            attrs[.font] = NSFont(descriptor: desc, size: fontSize) ?? current
+          }
         }
       }
-      .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
-    case .bullet(let indent, let s):
-      listItem(indent > 0 ? "◦" : "•", text: s, indent: indent)
-    case .numbered(let indent, let n, let s):
-      listItem(n + ".", text: s, indent: indent)
+      if let link = run.link {
+        attrs[.link] = link
+        attrs[.foregroundColor] = NSColor.controlAccentColor
+        attrs[.cursor] = NSCursor.pointingHand
+        attrs[.underlineStyle] = 0
+      }
+      out.append(NSAttributedString(string: piece, attributes: attrs))
+    }
+    return out
+  }
+
+  @ViewBuilder private func blockView(_ block: Block) -> some View {
+    switch block {
+    case .heading, .bullet, .numbered, .para:
+      runText([block])
     case .quote(let s):
       inline(s, secondary: true)
         .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
@@ -1145,24 +1332,11 @@ struct ChatMarkdown: View {
         }
     case .code(let lang, let s):
       ChatCodeBlock(lang: lang, code: s, fontSize: max(11.5, fontSize - 1.5))
-    case .para(let s):
-      inline(s)
     case .rule:
       Rectangle().fill(DS.divider).frame(height: 1).padding(.vertical, 4)
     case .table(let header, let rows):
       table(header: header, rows: rows)
     }
-  }
-
-  private func listItem(_ marker: String, text: String, indent: Int) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 7) {
-      Text(marker)
-        .monospacedDigit()
-        .fixedSize()
-        .foregroundStyle(Color(nsColor: DS.markdownSecondary))
-      inline(text)
-    }
-    .padding(.leading, CGFloat(indent) * 16)
   }
 
   private func table(header: [String], rows: [[String]]) -> some View {
@@ -1240,10 +1414,8 @@ struct ChatMarkdown: View {
     }
     if needsRichText {
       LinkRichText(
-        attributed: parsed,
-        fontSize: size,
-        bold: bold,
-        textColor: textColor,
+        content: Self.nsInline(parsed, fontSize: size, bold: bold, textColor: textColor, paragraph: Self.bodyParagraph(size)),
+        minHeight: size + 4,
         colorScheme: colorScheme,
         baseDirs: baseDirs,
         onPreview: onPreview,
@@ -1260,6 +1432,12 @@ struct ChatMarkdown: View {
         .lineLimit(maxLines)
         .textSelection(.enabled)
     }
+  }
+
+  private static func bodyParagraph(_ size: CGFloat) -> NSParagraphStyle {
+    let para = NSMutableParagraphStyle()
+    para.lineSpacing = bodyLineSpacing(for: size)
+    return para
   }
 
   /// 行内 Markdown → AttributedString。只认：`代码`、**粗体**、~~删除线~~、[文字](链接)、http(s) 裸网址、反斜杠转义。
@@ -1404,14 +1582,23 @@ struct ChatMarkdown: View {
 
 private extension NSAttributedString.Key {
   static let inlineCodeBackground = NSAttributedString.Key("HaiyinInlineCodeBackground")
+  /// 文字段里块与块之间的分隔换行：这一行末尾不加行距，块间距交给下一块的 paragraphSpacingBefore
+  static let markdownBlockBreak = NSAttributedString.Key("HaiyinMarkdownBlockBreak")
+  /// h1 / h2 标题文字：在其末行下方 4pt 画 1pt 分隔线
+  static let markdownHeadingRule = NSAttributedString.Key("HaiyinMarkdownHeadingRule")
 }
 
-/// 原生只读 NSTextView 封装：链接悬停精确显示小手指针（NSCursor.pointingHand）、行内代码圆角浅底，普通文字仍可自由划选
+/// 原生只读 NSTextView 封装：链接悬停精确显示小手指针（NSCursor.pointingHand）、行内代码圆角浅底，普通文字仍可自由划选。
+/// T171 起直接接收拼好的 NSAttributedString：单块（引用、含链接 / 行内代码的段落）和整个文字段共用。
 private struct LinkRichText: NSViewRepresentable {
-  var attributed: AttributedString
-  var fontSize: CGFloat
-  var bold: Bool
-  var textColor: NSColor
+  static let lineFragmentPadding: CGFloat = 3
+
+  var content: NSAttributedString
+  var minHeight: CGFloat
+  /// 文字下方额外留白（文字段以 h1 / h2 标题收尾时给分隔线留位置）
+  var trailingSpace: CGFloat = 0
+  /// 宽度撑满提议宽度（含 h1 / h2 分隔线或卡片要撑满时）
+  var fillsWidth = false
   var colorScheme: ColorScheme
   var baseDirs: [String]
   var onPreview: ((PreviewTarget) -> Void)?
@@ -1427,7 +1614,7 @@ private struct LinkRichText: NSViewRepresentable {
     tv.isVerticallyResizable = false
     tv.isHorizontallyResizable = false
     tv.textContainerInset = .zero
-    tv.textContainer?.lineFragmentPadding = 3
+    tv.textContainer?.lineFragmentPadding = Self.lineFragmentPadding
     tv.textContainer?.widthTracksTextView = false
     tv.linkTextAttributes = [
       .foregroundColor: NSColor.controlAccentColor,
@@ -1435,6 +1622,7 @@ private struct LinkRichText: NSViewRepresentable {
       .underlineStyle: 0,
     ]
     tv.delegate = context.coordinator
+    tv.layoutManager?.delegate = context.coordinator
     return tv
   }
 
@@ -1443,9 +1631,8 @@ private struct LinkRichText: NSViewRepresentable {
     context.coordinator.onPreview = onPreview
     tv.textContainer?.maximumNumberOfLines = maxLines ?? 0
     tv.textContainer?.lineBreakMode = maxLines == nil ? .byWordWrapping : .byTruncatingTail
-    let ns = buildNSAttributed()
-    if tv.attributedString() != ns {
-      tv.textStorage?.setAttributedString(ns)
+    if tv.attributedString() != content {
+      tv.textStorage?.setAttributedString(content)
       tv.window?.invalidateCursorRects(for: tv)
     }
     tv.needsDisplay = true
@@ -1459,57 +1646,11 @@ private struct LinkRichText: NSViewRepresentable {
     tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude)
     lm.ensureLayout(for: tc)
     let rect = lm.usedRect(for: tc)
-    return CGSize(width: min(maxW, ceil(rect.width) + 4), height: max(ceil(rect.height), fontSize + 4))
+    let width = fillsWidth ? maxW : min(maxW, ceil(rect.width) + 4)
+    return CGSize(width: width, height: max(ceil(rect.height), minHeight) + trailingSpace)
   }
 
-  private func buildNSAttributed() -> NSAttributedString {
-    let baseFont = NSFont.systemFont(ofSize: fontSize, weight: bold ? .semibold : .regular)
-    let strongFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
-    let codeSize = max(10, fontSize - 1)
-    let para = NSMutableParagraphStyle()
-    para.lineSpacing = ChatMarkdown.bodyLineSpacing(for: fontSize)
-
-    let out = NSMutableAttributedString()
-    for run in attributed.runs {
-      let piece = String(attributed[run.range].characters)
-      var attrs: [NSAttributedString.Key: Any] = [
-        .font: baseFont,
-        .foregroundColor: textColor,
-        .paragraphStyle: para,
-      ]
-      if let intent = run.inlinePresentationIntent {
-        let isStrong = intent.contains(.stronglyEmphasized) || bold
-        if intent.contains(.strikethrough) {
-          attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-        }
-        if intent.contains(.code) {
-          attrs[.font] = NSFont.monospacedSystemFont(ofSize: codeSize, weight: isStrong ? .semibold : .regular)
-          attrs[.foregroundColor] = DS.inlineCodeText
-          attrs[.inlineCodeBackground] = DS.inlineCodeBg
-        } else {
-          if isStrong {
-            attrs[.foregroundColor] = DS.markdownStrong
-            attrs[.font] = strongFont
-          }
-          if intent.contains(.emphasized) {
-            let current = (attrs[.font] as? NSFont) ?? baseFont
-            let desc = current.fontDescriptor.withSymbolicTraits(.italic)
-            attrs[.font] = NSFont(descriptor: desc, size: fontSize) ?? current
-          }
-        }
-      }
-      if let link = run.link {
-        attrs[.link] = link
-        attrs[.foregroundColor] = NSColor.controlAccentColor
-        attrs[.cursor] = NSCursor.pointingHand
-        attrs[.underlineStyle] = 0
-      }
-      out.append(NSAttributedString(string: piece, attributes: attrs))
-    }
-    return out
-  }
-
-  final class Coordinator: NSObject, NSTextViewDelegate {
+  final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate {
     var baseDirs: [String] = []
     var onPreview: ((PreviewTarget) -> Void)?
 
@@ -1528,6 +1669,23 @@ private struct LinkRichText: NSViewRepresentable {
       }
       return true
     }
+
+    /// 块尾行不加行距（和 SwiftUI Text 一样），块与块的距离全由 paragraphSpacingBefore 决定；其余行照段落样式的行距
+    func layoutManager(
+      _ layoutManager: NSLayoutManager, lineSpacingAfterGlyphAt glyphIndex: Int, withProposedLineFragmentRect rect: NSRect
+    ) -> CGFloat {
+      guard let ts = layoutManager.textStorage, ts.length > 0 else { return 0 }
+      let s = ts.string as NSString
+      let c = min(layoutManager.characterIndexForGlyph(at: glyphIndex), ts.length - 1)
+      var end = c
+      if s.character(at: c) != 10 {
+        end = c + 1
+        while end < s.length, s.character(at: end) == 32 || s.character(at: end) == 9 { end += 1 }
+      }
+      if end >= s.length { return 0 }
+      if s.character(at: end) == 10, ts.attribute(.markdownBlockBreak, at: end, effectiveRange: nil) != nil { return 0 }
+      return (ts.attribute(.paragraphStyle, at: c, effectiveRange: nil) as? NSParagraphStyle)?.lineSpacing ?? 0
+    }
   }
 }
 
@@ -1535,7 +1693,32 @@ private struct LinkRichText: NSViewRepresentable {
 private final class LinkNSTextView: NSTextView {
   override func draw(_ dirtyRect: NSRect) {
     drawInlineCodePills()
+    drawHeadingRules()
     super.draw(dirtyRect)
+  }
+
+  /// h1 / h2 标题末行下方 4pt 画 1pt 分隔线，横跨整个文字区宽度
+  private func drawHeadingRules() {
+    guard let ts = textStorage, let lm = layoutManager, let tc = textContainer, ts.length > 0 else { return }
+    let origin = textContainerOrigin
+    let padding = tc.lineFragmentPadding
+    ts.enumerateAttribute(.markdownHeadingRule, in: NSRange(location: 0, length: ts.length), options: []) { val, range, _ in
+      guard val != nil else { return }
+      let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      guard glyphRange.length > 0, NSMaxRange(glyphRange) <= lm.numberOfGlyphs else { return }
+      // 被折叠截断、没排出来的标题不画
+      let lastGlyph = NSMaxRange(glyphRange) - 1
+      guard lastGlyph < NSMaxRange(lm.glyphRange(for: tc)) else { return }
+      let line = lm.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+      let rule = NSRect(
+        x: origin.x + padding,
+        y: origin.y + line.maxY + 4,
+        width: max(0, bounds.width - origin.x - padding * 2),
+        height: 1
+      )
+      NSColor(DS.divider).setFill()
+      rule.fill(using: .sourceOver)
+    }
   }
 
   private func drawInlineCodePills() {
