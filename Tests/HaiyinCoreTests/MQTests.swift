@@ -567,6 +567,57 @@ final class MQTests: XCTestCase {
     XCTAssertEqual(lines.count, 1)
   }
 
+  // MARK: - 7e2. T181：工人挂着监听时 Stop 不补推 mention、直接 ack；input 照旧补推
+
+  func testStopAcksMentionsWithoutTypingWhenWorkerIsWatching() throws {
+    let worker = MemberRecord(id: "claude-t181", name: "工人", tool: .claude, sessionId: "PANE-W", path: "/tmp/haiyin", project: "haiyin", role: .worker)
+    let store = MQStore(baseDir: tempRoot.appendingPathComponent("mq-watch").path)
+    let now = Date()
+    func mention(_ text: String) throws {
+      _ = try store.publish(eventInput: MQEventInput(kind: .mention, from: "claude-brain", to: ["claude-t181"], summary: text))
+    }
+    var lines: [String] = []
+    var pasted: [String] = []
+    func stop(watched: Set<String>) -> MQHookBridge.Result {
+      MQHookBridge.handleIngestedHook(
+        record: HookStateRecord(
+          tool: .claude, sessionId: "s-w", cwd: "/tmp/haiyin", paneId: "PANE-W",
+          event: "Stop", state: .done, updatedAt: HaiyinTime.iso(now), updatedAtEpoch: now.timeIntervalSince1970
+        ),
+        previousState: .working, store: store, members: [worker], now: now,
+        watched: { watched },
+        deliverLine: { lines.append($1) },
+        deliverText: { pasted.append($1) }
+      )
+    }
+
+    // 超过一批（50 条）也要一次清空
+    for i in 1...60 { try mention("旧消息 \(i)") }
+    _ = try store.publish(eventInput: MQEventInput(kind: .input, from: "user", to: ["claude-t181"], summary: "站长原话"))
+    let r = stop(watched: ["claude-t181"])
+    XCTAssertTrue(lines.isEmpty, "监听中不打字")
+    XCTAssertEqual(pasted.count, 1, "input 照旧补推")
+    XCTAssertEqual(r.autoPushedSeqs.count, 1)
+    XCTAssertTrue(r.failedPushSeqs.isEmpty)
+
+    // 监听停了也不重复补推旧消息；监听自己的消费组不受影响
+    _ = stop(watched: [])
+    XCTAssertTrue(lines.isEmpty)
+    let viaWatch = try store.claim(consumerId: "claude-t181-mq", matchTargets: ["claude-t181"], kinds: [.mention], limit: 100)
+    XCTAssertEqual(viaWatch.count, 60)
+
+    // 按显示名监听同样算
+    try mention("按名字监听")
+    _ = stop(watched: ["工人"])
+    XCTAssertTrue(lines.isEmpty)
+
+    // 没挂监听（或挂的是别人）照旧补推
+    try mention("新消息")
+    _ = stop(watched: ["claude-other"])
+    XCTAssertEqual(lines.count, 1)
+    XCTAssertTrue(lines.first?.contains("新消息") == true)
+  }
+
   // MARK: - 7f. T166：大脑 wait/watch 默认跳过 input 且不卡提交进度；input 仍归成员 Stop 补推
 
   func testBrainWaitSkipsInputWithoutStallingAndStopStillFlushes() throws {

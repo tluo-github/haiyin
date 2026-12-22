@@ -93,6 +93,7 @@ public enum MQHookBridge {
     doneDebounceSeconds: TimeInterval = MQHookBridge.defaultDoneDebounceSeconds,
     autoPushTimeout: TimeInterval = 3.0,
     inputPushTimeout: TimeInterval = 10.0,
+    watched: () -> Set<String> = ProcessScanner.watchedInboxes,
     deliverLine: ((String, String) throws -> Void)? = nil,
     deliverText: ((String, String) throws -> Void)? = nil
   ) -> Result {
@@ -213,22 +214,28 @@ public enum MQHookBridge {
       failed += inputRes.failed
     }
 
-    // 空闲自动补推给工人：仅非大脑成员在 Stop 进入 done/idle 且有明确 paneId 时执行
+    // 空闲自动补推给工人：仅非大脑成员在 Stop 进入 done/idle 且有明确 paneId 时执行；
+    // 工人自己挂着监听时消息已从监听送达，只 ack 不打字（T181）
     if record.event == "Stop",
        (finalState == .done || finalState == .idle),
        !RoleStore.isBrain(agent.role),
        let paneId = record.paneId, !paneId.isEmpty {
-      let pushRes = flushPendingMentionsToWorker(
-        agent: agent,
-        paneId: paneId,
-        store: store,
-        topic: topic,
-        now: now,
-        timeout: autoPushTimeout,
-        deliverLine: deliverLine
-      )
-      pushed += pushRes.pushed
-      failed += pushRes.failed
+      let active = watched()
+      if active.contains(agent.id) || active.contains(agent.name) {
+        ackPendingMentions(agent: agent, store: store, topic: topic, now: now)
+      } else {
+        let pushRes = flushPendingMentionsToWorker(
+          agent: agent,
+          paneId: paneId,
+          store: store,
+          topic: topic,
+          now: now,
+          timeout: autoPushTimeout,
+          deliverLine: deliverLine
+        )
+        pushed += pushRes.pushed
+        failed += pushRes.failed
+      }
     }
 
     return Result(
@@ -343,6 +350,30 @@ public enum MQHookBridge {
         )
       }
       return ([], seqs)
+    }
+  }
+
+  /// 工人挂着监听时，把 Stop 补推消费组（consumerId = 成员 ID）里待补推的 mention 全部 ack 掉，免得监听停了再重复补推旧消息。
+  private static func ackPendingMentions(agent: ResolvedAgent, store: MQStore, topic: String, now: Date) {
+    let matchTargets = agent.name == agent.id ? [agent.id] : [agent.id, agent.name]
+    // 领到的都带租约，下一轮不会重复领，领空即止
+    while let pending = try? store.claim(
+      topic: topic,
+      consumerId: agent.id,
+      matchTargets: matchTargets,
+      kinds: [.mention],
+      excludeFrom: Set(matchTargets),
+      limit: 50,
+      leaseSeconds: 60,
+      now: now
+    ), !pending.isEmpty {
+      guard (try? store.ack(
+        topic: topic,
+        consumerId: agent.id,
+        seqs: pending.map(\.seq),
+        matchTargets: matchTargets,
+        now: now
+      )) != nil else { return }
     }
   }
 

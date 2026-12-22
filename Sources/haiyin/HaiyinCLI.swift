@@ -1182,7 +1182,7 @@ enum HaiyinCLI {
       workDir = target.path
     }
 
-    // 4. 拼启动命令（走 haiyin <工具>：切号、代理、T12 免信任弹窗都在里面）
+    // 4. 备好启动参数（命令走 haiyin <工具>：切号、代理、T12 免信任弹窗都在里面）
     // 副本的 git 记录在主仓库 .git 里，Codex 沙盒默认只能写副本 → 把主仓库 .git 加成可写，git 合并/提交不再弹框
     let gitDir = plan != nil ? repo.map { $0.mainRoot + "/.git" } : nil
     let modelArg = values["--model"]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1213,13 +1213,7 @@ enum HaiyinCLI {
         done.wait()
       }
     }
-    let command = WorkerLaunch.startCommand(
-      executable: currentExecutablePath(), tool: tool,
-      account: accountArg, model: model, gitDir: gitDir, openingTask: openingTask,
-      resumeID: restoring?.conversationId, lmContext: lmContext
-    )
-
-    // 5. 成员 ID / 显示名
+    // 5. 成员 ID / 显示名，再拼启动命令
     let existing = try MemberStore.loadChecked()
     let explicitId = values["--id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
     let explicitName = values["--name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1237,8 +1231,16 @@ enum HaiyinCLI {
       )
     }
 
+    let initialId = pickId(existing)
+    let command = WorkerLaunch.startCommand(
+      executable: currentExecutablePath(), tool: tool,
+      account: accountArg, model: model, gitDir: gitDir, openingTask: openingTask,
+      resumeID: restoring?.conversationId, lmContext: lmContext,
+      memberId: RoleStore.isBrain(role) ? nil : initialId
+    )
+
     var result = StartResult(
-      id: pickId(existing),
+      id: initialId,
       name: "",
       tool: tool.rawValue,
       role: role.rawValue,

@@ -30,6 +30,7 @@ public enum WorkerLaunch {
   ///   - model: 模型 ID，照传不校验（名字错了由各家 CLI 自己报错）；空或 nil 就不传，用各家默认模型；
   ///            OpenCode 支持 `lmstudio:<model>`（本地模型）或 `<provider>/<model>`（API 模型）
   ///   - gitDir: 副本对应的主仓库 `.git`（只有 Codex 用，加成可写目录）
+  ///   - memberId: 可选，只对 Claude 生效：以环境变量 `HAIYIN_MEMBER_ID` 告诉会话自己的成员 ID（T181）
   ///   - lmContext: 可选，OpenCode 启动本机 LM Studio 模型时的上下文窗口长度
   public static func startCommand(
     executable: String,
@@ -39,7 +40,8 @@ public enum WorkerLaunch {
     gitDir: String?,
     openingTask: String,
     resumeID: String? = nil,
-    lmContext: Int? = nil
+    lmContext: Int? = nil,
+    memberId: String? = nil
   ) -> String {
     let cleanResume = resumeID?.trimmingCharacters(in: .whitespacesAndNewlines)
     let mdl = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -65,6 +67,9 @@ public enum WorkerLaunch {
       // T111：关掉 Claude Code 写 OSC 终端标题（只作用于本条命令的进程，不改 settings.json），
       // 免得盖掉 haiyin 用 OSC 1 设的标签标题
       parts.insert("CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1", at: 0)
+      if let memberId, !memberId.isEmpty {
+        parts.insert("HAIYIN_MEMBER_ID=" + HaiyinPaths.shellQuote(memberId), at: 1)
+      }
     }
     switch tool {
     case .claude, .codex:
