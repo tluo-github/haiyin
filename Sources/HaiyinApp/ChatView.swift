@@ -1460,42 +1460,118 @@ struct ChatMarkdown: View {
     }
   }
 
+  /// 表格列宽分配结果（纯计算，便于单测验证）
+  struct TableColumnPlan: Equatable {
+    let widths: [CGFloat]
+    let needsHorizontalScroll: Bool
+    var totalWidth: CGFloat { widths.reduce(0, +) }
+  }
+
+  /// 表格每列最小宽度（列很多时，总最小宽度超过可用宽度才退回横向滚动）
+  nonisolated static let tableMinColumnWidth: CGFloat = 80
+  /// 横向滚动模式下单列最大宽度（避免单列过宽要拖很久，超长仍换行不截断）
+  nonisolated static let tableMaxScrollColumnWidth: CGFloat = 360
+  /// 空列保底宽度
+  nonisolated static let tableMinEmptyColumnWidth: CGFloat = 24
+
+  /// 表格能放下的最小总宽度：短列取自身自然宽，长列至少保留 80pt
+  nonisolated static func tableMinWidth(naturalWidths: [CGFloat]) -> CGFloat {
+    naturalWidths.reduce(0) { $0 + min(max($1, tableMinEmptyColumnWidth), tableMinColumnWidth) }
+  }
+
+  /// 按各列单行自然宽度与可用宽度分配列宽：
+  /// 1. 总最小宽度 > 可用宽度：退回横向滚动（超长列封顶后照常换行）；
+  /// 2. 总自然宽度 <= 可用宽度：按自然宽度比例撑满可用宽度，全部单行显示；
+  /// 3. 总自然宽度 > 可用宽度：短列保持自然宽单行，最宽列（或多列都宽时较宽的几列）吃掉剩余空间并换行。
+  nonisolated static func tableColumnPlan(naturalWidths: [CGFloat], availableWidth: CGFloat) -> TableColumnPlan {
+    guard !naturalWidths.isEmpty else {
+      return TableColumnPlan(widths: [], needsHorizontalScroll: false)
+    }
+    let clean = naturalWidths.map { max($0, tableMinEmptyColumnWidth) }
+    guard availableWidth.isFinite, availableWidth > 0 else {
+      return TableColumnPlan(widths: clean, needsHorizontalScroll: false)
+    }
+    if tableMinWidth(naturalWidths: clean) > availableWidth {
+      let widths = clean.map { min($0, tableMaxScrollColumnWidth) }
+      return TableColumnPlan(widths: widths, needsHorizontalScroll: true)
+    }
+    let sum = clean.reduce(0, +)
+    if sum <= availableWidth {
+      let scale = availableWidth / sum
+      return TableColumnPlan(widths: clean.map { $0 * scale }, needsHorizontalScroll: false)
+    }
+    // 渐进降顶（water-filling）：短列保留自然宽单行，其余宽列均匀分摊剩余空间并换行
+    let sorted = clean.sorted()
+    var remaining = availableWidth
+    var remainingCount = clean.count
+    var cap = sorted.last ?? availableWidth
+    for w in sorted {
+      let share = remaining / CGFloat(remainingCount)
+      if w <= share {
+        remaining -= w
+        remainingCount -= 1
+      } else {
+        cap = share
+        break
+      }
+    }
+    return TableColumnPlan(widths: clean.map { min($0, cap) }, needsHorizontalScroll: false)
+  }
+
+  @ViewBuilder
   private func table(header: [String], rows: [[String]]) -> some View {
     let cols = max(header.count, rows.map(\.count).max() ?? 0)
-    return ScrollView(.horizontal, showsIndicators: true) {
-      Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-        GridRow {
-          ForEach(0..<cols, id: \.self) { c in
-            tableCell(c < header.count ? header[c] : "", bold: true)
-          }
-        }
-        .background(DS.tableHeaderBg)
-        ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-          Divider().gridCellUnsizedAxes(.horizontal)
-          GridRow {
-            ForEach(0..<cols, id: \.self) { c in
-              tableCell(c < row.count ? row[c] : "", bold: false)
-            }
-          }
-          .background(rowIdx % 2 == 1 ? DS.tableStripeBg : Color.clear)
+    if cols > 0 {
+      ViewThatFits(in: .horizontal) {
+        tableBody(header: header, rows: rows, cols: cols, mode: .fit)
+        ScrollView(.horizontal, showsIndicators: true) {
+          tableBody(header: header, rows: rows, cols: cols, mode: .scrollable)
         }
       }
-      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+      .padding(.vertical, 4)
     }
   }
 
+  private func tableBody(header: [String], rows: [[String]], cols: Int, mode: ChatMarkdownTableLayout.Mode) -> some View {
+    let totalRows = 1 + rows.count
+    let dividerCount = max(0, totalRows - 1)
+    return ChatMarkdownTableLayout(columns: cols, rowCount: totalRows, mode: mode) {
+      // 行背景（底层）
+      ForEach(0..<totalRows, id: \.self) { r in
+        let bg: Color = r == 0 ? DS.tableHeaderBg : ((r - 1) % 2 == 1 ? DS.tableStripeBg : .clear)
+        Rectangle().fill(bg).allowsHitTesting(false)
+      }
+      // 行间分隔线（中层）
+      ForEach(0..<dividerCount, id: \.self) { _ in
+        Rectangle().fill(DS.divider).allowsHitTesting(false)
+      }
+      // 表头单元格
+      ForEach(0..<cols, id: \.self) { c in
+        tableCell(c < header.count ? header[c] : "", bold: true)
+      }
+      // 数据行单元格
+      ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+        ForEach(0..<cols, id: \.self) { c in
+          tableCell(c < row.count ? row[c] : "", bold: false)
+        }
+      }
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+  }
+
   private func tableCell(_ s: String, bold: Bool) -> some View {
-    let cellSize = max(11.5, fontSize - 1)
-    let styled = styledInlineAttributed(Self.inlineAttributed(s, bold: bold), fontSize: cellSize, baseBold: bold)
+    let styled = styledInlineAttributed(Self.inlineAttributed(s, bold: bold), fontSize: fontSize, baseBold: bold)
     return Text(styled)
-      .font(.system(size: cellSize, weight: bold ? .semibold : .regular))
+      .font(.system(size: fontSize, weight: bold ? .semibold : .regular))
       .foregroundStyle(Color(nsColor: bold ? DS.markdownStrong : DS.markdownBody))
+      .lineSpacing(Self.bodyLineSpacing(for: fontSize))
       .tint(Color.accentColor)
+      .multilineTextAlignment(.leading)
+      .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
       .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .frame(maxWidth: 360, alignment: .leading)
+      .padding(.vertical, 7)
   }
 
   /// 给 SwiftUI Text 渲染的 AttributedString 统一套用字号与字重（中文粗体用 semibold、行内代码等宽小 1pt）
@@ -1916,6 +1992,130 @@ private struct DocChip: View {
       if on { NSCursor.pointingHand.push() } else { NSCursor.pop() }
     }
     .help("点击在右侧 MarkRead 预览：" + Paths.pretty(path))
+  }
+}
+
+/// Markdown 表格布局：
+/// - `.fit`：按各列自然宽度与可用宽度分配列宽（撑满正文宽度、长文字多行换行不截断）；
+///   当 `proposal.width == nil`（供 `ViewThatFits(in: .horizontal)` 探测）时，报告表格最小宽度。
+/// - `.scrollable`：列多到放不下时退回的横向滚动布局（单列封顶后照常换行不截断）。
+private struct ChatMarkdownTableLayout: Layout {
+  enum Mode { case fit, scrollable }
+
+  let columns: Int
+  let rowCount: Int
+  let mode: Mode
+  private let dividerHeight: CGFloat = 1
+
+  struct Cache {
+    var naturalWidths: [CGFloat] = []
+  }
+
+  private var dividerCount: Int { max(0, rowCount - 1) }
+  private var cellStart: Int { rowCount + dividerCount }
+  private var expectedSubviewCount: Int { cellStart + rowCount * columns }
+
+  func makeCache(subviews: Subviews) -> Cache {
+    Cache(naturalWidths: measureNaturalWidths(subviews: subviews))
+  }
+
+  func updateCache(_ cache: inout Cache, subviews: Subviews) {
+    cache.naturalWidths = measureNaturalWidths(subviews: subviews)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+    guard columns > 0, rowCount > 0, subviews.count >= expectedSubviewCount else { return .zero }
+    let natural = cache.naturalWidths.count == columns ? cache.naturalWidths : measureNaturalWidths(subviews: subviews)
+    let colWidths = resolvedColumnWidths(natural: natural, proposedWidth: proposal.width)
+    let rowHeights = measureRowHeights(subviews: subviews, colWidths: colWidths)
+    let totalWidth = colWidths.reduce(0, +)
+    let totalHeight = rowHeights.reduce(0, +) + CGFloat(dividerCount) * dividerHeight
+    return CGSize(width: totalWidth, height: totalHeight)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+    guard columns > 0, rowCount > 0, subviews.count >= expectedSubviewCount else { return }
+    let natural = cache.naturalWidths.count == columns ? cache.naturalWidths : measureNaturalWidths(subviews: subviews)
+    let colWidths = resolvedColumnWidths(natural: natural, proposedWidth: bounds.width)
+    let rowHeights = measureRowHeights(subviews: subviews, colWidths: colWidths)
+    let totalWidth = colWidths.reduce(0, +)
+
+    var colX: [CGFloat] = []
+    colX.reserveCapacity(columns)
+    var x: CGFloat = 0
+    for w in colWidths {
+      colX.append(x)
+      x += w
+    }
+
+    var y = bounds.minY
+    for r in 0..<rowCount {
+      let rh = rowHeights[r]
+      subviews[r].place(
+        at: CGPoint(x: bounds.minX, y: y),
+        anchor: .topLeading,
+        proposal: ProposedViewSize(width: totalWidth, height: rh)
+      )
+      for c in 0..<columns {
+        let idx = cellStart + r * columns + c
+        subviews[idx].place(
+          at: CGPoint(x: bounds.minX + colX[c], y: y),
+          anchor: .topLeading,
+          proposal: ProposedViewSize(width: colWidths[c], height: nil)
+        )
+      }
+      y += rh
+      if r < dividerCount {
+        subviews[rowCount + r].place(
+          at: CGPoint(x: bounds.minX, y: y),
+          anchor: .topLeading,
+          proposal: ProposedViewSize(width: totalWidth, height: dividerHeight)
+        )
+        y += dividerHeight
+      }
+    }
+  }
+
+  private func measureNaturalWidths(subviews: Subviews) -> [CGFloat] {
+    guard columns > 0, rowCount > 0, subviews.count >= expectedSubviewCount else { return [] }
+    var widths = Array(repeating: ChatMarkdown.tableMinEmptyColumnWidth, count: columns)
+    for r in 0..<rowCount {
+      for c in 0..<columns {
+        let size = subviews[cellStart + r * columns + c].sizeThatFits(.unspecified)
+        // 向上取整并留 1pt 安全余量，防止浮点误差导致单行短列意外折行
+        widths[c] = max(widths[c], ceil(size.width) + 1)
+      }
+    }
+    return widths
+  }
+
+  private func resolvedColumnWidths(natural: [CGFloat], proposedWidth: CGFloat?) -> [CGFloat] {
+    switch mode {
+    case .scrollable:
+      return natural.map { min($0, ChatMarkdown.tableMaxScrollColumnWidth) }
+    case .fit:
+      guard let width = proposedWidth, width.isFinite, width > 0 else {
+        // ViewThatFits(in: .horizontal) 探测理想宽度时返回表格最小宽度
+        let minWidth = ChatMarkdown.tableMinWidth(naturalWidths: natural)
+        return ChatMarkdown.tableColumnPlan(naturalWidths: natural, availableWidth: minWidth).widths
+      }
+      return ChatMarkdown.tableColumnPlan(naturalWidths: natural, availableWidth: width).widths
+    }
+  }
+
+  private func measureRowHeights(subviews: Subviews, colWidths: [CGFloat]) -> [CGFloat] {
+    var heights = Array(repeating: CGFloat(0), count: rowCount)
+    for r in 0..<rowCount {
+      var maxH: CGFloat = 0
+      for c in 0..<columns {
+        let h = subviews[cellStart + r * columns + c]
+          .sizeThatFits(ProposedViewSize(width: colWidths[c], height: nil))
+          .height
+        maxH = max(maxH, ceil(h))
+      }
+      heights[r] = maxH
+    }
+    return heights
   }
 }
 

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import HaiyinApp
 
@@ -77,5 +78,99 @@ final class ChatMarkdownRunTests: XCTestCase {
     XCTAssertNil(s.attribute(blockBreak, at: ns.range(of: "段\n").location + 1, effectiveRange: nil))
     // h1 / h2 标题带分隔线标记
     XCTAssertNotNil(s.attribute(NSAttributedString.Key("HaiyinMarkdownHeadingRule"), at: 0, effectiveRange: nil))
+  }
+
+  func testTableColumnPlanTwoColumnsLongTextFillsWidthAndWrapsLastColumn() {
+    let plan = ChatMarkdown.tableColumnPlan(naturalWidths: [64, 920], availableWidth: 600)
+    XCTAssertFalse(plan.needsHorizontalScroll)
+    XCTAssertEqual(plan.widths.count, 2)
+    // 第一列按自然宽单行显示，第二列吃掉剩余空间并换行
+    XCTAssertEqual(plan.widths[0], 64, accuracy: 0.01)
+    XCTAssertEqual(plan.widths[1], 536, accuracy: 0.01)
+    XCTAssertEqual(plan.totalWidth, 600, accuracy: 0.01)
+  }
+
+  func testTableColumnPlanShortTableScalesToFillWidth() {
+    let plan = ChatMarkdown.tableColumnPlan(naturalWidths: [60, 140], availableWidth: 600)
+    XCTAssertFalse(plan.needsHorizontalScroll)
+    XCTAssertEqual(plan.widths[0], 180, accuracy: 0.01)
+    XCTAssertEqual(plan.widths[1], 420, accuracy: 0.01)
+    XCTAssertEqual(plan.totalWidth, 600, accuracy: 0.01)
+  }
+
+  func testTableColumnPlanThreeColumnsMultipleLongColumnsDistributeRemaining() {
+    let plan = ChatMarkdown.tableColumnPlan(naturalWidths: [70, 400, 450], availableWidth: 600)
+    XCTAssertFalse(plan.needsHorizontalScroll)
+    XCTAssertEqual(plan.widths[0], 70, accuracy: 0.01)
+    XCTAssertEqual(plan.widths[1], 265, accuracy: 0.01)
+    XCTAssertEqual(plan.widths[2], 265, accuracy: 0.01)
+    XCTAssertEqual(plan.totalWidth, 600, accuracy: 0.01)
+  }
+
+  func testTableColumnPlanManyColumnsFallbackToHorizontalScroll() {
+    // 6 列每列内容都超过 80pt，总最小宽 = 480pt
+    let natural: [CGFloat] = [110, 120, 130, 110, 120, 500]
+    // 可用宽度 460 < 480：退回横向滚动，超长列按上限封顶仍可换行
+    let narrow = ChatMarkdown.tableColumnPlan(naturalWidths: natural, availableWidth: 460)
+    XCTAssertTrue(narrow.needsHorizontalScroll)
+    XCTAssertEqual(narrow.widths, [110, 120, 130, 110, 120, ChatMarkdown.tableMaxScrollColumnWidth])
+
+    // 可用宽度 520 >= 480：放得下，不横向滚动，撑满 520 且每列 >= 80pt
+    let wide = ChatMarkdown.tableColumnPlan(naturalWidths: natural, availableWidth: 520)
+    XCTAssertFalse(wide.needsHorizontalScroll)
+    XCTAssertEqual(wide.totalWidth, 520, accuracy: 0.01)
+    XCTAssertTrue(wide.widths.allSatisfy { $0 >= ChatMarkdown.tableMinColumnWidth - 0.01 })
+  }
+
+  func testTableSwiftUIRenderingWrapsAndScrollsOnlyWhenNeeded() {
+    let twoColShort = """
+    | 平台 | 状态 |
+    | --- | --- |
+    | macOS | 已完成 |
+    """
+    let twoColLong = """
+    | 平台 | 状态 |
+    | --- | --- |
+    | macOS | 已下 65 MB / 约 120 MB，正在校验签名与公证票据并准备写入本地安装目录，完成后会自动刷新版本状态与日志摘要 |
+    """
+    let sixColWide = """
+    | 构建平台 | 目标架构 | 安装包大小 | 签名校验 | 公证状态 | 发布渠道说明 |
+    | --- | --- | --- | --- | --- | --- |
+    | macOS 15 | arm64 通用 | 128.4 MB | 开发者证书通过 | 苹果公证已盖章 | GitHub Release 正式版自动分发 |
+    """
+
+    func host(_ md: String, width: CGFloat) -> NSHostingView<AnyView> {
+      let view = AnyView(
+        ChatMarkdown(text: md, fontSize: 14.5, fillWidth: true)
+          .frame(width: width, alignment: .leading)
+      )
+      let hv = NSHostingView(rootView: view)
+      hv.frame = CGRect(x: 0, y: 0, width: width, height: 800)
+      hv.layoutSubtreeIfNeeded()
+      return hv
+    }
+
+    func hasScrollView(_ view: NSView) -> Bool {
+      if view is NSScrollView { return true }
+      return view.subviews.contains(where: hasScrollView)
+    }
+
+    // 2 列短表 vs 2 列长表：都不走横向滚动，且长表因多行换行高度明显更高
+    let shortHost = host(twoColShort, width: 520)
+    let longHost = host(twoColLong, width: 520)
+    XCTAssertFalse(hasScrollView(shortHost))
+    XCTAssertFalse(hasScrollView(longHost))
+    XCTAssertEqual(shortHost.fittingSize.width, 520, accuracy: 2)
+    XCTAssertEqual(longHost.fittingSize.width, 520, accuracy: 2)
+    XCTAssertGreaterThan(longHost.fittingSize.height, shortHost.fittingSize.height + 16)
+
+    // 6 列宽表在 400pt 窄宽下（480 > 400）自动退回横向滚动
+    let sixNarrowHost = host(sixColWide, width: 400)
+    XCTAssertTrue(hasScrollView(sixNarrowHost))
+
+    // 6 列宽表在 640pt 宽下（480 <= 640）不横向滚动，直接撑满 640pt
+    let sixWideHost = host(sixColWide, width: 640)
+    XCTAssertFalse(hasScrollView(sixWideHost))
+    XCTAssertEqual(sixWideHost.fittingSize.width, 640, accuracy: 2)
   }
 }
