@@ -1959,23 +1959,49 @@ private struct StatusFooterBar: View {
       Spacer(minLength: 8)
 
       Button { if let id = row.paneSessionId { Terminal.focus(session: id) } } label: {
-        HStack(spacing: 5) {
-          Image(systemName: "terminal")
-            .font(.system(size: 11, weight: .semibold))
-          Text(row.state == .waiting ? "去 iTerm 批准" : (row.state == .error ? "去 iTerm 处理" : "去 iTerm"))
-          Image(systemName: "arrow.up.right")
-            .font(.system(size: 10, weight: .semibold))
+        if needsTerminal {
+          terminalCapsule
+        } else {
+          terminalIcon
         }
-        .font(.caption.weight(.semibold))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(row.paneSessionId == nil ? DS.subtleFill : (row.state == .error ? DS.stateErrorSolid : (row.state == .waiting ? AgentState.waiting.color : Color.accentColor))))
-        .foregroundStyle(row.paneSessionId == nil ? Color.secondary : Color.white)
       }
       .buttonStyle(.plain)
       .disabled(row.paneSessionId == nil)
       .help("切到 iTerm 里的这个分屏（批准、菜单选择等仍要去 iTerm）")
+      .accessibilityLabel("去 iTerm")
     }
+  }
+
+  /// 等批准 / 报错要站长去 iTerm 操作，按钮才用醒目的彩色胶囊
+  private var needsTerminal: Bool { row.state == .waiting || row.state == .error }
+
+  private var terminalCapsule: some View {
+    HStack(spacing: 5) {
+      Image(systemName: "terminal")
+        .font(.system(size: 11, weight: .semibold))
+      Text(row.state == .waiting ? "去 iTerm 批准" : "去 iTerm 处理")
+      Image(systemName: "arrow.up.right")
+        .font(.system(size: 10, weight: .semibold))
+    }
+    .font(.caption.weight(.semibold))
+    .padding(.horizontal, 12)
+    .padding(.vertical, 6)
+    .background(Capsule().fill(row.paneSessionId == nil ? DS.subtleFill : (row.state == .error ? DS.stateErrorSolid : AgentState.waiting.color)))
+    .foregroundStyle(row.paneSessionId == nil ? Color.secondary : Color.white)
+  }
+
+  private var terminalIcon: some View {
+    HStack(spacing: 3) {
+      Image(systemName: "terminal")
+        .font(.system(size: 12))
+      Image(systemName: "arrow.up.right")
+        .font(.system(size: 9))
+    }
+    .foregroundStyle(.secondary)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 5)
+    .contentShape(Rectangle())
+    .opacity(row.paneSessionId == nil ? 0.5 : 1)
   }
 
   private var composerRow: some View {
@@ -1999,8 +2025,8 @@ private struct StatusFooterBar: View {
         }
       }
       .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(DS.subtleFill))
+      .padding(.vertical, 8)
+      .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
       .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
       .opacity(canCompose ? 1 : 0.6)
 
@@ -2088,8 +2114,8 @@ private struct StatusFooterBar: View {
     if row.paneSessionId == nil { return "没有 iTerm 分屏，无法发送" }
     if row.tool == "shell" { return "普通终端不支持直接发送，请去 iTerm" }
     switch row.state {
-    case .working: return "对方正忙，发送后排队，停下后送达"
-    case .waiting: return "对方在等批准（批准请去 iTerm），现在发送会排队"
+    case .working: return "发消息给 \(row.title)（对方正忙，会排队，停下后送达）"
+    case .waiting: return "发消息给 \(row.title)（对方在等批准，会排队；批准请去 iTerm）"
     default: return "发消息给 \(row.title)，回车发送，Shift+回车换行"
     }
   }
