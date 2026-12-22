@@ -2740,8 +2740,22 @@ private struct GeneralSettingsPane: View {
   @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
   @AppStorage(Wallpaper.strengthKey) private var wallpaperStrength = Wallpaper.defaultStrength
   @State private var store = ConfigStore.shared
+  @State private var updater = AppUpdater.shared
+
+  private var versionTitle: String {
+    let info = Bundle.main.infoDictionary
+    let v = info?["CFBundleShortVersionString"] as? String ?? "—"
+    let b = info?["CFBundleVersion"] as? String ?? ""
+    return b.isEmpty ? "版本 \(v)" : "版本 \(v)（\(b)）"
+  }
+
+  private var isUpdaterFailed: Bool {
+    if case .failed = updater.phase { return true }
+    return false
+  }
 
   var body: some View {
+    ScrollViewReader { scrollProxy in
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
         VStack(alignment: .leading, spacing: 4) {
@@ -2846,6 +2860,56 @@ private struct GeneralSettingsPane: View {
         DataTransferSection()
 
         VStack(alignment: .leading, spacing: 12) {
+          HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(versionTitle).font(.callout.weight(.semibold))
+              Text("手动检查 GitHub 上的新版，走海印代理；有新版时下载、校验后替换并重启。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("检查更新") {
+              Task { await updater.check() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(updater.isBusy)
+          }
+
+          if case .downloading(let progress) = updater.phase {
+            HStack(spacing: 8) {
+              if let progress {
+                ProgressView(value: progress)
+                  .progressViewStyle(.linear)
+                  .frame(maxWidth: 220)
+              } else {
+                ProgressView()
+                  .controlSize(.mini)
+              }
+              if let text = updater.statusText {
+                Text(text)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+            }
+          } else if let text = updater.statusText {
+            HStack(spacing: 6) {
+              if updater.isBusy {
+                ProgressView()
+                  .controlSize(.mini)
+              }
+              Text(text)
+                .font(.caption)
+                .foregroundStyle(isUpdaterFailed ? DS.stateError : Color.secondary)
+                .lineLimit(2)
+            }
+          }
+        }
+        .padding(16)
+        .surfaceCard(radius: 12)
+        .id("versionUpdateCard")
+
+        VStack(alignment: .leading, spacing: 12) {
           HStack {
             VStack(alignment: .leading, spacing: 2) {
               Text("首次使用引导").font(.callout.weight(.semibold))
@@ -2886,6 +2950,12 @@ private struct GeneralSettingsPane: View {
     }
     .onAppear {
       store.reload()
+      if UserDefaults.standard.bool(forKey: "scrollToVersionCard") {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+          scrollProxy.scrollTo("versionUpdateCard", anchor: .center)
+        }
+      }
+    }
     }
   }
 
