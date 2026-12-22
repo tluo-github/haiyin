@@ -366,11 +366,18 @@ struct ToolStepsView: View {
     }
   }
 
-  /// 长命令或长参数单行放不下时，返回完整文本供点击展开查看
+  /// 长命令或长参数单行放不下时，返回完整文本供点击展开查看；主行已展示说明时，命令/参数原文一律可展开
   private func fullExpandableText(for step: ToolStep) -> String? {
+    let candidates = [step.target, step.detail]
+      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    let longest = candidates.max(by: { $0.count < $1.count })
+    if let note = step.note, !note.isEmpty {
+      guard let raw = longest, raw != note else { return nil }
+      return raw
+    }
     guard step.kind != .read && step.kind != .edit && step.kind != .create else { return nil }
-    let candidates = [step.detail, step.target].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-    guard let longest = candidates.max(by: { $0.count < $1.count }) else { return nil }
+    guard let longest else { return nil }
     let threshold = step.kind == .run ? 36 : 48
     guard longest.count > threshold || longest.contains("\n") else { return nil }
     return longest
@@ -378,39 +385,49 @@ struct ToolStepsView: View {
 
   @ViewBuilder
   private func stepObjectView(_ step: ToolStep) -> some View {
-    switch step.kind {
-    case .read, .edit, .create:
-      if let raw = step.target ?? step.detail, !raw.isEmpty {
-        PathTargetLabel(rawPath: raw, baseDirs: baseDirs, onOpen: { openFile(raw) })
-      } else {
-        Text(step.name)
-          .font(.system(size: 12))
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-
-    case .run:
-      let cmd = step.target ?? step.detail ?? step.name
-      HStack(spacing: 4) {
-        Text("$")
-          .foregroundStyle(.tertiary)
-        Text(cmd)
-          .foregroundStyle(.primary)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .textSelection(.enabled)
-      }
-      .font(.system(size: 11.5, design: .monospaced))
-      .help(cmd)
-
-    case .search, .web, .steps, .other:
-      let text = step.target ?? step.detail ?? step.name
-      Text(text)
+    if let note = step.note, !note.isEmpty {
+      let tooltip = step.target ?? step.detail ?? note
+      Text(note)
         .font(.system(size: 12))
-        .foregroundStyle(step.kind == .steps || step.kind == .other ? .secondary : .primary)
+        .foregroundStyle(.primary)
         .lineLimit(1)
         .truncationMode(.tail)
-        .help(text)
+        .help(tooltip)
+    } else {
+      switch step.kind {
+      case .read, .edit, .create:
+        if let raw = step.target ?? step.detail, !raw.isEmpty {
+          PathTargetLabel(rawPath: raw, baseDirs: baseDirs, onOpen: { openFile(raw) })
+        } else {
+          Text(step.name)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+
+      case .run:
+        let cmd = step.target ?? step.detail ?? step.name
+        HStack(spacing: 4) {
+          Text("$")
+            .foregroundStyle(.tertiary)
+          Text(cmd)
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .textSelection(.enabled)
+        }
+        .font(.system(size: 11.5, design: .monospaced))
+        .help(cmd)
+
+      case .search, .web, .steps, .other:
+        let text = step.target ?? step.detail ?? step.name
+        Text(text)
+          .font(.system(size: 12))
+          .foregroundStyle(step.kind == .steps || step.kind == .other ? .secondary : .primary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .help(text)
+      }
     }
   }
 
@@ -476,6 +493,12 @@ struct ToolStepsView: View {
           }
         }
         .foregroundStyle(ToolStepPalette.failure)
+      }
+
+      if isLive, step.status == .pending, let startedAt = step.startedAt {
+        ElapsedTimerText(since: startedAt)
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
       }
 
       if expandable {
@@ -631,6 +654,19 @@ struct ToolStepsView: View {
       if fm.fileExists(atPath: std) { return std }
     }
     return nil
+  }
+}
+
+/// 仅包住计时文字本身的每秒刷新视图，避免触发父视图与整条时间线重算
+struct ElapsedTimerText: View {
+  var since: Date
+  var prefix: String = ""
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+      Text(prefix + ToolStep.formatElapsed(ctx.date.timeIntervalSince(since)))
+        .monospacedDigit()
+    }
   }
 }
 
