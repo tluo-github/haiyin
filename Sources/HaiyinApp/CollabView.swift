@@ -77,45 +77,29 @@ struct SessionPages {
     case special(String)
   }
 
-  /// 分组会话拆分结果：在线直出，离线默认折叠并单独分页
+  /// 分组会话分页结果：在线全显示，不满首屏上限时用离线补足，其余走「加载更多」
   struct Slice {
-    var online: [AgentRow]
-    var offlineTotal: Int
-    var offlineExpanded: Bool
-    var visibleOffline: [AgentRow]
-    var remainingOffline: Int
+    var visible: [AgentRow]
+    var remaining: Int
   }
 
-  private let size = 10
+  static let initialSize = 5
+  static let pageSize = 10
   private var extra: [Group: Int] = [:]
 
-  /// 离线段分页上限（每页 10 条，不再用离线补足在线）
-  func limit(for group: Group) -> Int {
-    size + extra[group, default: 0]
+  func limit(for group: Group, online: Int) -> Int {
+    max(Self.initialSize, online) + extra[group, default: 0]
   }
 
   mutating func loadMore(_ group: Group) {
-    extra[group, default: 0] += size
+    extra[group, default: 0] += Self.pageSize
   }
 
-  /// 将已排好序的会话拆成在线列表与「已结束」离线段
-  func slice(
-    _ rows: [AgentRow],
-    group: Group,
-    expandedOffline: Set<Group>
-  ) -> Slice {
-    let online = rows.filter { $0.state != .missing }
-    let offline = rows.filter { $0.state == .missing }
-    let expanded = expandedOffline.contains(group)
-    let visibleOffline = expanded ? Array(offline.prefix(limit(for: group))) : []
-    let remaining = expanded ? max(0, offline.count - visibleOffline.count) : offline.count
-    return Slice(
-      online: online,
-      offlineTotal: offline.count,
-      offlineExpanded: expanded,
-      visibleOffline: visibleOffline,
-      remainingOffline: remaining
-    )
+  /// 按当前分页上限切出可见会话与剩余数量（调用方已按 sidebarOrder 排好序）
+  func slice(_ rows: [AgentRow], group: Group) -> Slice {
+    let online = rows.filter { $0.state != .missing }.count
+    let visible = Array(rows.prefix(limit(for: group, online: online)))
+    return Slice(visible: visible, remaining: max(0, rows.count - visible.count))
   }
 }
 
@@ -124,8 +108,6 @@ struct CollabLiveView: View {
   @Environment(Haiyin.self) private var desk
   @State private var configStore = ConfigStore.shared
   @State private var pages = SessionPages()
-  /// 每个工作区/分组的「已结束（N）」展开状态（只放内存，不持久化）
-  @State private var expandedOffline: Set<SessionPages.Group> = []
   @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
   /// 左栏底部「归档群 (N)」折叠开关（默认折叠）
   @State private var archivedChatsExpanded = false
@@ -252,14 +234,6 @@ struct CollabLiveView: View {
   private func syncPreviewState() {
     guard let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !env.isEmpty else { return }
     archivedChatsExpanded = UserDefaults.standard.bool(forKey: "previewArchivedExpanded")
-    if let raw = UserDefaults.standard.string(forKey: "previewOfflineExpanded") {
-      if raw.isEmpty || raw == "off" {
-        expandedOffline.removeAll()
-      } else {
-        let targets = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        expandedOffline = Set(targets.map { SessionPages.Group.project($0) })
-      }
-    }
   }
 
   private var leftList: some View {
@@ -608,56 +582,22 @@ struct CollabLiveView: View {
 
   @ViewBuilder
   private func sessionRows(_ rows: [AgentRow], group: SessionPages.Group) -> some View {
-    let slice = pages.slice(rows, group: group, expandedOffline: expandedOffline)
-    ForEach(slice.online) { AgentListRow(row: $0) }
-    if slice.offlineTotal > 0 {
+    let slice = pages.slice(rows, group: group)
+    ForEach(slice.visible) { AgentListRow(row: $0) }
+    if slice.remaining > 0 {
       Button {
-        withAnimation(.easeInOut(duration: 0.16)) {
-          if expandedOffline.contains(group) {
-            expandedOffline.remove(group)
-          } else {
-            expandedOffline.insert(group)
-          }
-        }
+        pages.loadMore(group)
       } label: {
-        HStack(spacing: 4) {
-          Text("已结束（\(slice.offlineTotal)）")
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.secondary)
-          Image(systemName: slice.offlineExpanded ? "chevron.down" : "chevron.right")
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.tertiary)
-          Spacer(minLength: 4)
+        HStack(spacing: 5) {
+          Image(systemName: "chevron.down").font(.caption2)
+          Text("加载更多（剩余 \(slice.remaining) 条）").font(.caption)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 26)
-        .background(
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(slice.offlineExpanded ? DS.subtleFill : Color.clear)
-        )
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .help(slice.offlineExpanded ? "收起已结束的会话" : "展开查看 \(slice.offlineTotal) 个已结束的会话")
-
-      if slice.offlineExpanded {
-        ForEach(slice.visibleOffline) { AgentListRow(row: $0) }
-        if slice.remainingOffline > 0 {
-          Button {
-            pages.loadMore(group)
-          } label: {
-            HStack(spacing: 5) {
-              Image(systemName: "chevron.down").font(.caption2)
-              Text("加载更多（剩余 \(slice.remainingOffline) 条）").font(.caption)
-            }
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-        }
-      }
     }
   }
 

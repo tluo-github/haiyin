@@ -10,9 +10,9 @@ enum ChatLayout {
   static let sidebarIdealWidth: CGFloat = 248
   static let sidebarMaxWidth: CGFloat = 320
 
-  /// 中间对话阅读列左右各留 32pt 边距，自适应占满中间区域，上限 680pt（T186 向 Claude 网页版看齐，群聊共用）
+  /// 中间对话阅读列左右各留 32pt 边距，自适应占满中间区域，上限 900pt（T190 加宽以适配大屏，群聊共用）
   static let readingHorizontalMargin: CGFloat = 32
-  static let readingMaxWidthCap: CGFloat = 680
+  static let readingMaxWidthCap: CGFloat = 900
   static let readingMaxWidth: CGFloat = readingMaxWidthCap
 
   /// 按中间区域可用宽度计算阅读列实际宽度（减去左右各 32pt 边距，不超过上限）
@@ -384,30 +384,8 @@ struct ChatMessageCardModifier: ViewModifier {
   }
 }
 
-/// 单会话页 AI 回复的轻量底：没设背景图什么都不垫；设了图垫卡片那档半透明底（不要边框和阴影），免得正文在照片上看不清
-struct ChatReplyPlateModifier: ViewModifier {
-  @AppStorage(Wallpaper.pathKey) private var path = ""
-
-  func body(content: Content) -> some View {
-    if Wallpaper.isActive(path) {
-      content
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .wallpaperGlass(.card, solid: DS.surface,
-                        in: RoundedRectangle(cornerRadius: ChatLayout.cardCornerRadius, style: .continuous))
-    } else {
-      content
-    }
-  }
-}
-
 extension View {
-  /// 单会话页 AI 回复用：只有设了背景图时才垫半透明底
-  func chatReplyPlate() -> some View {
-    modifier(ChatReplyPlateModifier())
-  }
-
-  /// 群聊消息用的圆角消息卡片
+  /// 会话与群聊消息共用的圆角消息卡片
   func chatMessageCard(highlighted: Bool = false) -> some View {
     modifier(ChatMessageCardModifier(highlighted: highlighted))
   }

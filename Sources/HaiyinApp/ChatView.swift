@@ -432,8 +432,8 @@ private struct ChatMessage: View {
       .frame(maxWidth: .infinity, alignment: .trailing)
 
     case .reply:
-      // AI 回复：不要头像、名字和卡片，正文直接落在阅读列里（设了背景图才垫半透明底）；
-      // 复制 + 时间在正文下方，悬停才出现，每轮最后一条常显
+      // AI 回复：不要头像和名字，正文放在白色卡片里；
+      // 复制 + 时间在卡片下方，悬停才出现，每轮最后一条常显
       VStack(alignment: .leading, spacing: 4) {
         VStack(alignment: .leading, spacing: 8) {
           if !item.text.isEmpty {
@@ -447,7 +447,7 @@ private struct ChatMessage: View {
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .chatReplyPlate()
+        .chatMessageCard()
         .contextMenu { copyMenu }
 
         if item.date != nil || !item.text.isEmpty {
