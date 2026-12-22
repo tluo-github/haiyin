@@ -241,7 +241,7 @@ struct ComposerTextView: NSViewRepresentable {
   static let maxLines: CGFloat = 6
   static let inset = NSSize(width: 0, height: 3)
   static var lineHeight: CGFloat { ceil(NSLayoutManager().defaultLineHeight(for: font)) }
-  static let minLines: CGFloat = 2
+  static let minLines: CGFloat = 1
   static var minHeight: CGFloat { lineHeight * minLines + inset.height * 2 }
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
