@@ -661,10 +661,11 @@ struct ToolStepsView: View {
 struct ElapsedTimerText: View {
   var since: Date
   var prefix: String = ""
+  var style: ToolStep.ElapsedStyle = .colon
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-      Text(prefix + ToolStep.formatElapsed(ctx.date.timeIntervalSince(since)))
+      Text(prefix + ToolStep.formatElapsed(ctx.date.timeIntervalSince(since), style: style))
         .monospacedDigit()
     }
   }

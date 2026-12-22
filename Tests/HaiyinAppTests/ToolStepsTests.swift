@@ -400,4 +400,135 @@ final class ToolStepsTests: XCTestCase {
     fullTimes.sort()
     print(String(format: "[BENCH] 10k lines: firstPage=%.2f ms, fullScan=%.2f ms, items=%d", firstTimes[2], fullTimes[1], totalItems))
   }
+
+  // MARK: - 7. T192：「正在」条命令、步骤计时、本轮输出 token 与 1m 2s 格式
+
+  private func parseISO(_ raw: String) -> Date {
+    ISO8601DateFormatter().date(from: raw)!
+  }
+
+  func testWorkingActivityBashCommandAndStepStartedAt() throws {
+    let jsonl = [
+      #"{"type":"user","timestamp":"2026-12-22T07:00:00Z","message":{"content":"演示长命令"}}"#,
+      #"{"type":"assistant","timestamp":"2026-12-22T07:00:10Z","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"git status","description":"看仓库状态"}}]}}"#,
+      #"{"type":"user","timestamp":"2026-12-22T07:00:11Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","is_error":false,"content":"ok"}]}}"#,
+      #"{"type":"assistant","timestamp":"2026-12-22T07:00:25Z","message":{"content":[{"type":"tool_use","id":"tu_2","name":"Bash","input":{"command":"cd ~/Code/haiyin && for i in 1 2 3; do echo $i; done","description":"模拟长命令：等待 60 秒"}}]}}"#
+    ].joined(separator: "\n") + "\n"
+
+    let url = try makeTempFile(jsonl)
+    let session = SessionRef(tool: "claude", id: "t192-bash", file: url.path)
+    let page = try SessionReader.page(session, baseDir: "/repo")
+    let act = ToolStep.workingActivity(from: page.items)
+
+    XCTAssertEqual(act.toolLabel, "模拟长命令：等待 60 秒")
+    XCTAssertEqual(act.command, "$ cd ~/Code/haiyin && for i in 1 2 3; do echo $i; done")
+    XCTAssertEqual(act.stepStartedAt, parseISO("2026-12-22T07:00:25Z"))
+    XCTAssertEqual(act.roundStartedAt, parseISO("2026-12-22T07:00:00Z"))
+
+    // 读、改文件类不加 $ 前缀，直接取目标路径
+    let tRead = parseISO("2026-12-22T07:01:00Z")
+    let readItems: [TimelineItem] = [
+      TimelineItem(id: 0, role: .user, text: "读文件", date: parseISO("2026-12-22T07:00:50Z")),
+      TimelineItem(id: 1, role: .tools, text: "读 1", date: tRead, tools: [
+        ToolStep(id: 0, name: "Read", kind: .read, target: "/repo/Sources/HaiyinApp/ChatView.swift", status: .pending, startedAt: tRead)
+      ])
+    ]
+    let readAct = ToolStep.workingActivity(from: readItems)
+    XCTAssertEqual(readAct.toolLabel, "Read")
+    XCTAssertEqual(readAct.command, "/repo/Sources/HaiyinApp/ChatView.swift")
+    XCTAssertEqual(readAct.stepStartedAt, tRead)
+
+    // 没有命令或目标的进行中工具不返回 command
+    let emptyItems: [TimelineItem] = [
+      TimelineItem(id: 0, role: .user, text: "等一下", date: tRead),
+      TimelineItem(id: 1, role: .tools, text: "其他 1", date: tRead, tools: [
+        ToolStep(id: 0, name: "wait", kind: .other, status: .pending, startedAt: tRead)
+      ])
+    ]
+    let emptyAct = ToolStep.workingActivity(from: emptyItems)
+    XCTAssertNil(emptyAct.command)
+    XCTAssertEqual(emptyAct.stepStartedAt, tRead)
+  }
+
+  func testWorkingActivityClaudeRoundOutputTokens() throws {
+    let round1 = [
+      #"{"type":"user","timestamp":"2026-12-22T07:00:00Z","message":{"content":"第一轮问题"}}"#,
+      #"{"type":"assistant","timestamp":"2026-12-22T07:00:05Z","message":{"usage":{"input_tokens":100,"output_tokens":500},"content":[{"type":"text","text":"第一轮回复"}]}}"#
+    ]
+    let round2Part1 = [
+      #"{"type":"user","timestamp":"2026-12-22T07:05:00Z","message":{"content":"第二轮问题"}}"#,
+      #"{"type":"assistant","timestamp":"2026-12-22T07:05:02Z","message":{"usage":{"input_tokens":120,"output_tokens":40},"content":[{"type":"thinking","thinking":"先想一下"}]}}"#,
+      #"{"type":"assistant","timestamp":"2026-12-22T07:05:04Z","message":{"usage":{"input_tokens":130,"output_tokens":120},"content":[{"type":"text","text":"我先跑个命令"},{"type":"tool_use","id":"tu_a","name":"Bash","input":{"command":"ls"}}]}}"#,
+      #"{"type":"user","timestamp":"2026-12-22T07:05:05Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu_a","is_error":false,"content":"ok"}]}}"#
+    ]
+    let initial = (round1 + round2Part1).joined(separator: "\n") + "\n"
+    let url = try makeTempFile(initial)
+    let session = SessionRef(tool: "claude", id: "t192-tok", file: url.path)
+
+    var page = try SessionReader.page(session, baseDir: "/repo")
+    let act1 = ToolStep.workingActivity(from: page.items)
+    // 只计第二轮（40 + 120 = 160），不计第一轮的 500
+    XCTAssertEqual(act1.roundOutputTokens, 160)
+    XCTAssertEqual(act1.roundStartedAt, parseISO("2026-12-22T07:05:00Z"))
+
+    // 增量追加一条纯 tool_use 的 assistant（output_tokens: 122）
+    let extraLine = #"{"type":"assistant","timestamp":"2026-12-22T07:05:10Z","message":{"usage":{"input_tokens":140,"output_tokens":122},"content":[{"type":"tool_use","id":"tu_b","name":"Bash","input":{"command":"swift test","description":"跑单测"}}]}}"# + "\n"
+    try Data((initial + extraLine).utf8).write(to: url)
+    let delta = try SessionReader.updates(session, baseDir: "/repo", after: page.end, last: page.items.last)
+    page.append(delta)
+
+    let act2 = ToolStep.workingActivity(from: page.items)
+    XCTAssertEqual(act2.roundOutputTokens, 282)
+    XCTAssertEqual(act2.toolLabel, "跑单测")
+    XCTAssertEqual(act2.command, "$ swift test")
+    XCTAssertEqual(act2.stepStartedAt, parseISO("2026-12-22T07:05:10Z"))
+  }
+
+  func testWorkingActivityAgyCommandAndRoundOutputTokens() throws {
+    let initialLines = [
+      #"{"type":"USER_INPUT","created_at":"2026-12-22T07:10:00Z","content":"<USER_REQUEST>第一轮</USER_REQUEST>"}"#,
+      #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-22T07:10:05Z","content":"旧回复","output_tokens":300}"#,
+      #"{"type":"USER_INPUT","created_at":"2026-12-22T07:11:00Z","content":"<USER_REQUEST>第二轮</USER_REQUEST>"}"#,
+      #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-22T07:11:02Z","output_tokens":88,"tool_calls":[{"name":"read_file","args":{"Path":"/repo/Sources/HaiyinApp/ChatView.swift"}}]}"#,
+      #"{"type":"GENERIC","status":"DONE","created_at":"2026-12-22T07:11:03Z","content":"ok"}"#,
+      #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-22T07:11:06Z","content":"开始跑测试","output_tokens":62,"tool_calls":[{"name":"run_command","args":{"CommandLine":"swift test --filter ToolStepsTests","toolSummary":"Run tests"}}]}"#
+    ]
+    let initial = initialLines.joined(separator: "\n") + "\n"
+    let agyURL = try makeTempFile(initial)
+    let session = SessionRef(tool: "agy", id: "t192-agy", file: agyURL.path)
+
+    var page = try SessionReader.page(session, baseDir: "/repo")
+    let act1 = ToolStep.workingActivity(from: page.items)
+    // 只统计第二轮（88 + 62 = 150），不计第一轮的 300
+    XCTAssertEqual(act1.roundOutputTokens, 150)
+    XCTAssertEqual(act1.roundStartedAt, parseISO("2026-12-22T07:11:00Z"))
+    XCTAssertEqual(act1.toolLabel, "run_command")
+    XCTAssertEqual(act1.command, "$ swift test --filter ToolStepsTests")
+    XCTAssertEqual(act1.stepStartedAt, parseISO("2026-12-22T07:11:06Z"))
+
+    // 增量追加：前一个 run_command 结束，再起一个新 run_command（output_tokens: 132）
+    let extraLines = [
+      #"{"type":"GENERIC","status":"DONE","created_at":"2026-12-22T07:11:10Z","content":"Command exited with code 0"}"#,
+      #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-22T07:11:15Z","output_tokens":132,"tool_calls":[{"name":"run_command","args":{"CommandLine":"git status -s"}}]}"#
+    ].joined(separator: "\n") + "\n"
+    try Data((initial + extraLines).utf8).write(to: agyURL)
+    let delta = try SessionReader.updates(session, baseDir: "/repo", after: page.end, last: page.items.last)
+    page.append(delta)
+
+    let act2 = ToolStep.workingActivity(from: page.items)
+    XCTAssertEqual(act2.roundOutputTokens, 282)
+    XCTAssertEqual(act2.command, "$ git status -s")
+    XCTAssertEqual(act2.stepStartedAt, parseISO("2026-12-22T07:11:15Z"))
+  }
+
+  func testFormatElapsedUnitsStyle() {
+    XCTAssertEqual(ToolStep.formatElapsed(-5, style: .units), "0s")
+    XCTAssertEqual(ToolStep.formatElapsed(0, style: .units), "0s")
+    XCTAssertEqual(ToolStep.formatElapsed(59, style: .units), "59s")
+    XCTAssertEqual(ToolStep.formatElapsed(60, style: .units), "1m 0s")
+    XCTAssertEqual(ToolStep.formatElapsed(62, style: .units), "1m 2s")
+    XCTAssertEqual(ToolStep.formatElapsed(3600, style: .units), "60m 0s")
+    // 默认仍为 m:ss
+    XCTAssertEqual(ToolStep.formatElapsed(62), "1:02")
+  }
 }
