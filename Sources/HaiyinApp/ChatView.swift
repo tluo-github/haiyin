@@ -26,6 +26,9 @@ struct ChatView: View {
   var onPreview: ((PreviewTarget) -> Void)? = nil
   @State private var configStore = ConfigStore.shared
 
+  /// T176：已回车、真实消息还没进会话文件的待送达消息
+  private var pendingSends: [PendingSend] { PendingSendStore.shared.list(row.id) }
+
   // 首批不足一屏时没有滚动空间，等首次置底稳定后再补到可以滚动或已经到头。
   private var earlierRequest: Int? {
     guard scrollPin.initialSettled, atTop, hasEarlier, !loading else { return nil }
@@ -94,7 +97,7 @@ struct ChatView: View {
               .foregroundStyle(.secondary)
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if items.isEmpty {
+        } else if items.isEmpty && pendingSends.isEmpty {
           ContentUnavailableView(row.session == nil ? "没找到这个会话的记录文件" : "会话里还没有内容",
                                  systemImage: "bubble.left.and.bubble.right")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,6 +141,9 @@ struct ChatView: View {
                   } action: { frame in
                     if idx == 0 { firstRow = frame }
                   }
+                }
+                ForEach(pendingSends) { send in
+                  PendingUserBubble(send: send, baseDirs: baseDirs, readingWidth: readingWidth, onPreview: onPreview)
                 }
                 // 底部留白直接做进底锚点，确保 scrollTo("end", anchor: .bottom) 后精确贴齐内容底边
                 Color.clear.frame(height: 14).id("end")
@@ -210,6 +216,12 @@ struct ChatView: View {
                     scrollPin.shouldScrollOnTailChange(isFirstContent: old == nil, loadingEarlier: loadingEarlier) else { return }
               proxy.scrollTo("end", anchor: .bottom)
             }
+            .onChange(of: pendingSends.map(\.id)) { old, new in
+              // 自己刚发的：不管之前翻到哪，都回到底部
+              guard let id = new.last, !old.contains(id) else { return }
+              scrollPin.pinnedToBottom = true
+              proxy.scrollTo("end", anchor: .bottom)
+            }
           }
         }
       }
@@ -235,6 +247,92 @@ struct ChatView: View {
     // 设了背景图时对话区铺照片（只这一块）；没设就是原来的 DS.canvas
     .background(WallpaperChatBackdrop())
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+    .onChange(of: items.last, initial: true) {
+      PendingSendStore.shared.reconcile(memberId: row.id, items: items)
+    }
+  }
+}
+
+/// T176：待送达的用户气泡，样式同 `ChatMessage` 的用户气泡，下方带发送状态
+private struct PendingUserBubble: View {
+  var send: PendingSend
+  var baseDirs: [String]
+  var readingWidth: CGFloat
+  var onPreview: ((PreviewTarget) -> Void)?
+
+  private var hasText: Bool { !send.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  var body: some View {
+    VStack(alignment: .trailing, spacing: 4) {
+      VStack(alignment: .leading, spacing: 8) {
+        if hasText {
+          ChatMarkdown(
+            text: send.text,
+            baseDirs: baseDirs,
+            onPreview: onPreview,
+            fontSize: ChatLayout.messageFontSize,
+            folded: ChatMarkdown.needsFold(send.text),
+            fillWidth: false
+          )
+          .textSelection(.enabled)
+        }
+        if !send.attachments.isEmpty {
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+              ForEach(send.attachments, id: \.self) { p in
+                Thumb(path: p, height: 96) {
+                  if let onPreview {
+                    onPreview(.image(p))
+                  } else {
+                    Terminal.open(p)
+                  }
+                }
+                .frame(maxWidth: 160)
+              }
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+      .background(
+        RoundedRectangle(cornerRadius: ChatLayout.userBubbleCornerRadius, style: .continuous)
+          .fill(DS.userBubble)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: ChatLayout.userBubbleCornerRadius, style: .continuous)
+          .strokeBorder(DS.border, lineWidth: 0.75)
+      )
+      .frame(maxWidth: ChatLayout.userBubbleMaxWidth(for: readingWidth), alignment: .trailing)
+
+      statusLine
+        .font(.system(size: 10.5))
+        .padding(.trailing, 4)
+    }
+    .frame(maxWidth: .infinity, alignment: .trailing)
+  }
+
+  @ViewBuilder private var statusLine: some View {
+    switch send.status {
+    case .sending:
+      Text("发送中…").foregroundStyle(.tertiary).wallpaperPlate()
+    case .delivered:
+      EmptyView()
+    case .queued:
+      Label("已排队，停下后送达", systemImage: "clock").foregroundStyle(.secondary).wallpaperPlate()
+    case .failed(let msg):
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text("发送失败：\(msg)")
+          .foregroundStyle(DS.stateError)
+          .lineLimit(3)
+          .textSelection(.enabled)
+        Button("重新编辑") { PendingSendStore.shared.requestEdit(send) }
+          .buttonStyle(.plain)
+          .foregroundStyle(Color.accentColor)
+          .help("把文字和图片放回输入框")
+      }
+      .wallpaperPlate()
+    }
   }
 }
 
@@ -1894,13 +1992,6 @@ private struct StatusFooterBar: View {
   @State private var draft = ""
   @State private var attachments: [String] = []
   @State private var composerHeight = ComposerTextView.minHeight
-  @State private var sending = false
-  @State private var feedback: Feedback?
-
-  private enum Feedback: Equatable {
-    case queued
-    case failed(String)
-  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
@@ -1909,9 +2000,6 @@ private struct StatusFooterBar: View {
         attachmentStrip
       }
       composerRow
-      if let feedback {
-        feedbackLine(feedback)
-      }
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
@@ -1927,6 +2015,12 @@ private struct StatusFooterBar: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: PreviewCompose.notification)) { _ in
       if let t = PreviewCompose.text { draft = t }
+    }
+    .onChange(of: PendingSendStore.shared.editRequests[row.id], initial: true) { _, request in
+      guard request != nil, let send = PendingSendStore.shared.takeEditRequest(row.id) else { return }
+      // 输入框里已有新内容时接在后面，不覆盖
+      draft = [send.text, draft].filter { !$0.isEmpty }.joined(separator: "\n")
+      addAttachments(send.attachments)
     }
   }
 
@@ -2010,7 +2104,7 @@ private struct StatusFooterBar: View {
         ComposerTextView(
           text: $draft,
           height: $composerHeight,
-          isEnabled: canCompose && !sending,
+          isEnabled: canCompose,
           onSubmit: submit,
           onAttach: addAttachments
         )
@@ -2031,17 +2125,11 @@ private struct StatusFooterBar: View {
       .opacity(canCompose ? 1 : 0.6)
 
       Button(action: submit) {
-        ZStack {
-          if sending {
-            ProgressView().controlSize(.small)
-          } else {
-            Image(systemName: "arrow.up")
-              .font(.system(size: 12, weight: .bold))
-          }
-        }
-        .frame(width: 28, height: 28)
-        .background(Circle().fill(canSubmit ? Color.accentColor : DS.subtleFill))
-        .foregroundStyle(canSubmit ? Color.white : Color.secondary)
+        Image(systemName: "arrow.up")
+          .font(.system(size: 12, weight: .bold))
+          .frame(width: 28, height: 28)
+          .background(Circle().fill(canSubmit ? Color.accentColor : DS.subtleFill))
+          .foregroundStyle(canSubmit ? Color.white : Color.secondary)
       }
       .buttonStyle(.plain)
       .disabled(!canSubmit)
@@ -2069,7 +2157,6 @@ private struct StatusFooterBar: View {
               }
               .buttonStyle(.plain)
               .padding(3)
-              .disabled(sending)
               .help("移除这张图")
             }
         }
@@ -2085,28 +2172,13 @@ private struct StatusFooterBar: View {
     }
   }
 
-  @ViewBuilder private func feedbackLine(_ f: Feedback) -> some View {
-    switch f {
-    case .queued:
-      Label("已排队，停下后送达", systemImage: "clock")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    case .failed(let msg):
-      Label(msg, systemImage: "exclamationmark.triangle.fill")
-        .font(.caption)
-        .foregroundStyle(DS.stateError)
-        .lineLimit(3)
-        .textSelection(.enabled)
-    }
-  }
-
   /// 离线 / 无分屏 / 普通终端不能发
   private var canCompose: Bool {
     row.state != .missing && row.paneSessionId != nil && row.tool != "shell"
   }
 
   private var canSubmit: Bool {
-    canCompose && !sending && (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    canCompose && (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   private var placeholder: String {
@@ -2122,31 +2194,9 @@ private struct StatusFooterBar: View {
 
   private func submit() {
     guard canSubmit else { return }
-    let text = draft
-    let files = attachments
-    let memberId = row.id
-    sending = true
-    feedback = nil
-    Task {
-      let body = ComposerImages.compose(text: text, attachments: files)
-      let outcome = await DirectSendRunner.send(memberId: memberId, text: body)
-      sending = false
-      switch outcome {
-      case .delivered:
-        clearSent(text: text, files: files)
-      case .queued:
-        clearSent(text: text, files: files)
-        feedback = .queued
-      case .failed(let msg):
-        feedback = .failed(msg)
-      }
-    }
-  }
-
-  /// 发出后清空；发送期间若又改了文字 / 加了图，保留新内容
-  private func clearSent(text: String, files: [String]) {
-    if draft == text { draft = "" }
-    attachments.removeAll { files.contains($0) }
+    PendingSendStore.shared.submit(memberId: row.id, text: draft, attachments: attachments)
+    draft = ""
+    attachments = []
   }
 
   private var detailLine: String? {
