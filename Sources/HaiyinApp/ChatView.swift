@@ -15,6 +15,11 @@ struct ChatView: View {
   var loadEarlier: () async -> Void
   /// T168：会话实时步骤清单，未全部完成时在底栏上方显示步骤条
   var steps: AgentStepPlan? = nil
+  /// 底栏右侧展示的模型与额度（由 AgentDetail 从 stats / LiveQuota 传入）
+  var modelName: String? = nil
+  var quota: QuotaInfo? = nil
+  /// 离线时「在 iTerm 恢复」回调（与会话头共用同一套恢复逻辑）
+  var onResume: (() -> Void)? = nil
   @State private var loadingEarlier = false
   @State private var firstMessage = CGRect.zero
   @State private var firstRow = CGRect.zero
@@ -240,12 +245,15 @@ struct ChatView: View {
       StatusFooterBar(
         row: row,
         activeToolLabel: workingActivity?.toolLabel,
-        roundStartedAt: workingActivity?.roundStartedAt
+        roundStartedAt: workingActivity?.roundStartedAt,
+        modelName: modelName,
+        quota: quota,
+        onResume: onResume
       )
         .id(row.id)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
         .padding(.horizontal, ChatLayout.readingHorizontalMargin)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
         .padding(.top, 8)
         .frame(maxWidth: .infinity)
     }
@@ -2004,32 +2012,40 @@ private struct ChatCodeBlock: View {
   }
 }
 
-/// 底栏：状态行 + 多行输入框 + 去 iTerm。回车经 `haiyin send` 原文投给这个会话（App 自己不打字），对方忙时排队、停下后送达。
+/// 底栏：多行输入框（回车经 `haiyin send` 原文投递）+ 框下方单行状态与模型/额度信息。
 private struct StatusFooterBar: View {
   var row: AgentRow
   var activeToolLabel: String? = nil
   var roundStartedAt: Date? = nil
+  var modelName: String? = nil
+  var quota: QuotaInfo? = nil
+  var onResume: (() -> Void)? = nil
 
   @State private var draft = ""
   @State private var attachments: [String] = []
   @State private var composerHeight = ComposerTextView.minHeight
+  @State private var resumeHover = false
+  @State private var terminalHover = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 9) {
-      statusRow
-      if !attachments.isEmpty {
-        attachmentStrip
+    VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 8) {
+        if !attachments.isEmpty {
+          attachmentStrip
+        }
+        composerRow
       }
-      composerRow
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .wallpaperGlass(.card, solid: DS.elevated, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+          .strokeBorder(row.state == .error || row.state == .waiting || row.state == .done ? row.state.color.opacity(row.state == .error ? 0.55 : 0.45) : DS.borderStrong, lineWidth: 1)
+      )
+      .shadow(color: DS.shadow, radius: 8, y: 2)
+
+      footerInfoRow
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
-    .wallpaperGlass(.card, solid: DS.elevated, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 13, style: .continuous)
-        .strokeBorder(row.state == .error || row.state == .waiting || row.state == .done ? row.state.color.opacity(row.state == .error ? 0.55 : 0.45) : DS.borderStrong, lineWidth: 1)
-    )
-    .shadow(color: DS.shadow, radius: 8, y: 2)
     .onAppear {
       if let t = PreviewCompose.text { draft = t }
       if attachments.isEmpty { attachments = PreviewCompose.attachments }
@@ -2045,97 +2061,145 @@ private struct StatusFooterBar: View {
     }
   }
 
-  private var statusRow: some View {
-    HStack(alignment: .center, spacing: 12) {
-      indicator
+  /// 输入框下方单行 11pt 灰字：左边状态与详情（离线可点「在 iTerm 恢复」），右边模型 · 额度
+  private var footerInfoRow: some View {
+    let titleColor: Color = (row.state == .idle || row.state == .missing || row.state == .unknown) ? .secondary : row.state.color
+    return HStack(alignment: .center, spacing: 12) {
+      HStack(alignment: .center, spacing: 5) {
+        indicator
 
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text(title)
-            .font(.callout.weight(.medium))
-            .foregroundStyle(row.state == .idle || row.state == .missing || row.state == .unknown ? .secondary : row.state.color)
+        Text(title)
+          .font(.system(size: 11, weight: .medium))
+          .wallpaperWarmText(titleColor, enabled: row.state == .working)
+          .fixedSize()
+
+        if row.state == .missing, let onResume {
+          Text("·")
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
             .fixedSize()
-          if row.state == .working {
-            if let label = activeToolLabel, !label.isEmpty {
-              Text("· 正在：\(label)")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(label)
-            }
-            if let startedAt = roundStartedAt {
-              ElapsedTimerText(since: startedAt, prefix: "· 本轮 ")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize()
-            }
+          Button(action: onResume) {
+            Text("在 iTerm 恢复")
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(Color.accentColor)
+              .underline(resumeHover)
           }
+          .buttonStyle(.plain)
+          .fixedSize()
+          .onHover { resumeHover = $0 }
+        }
+
+        if row.state == .working {
+          if let label = activeToolLabel, !label.isEmpty {
+            Text("· 正在：\(label)")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .help(label)
+          } else if let l = detailLine, !l.isEmpty {
+            Text("· \(l)")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .help(l)
+          }
+          if let startedAt = roundStartedAt {
+            ElapsedTimerText(since: startedAt, prefix: "· 本轮 ")
+              .font(.system(size: 11).monospacedDigit())
+              .foregroundStyle(.secondary)
+              .fixedSize()
+          }
+        } else {
           if row.delivered {
             Text("已交付")
-              .font(.caption2.weight(.semibold))
+              .font(.system(size: 10, weight: .semibold))
               .foregroundStyle(.green)
-              .padding(.horizontal, 5.5)
-              .padding(.vertical, 1)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 0.5)
               .background(Capsule().fill(Color.green.opacity(0.13)))
               .fixedSize()
           }
-        }
-        if let l = detailLine, !l.isEmpty {
-          Text(l)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
+          if needsTerminal, let id = row.paneSessionId {
+            Text("·")
+              .font(.system(size: 11))
+              .foregroundStyle(.tertiary)
+              .fixedSize()
+            Button {
+              Terminal.focus(session: id)
+            } label: {
+              Text(row.state == .waiting ? "去 iTerm 批准" : "去 iTerm 处理")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(row.state == .error ? DS.stateError : AgentState.waiting.color)
+                .underline(terminalHover)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .onHover { terminalHover = $0 }
+          }
+          if let l = detailLine, !l.isEmpty {
+            Text("· \(l)")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .help(l)
+          }
         }
       }
+      .wallpaperPlate()
 
-      Spacer(minLength: 8)
+      Spacer(minLength: 10)
 
-      Button { if let id = row.paneSessionId { Terminal.focus(session: id) } } label: {
-        if needsTerminal {
-          terminalCapsule
-        } else {
-          terminalIcon
+      if hasTrailingMeta {
+        HStack(spacing: 4) {
+          if let model = trimmedModel {
+            Text(model)
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          if trimmedModel != nil, quota?.label != nil {
+            Text("·")
+              .font(.system(size: 11))
+              .foregroundStyle(.tertiary)
+          }
+          if let quota, let qLabel = quota.label {
+            Text(qLabel)
+              .font(.system(size: 11).monospacedDigit())
+              .foregroundStyle(quotaColor(quota.level))
+              .help(quota.tooltip)
+          }
         }
+        .fixedSize()
+        .wallpaperPlate()
       }
-      .buttonStyle(.plain)
-      .disabled(row.paneSessionId == nil)
-      .help("切到 iTerm 里的这个分屏（批准、菜单选择等仍要去 iTerm）")
-      .accessibilityLabel("去 iTerm")
+    }
+    .padding(.horizontal, 8)
+    .padding(.top, 1)
+  }
+
+  private var trimmedModel: String? {
+    guard let m = modelName?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty else { return nil }
+    return m
+  }
+
+  private var hasTrailingMeta: Bool {
+    trimmedModel != nil || quota?.label != nil
+  }
+
+  private func quotaColor(_ level: Int) -> Color {
+    switch level {
+    case 2: .red
+    case 1: .orange
+    default: .secondary
     }
   }
 
-  /// 等批准 / 报错要站长去 iTerm 操作，按钮才用醒目的彩色胶囊
+  /// 等批准 / 报错要站长去 iTerm 操作
   private var needsTerminal: Bool { row.state == .waiting || row.state == .error }
-
-  private var terminalCapsule: some View {
-    HStack(spacing: 5) {
-      Image(systemName: "terminal")
-        .font(.system(size: 11, weight: .semibold))
-      Text(row.state == .waiting ? "去 iTerm 批准" : "去 iTerm 处理")
-      Image(systemName: "arrow.up.right")
-        .font(.system(size: 10, weight: .semibold))
-    }
-    .font(.caption.weight(.semibold))
-    .padding(.horizontal, 12)
-    .padding(.vertical, 6)
-    .background(Capsule().fill(row.paneSessionId == nil ? DS.subtleFill : (row.state == .error ? DS.stateErrorSolid : AgentState.waiting.color)))
-    .foregroundStyle(row.paneSessionId == nil ? Color.secondary : Color.white)
-  }
-
-  private var terminalIcon: some View {
-    HStack(spacing: 3) {
-      Image(systemName: "terminal")
-        .font(.system(size: 12))
-      Image(systemName: "arrow.up.right")
-        .font(.system(size: 9))
-    }
-    .foregroundStyle(.secondary)
-    .padding(.horizontal, 6)
-    .padding(.vertical, 5)
-    .contentShape(Rectangle())
-    .opacity(row.paneSessionId == nil ? 0.5 : 1)
-  }
 
   private var composerRow: some View {
     HStack(alignment: .bottom, spacing: 8) {
@@ -2157,10 +2221,8 @@ private struct StatusFooterBar: View {
             .allowsHitTesting(false)
         }
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 8)
-      .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
-      .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DS.border, lineWidth: 1))
+      .padding(.horizontal, 2)
+      .padding(.vertical, 2)
       .opacity(canCompose ? 1 : 0.6)
 
       Button(action: submit) {
@@ -2172,7 +2234,6 @@ private struct StatusFooterBar: View {
       }
       .buttonStyle(.plain)
       .disabled(!canSubmit)
-      .padding(.bottom, 3)
       .help("发送（回车），Shift+回车换行")
     }
   }
@@ -2261,16 +2322,19 @@ private struct StatusFooterBar: View {
     case .done: "done"
     case .idle: row.unrecognized ? "未接入" : "idle"
     case .unknown: "unknown"
-    case .missing: "off · 未打开 iTerm 分屏"
+    case .missing: "已离线"
     }
   }
 
   @ViewBuilder private var indicator: some View {
     if row.state == .working {
-      ProgressView().controlSize(.small)
+      ProgressView()
+        .controlSize(.mini)
+        .scaleEffect(0.65)
+        .frame(width: 11, height: 11)
     } else {
       Image(systemName: row.state.icon)
-        .font(.system(size: 14))
+        .font(.system(size: 10.5))
         .foregroundStyle(row.state == .idle || row.state == .missing || row.state == .unknown ? .secondary : row.state.color)
     }
   }
