@@ -1441,6 +1441,47 @@ struct StateBadge: View {
   }
 }
 
+/// 会话头单行状态圆点：7pt 圆点沿用 AgentState.color，运行中显示小转圈，悬停展示状态文字与详情
+struct StateDot: View {
+  var state: AgentState
+  var detail: String? = nil
+  var unhooked: Bool = false
+  var unhookedHint: String = ""
+
+  private var tooltip: String {
+    if unhooked {
+      return unhookedHint.isEmpty ? "未接入" : "未接入 · \(unhookedHint)"
+    }
+    if state == .error {
+      if let detail, !detail.isEmpty { return "\(state.label) · \(detail)" }
+      return "\(state.label) · 会话出错"
+    }
+    if let detail, !detail.isEmpty {
+      return "\(state.label) · \(detail)"
+    }
+    return state.label
+  }
+
+  var body: some View {
+    Group {
+      if !unhooked && state == .working {
+        ProgressView()
+          .controlSize(.mini)
+          .scaleEffect(0.68)
+          .frame(width: 12, height: 12)
+      } else {
+        Circle()
+          .fill(unhooked ? Color.gray.opacity(0.75) : state.color)
+          .frame(width: 7, height: 7)
+          .frame(width: 12, height: 12)
+      }
+    }
+    .contentShape(Rectangle())
+    .help(tooltip)
+    .accessibilityLabel(tooltip)
+  }
+}
+
 /// 右侧内嵌预览目标：本地 Markdown 文档（MarkRead 渲染）或本地图片（高清大图）
 enum PreviewTarget: Hashable, Identifiable {
   case markdown(String)
@@ -1517,10 +1558,13 @@ struct AgentDetail: View {
   @State private var preview: PreviewTarget?
   @State private var imageViewer: ImageViewerRequest?
   @State private var confirmResume = false
+  @State private var moreMenuHover = false
 
   private var stats: SessionStats? { liveStats ?? row.session?.stats }
   private var steps: AgentStepPlan? { liveSteps ?? row.session?.steps }
   private var multiCollab: Bool { configStore.config.multiAgentCollab }
+  private var quota: QuotaInfo? { LiveQuota.shared.info(for: row, profile: collab.accountProfile(for: row)) }
+  private var canResume: Bool { row.isCodexWorker ? !row.path.isEmpty : row.session != nil }
 
   private var docBaseDirs: [String] {
     [row.path, row.session?.folder].compactMap { $0 }.filter { !$0.isEmpty }
@@ -1541,8 +1585,17 @@ struct AgentDetail: View {
       Rectangle().fill(DS.divider).frame(height: 1)
 
       ChatPreviewLayout(preview: preview, inspectorOpen: inspectorOpen && side == nil) {
-        ChatView(row: row, items: timeline?.items ?? [], loading: loadingSession,
-                 hasEarlier: (timeline?.start ?? 0) > 0, loadEarlier: loadEarlier, steps: steps) { target in
+        ChatView(
+          row: row,
+          items: timeline?.items ?? [],
+          loading: loadingSession,
+          hasEarlier: (timeline?.start ?? 0) > 0,
+          loadEarlier: loadEarlier,
+          steps: steps,
+          modelName: stats?.model,
+          quota: quota,
+          onResume: canResume ? { triggerResume() } : nil
+        ) { target in
           openPreview(target)
         }
         .id(row.session?.file ?? row.id)
@@ -1693,18 +1746,24 @@ struct AgentDetail: View {
     .zIndex(20)
   }
 
-  /// 极简单行顶栏：统一 T20 头像 + 标题 + 角色切换 + 状态 + 任务编号 + 右侧快捷操作与信息栏开关
+  /// 极简单行顶栏：22pt 头像 + 标题 + 角色切换 + 任务号 + 状态圆点 + 「⋯」菜单 + 最右信息栏开关
   private var header: some View {
     let visual = MemberVisual.forAgentRow(row, multiCollab: multiCollab)
     let collabRole = MemberVisual.collabRole(for: row, multiCollab: multiCollab)
     let roleTint = MemberVisual.roleTint(collabRole)
-    return HStack(spacing: 9) {
-      MemberAvatar(visual: visual, size: 26)
+    let dotDetail: String? = switch row.state {
+    case .error: row.errorDetail
+    case .waiting: row.waitingDetail
+    default: nil
+    }
+    return HStack(spacing: 8) {
+      MemberAvatar(visual: visual, size: 22)
 
       Text(MemberLabel.text(row.title, project: row.project))
         .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(.primary)
         .lineLimit(1)
+        .layoutPriority(1)
 
       if multiCollab {
         let roleOptions = PresetStore.shared.selectableRoles(forProject: row.project.isEmpty ? nil : row.project)
@@ -1751,9 +1810,6 @@ struct AgentDetail: View {
         .help("点击切换协作身份，保存到 members.json")
       }
 
-      StateBadge(state: row.state, detail: row.state == .error ? row.errorDetail : nil, unhooked: row.unrecognized)
-        .help(row.unrecognized ? row.unrecognizedHint : (row.state == .error ? (row.errorDetail ?? "会话出错") : ""))
-
       if multiCollab, let t = row.task {
         HStack(spacing: 5) {
           Text(t)
@@ -1762,64 +1818,95 @@ struct AgentDetail: View {
             .padding(.horizontal, 5.5)
             .padding(.vertical, 1.5)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.accentColor.opacity(0.11)))
+            .fixedSize()
           if let title = collab.taskTitle(t, project: row.project) {
             Text(title)
               .font(.caption)
               .foregroundStyle(.secondary)
               .lineLimit(1)
+              .truncationMode(.tail)
           }
         }
       }
+
+      StateDot(
+        state: row.state,
+        detail: dotDetail,
+        unhooked: row.unrecognized,
+        unhookedHint: row.unrecognizedHint
+      )
+      .fixedSize()
+
+      Menu {
+        Button {
+          if let id = row.paneSessionId { Terminal.focus(session: id) }
+        } label: {
+          Label("去 iTerm", systemImage: "terminal")
+        }
+        .disabled(row.paneSessionId == nil)
+
+        Button {
+          triggerResume()
+        } label: {
+          if row.isCodexWorker {
+            Label("新开 Codex 工人会话", systemImage: "arrow.clockwise")
+          } else {
+            Label("恢复会话", systemImage: "arrow.counterclockwise")
+          }
+        }
+        .disabled(!canResume)
+
+        Button {
+          if let s = row.session { Terminal.reveal(s.folder ?? s.file) }
+        } label: {
+          Label("在访达显示会话文件", systemImage: "folder")
+        }
+        .disabled(row.session == nil)
+
+        Divider()
+
+        Button {
+          Terminal.open(AgentPaths.base)
+        } label: {
+          Label("打开 ~/.haiyin", systemImage: "folder")
+        }
+      } label: {
+        Image(systemName: "ellipsis")
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(moreMenuHover ? .primary : .secondary)
+          .frame(width: 24, height: 24)
+          .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .fill(moreMenuHover ? DS.hoverFill : Color.clear)
+          )
+          .contentShape(Rectangle())
+      }
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .onHover { on in
+        withAnimation(.easeOut(duration: 0.12)) { moreMenuHover = on }
+      }
+      .help("更多操作")
 
       Spacer(minLength: 10)
 
-      HStack(spacing: 2) {
-        HeaderIconButton(
-          symbol: "terminal",
-          help: "去 iTerm（切到该分屏）",
-          disabled: row.paneSessionId == nil
-        ) {
-          if let id = row.paneSessionId { Terminal.focus(session: id) }
-        }
-
-        if row.isCodexWorker {
-          HeaderIconButton(
-            symbol: "arrow.clockwise",
-            help: "新开 Codex 工人会话（不 resume，自动加载守则与 YOLO mode）",
-            disabled: row.path.isEmpty
-          ) {
-            row.pane == nil ? launchFreshCodexWorker() : (confirmResume = true)
-          }
-        } else {
-          HeaderIconButton(
-            symbol: "arrow.counterclockwise",
-            help: row.session.map { "恢复会话：\($0.resumeCommand(account: collab.launchAccount(for: row)))" } ?? "没找到会话",
-            disabled: row.session == nil
-          ) {
-            row.pane == nil ? resume() : (confirmResume = true)
-          }
-        }
-
-        HeaderIconButton(
-          symbol: "folder",
-          help: "在访达显示会话文件",
-          disabled: row.session == nil
-        ) {
-          if let s = row.session { Terminal.reveal(s.folder ?? s.file) }
-        }
-
-        Rectangle()
-          .fill(DS.divider)
-          .frame(width: 1, height: 14)
-          .padding(.horizontal, 4)
-
-        InspectorToggleButton(isOpen: $inspectorOpen)
-      }
+      InspectorToggleButton(isOpen: $inspectorOpen)
     }
     .padding(.horizontal, 16)
     .frame(height: 46)
     .background(DS.readingPane)
     .zIndex(20)
+  }
+
+  /// 会话头「⋯」与底栏「在 iTerm 恢复」共用的恢复入口
+  private func triggerResume() {
+    if row.isCodexWorker {
+      row.pane == nil ? launchFreshCodexWorker() : (confirmResume = true)
+    } else {
+      row.pane == nil ? resume() : (confirmResume = true)
+    }
   }
 
   private func resume() {

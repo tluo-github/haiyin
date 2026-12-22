@@ -102,13 +102,6 @@ struct MainView: View {
               .font(.system(size: 12.5))
               .foregroundStyle(.secondary)
               .lineLimit(1)
-          } else if let row = collab.row {
-            Text("·")
-              .foregroundStyle(.tertiary)
-            Text(row.title)
-              .font(.system(size: 12.5))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
           }
         }
       case .desk:
@@ -165,13 +158,6 @@ struct MainView: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
-
-          chromeIconButton(symbol: "arrow.clockwise", help: "立即刷新会话状态") {
-            Task { await collab.refresh() }
-          }
-          chromeIconButton(symbol: "folder", help: "打开 ~/.haiyin 数据目录") {
-            Terminal.open(AgentPaths.base)
-          }
 
         case .desk:
           if desk.workbenchTab == .actions {
