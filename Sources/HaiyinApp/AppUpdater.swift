@@ -21,9 +21,19 @@ final class AppUpdater {
   /// 发行签名证书（Developer ID Application: Tao Luo）的团队 ID（来自 security find-identity -v -p codesigning）
   nonisolated static let expectedTeamID = "MZ9KV92QM2"
 
-  /// GitHub Releases latest 接口
+  /// GitHub Releases latest 接口（仅用于尝试获取更新说明，失败或限流不影响检查更新）
   nonisolated static let latestReleaseURL = URL(
     string: "https://api.github.com/repos/tluo-github/haiyin/releases/latest"
+  )!
+
+  /// GitHub Releases latest 网页地址（默认查版本入口，通过 302 跳转解析版本号，不受 API 限流影响）
+  nonisolated static let latestReleasePageURL = URL(
+    string: "https://github.com/tluo-github/haiyin/releases/latest"
+  )!
+
+  /// GitHub Releases 根地址（用于拼接固定命名的附件与发布页 URL）
+  nonisolated static let releasesBaseURL = URL(
+    string: "https://github.com/tluo-github/haiyin/releases"
   )!
 
   /// 仅允许访问的 GitHub 主机白名单（含附件下载重定向域名）
@@ -106,6 +116,7 @@ final class AppUpdater {
     case networkUnavailable(detail: String, proxyNote: String)
     case rateLimited(retryMinutes: Int?, proxyNote: String)
     case releaseNotFound(proxyNote: String)
+    case assetNotFound(fileName: String, proxyNote: String)
     case httpStatus(code: Int, proxyNote: String)
     case invalidResponse
     case missingAssetForArch(String)
@@ -140,6 +151,8 @@ final class AppUpdater {
         return "\(base)\n\(proxyNote)"
       case .releaseNotFound(let proxyNote):
         return "GitHub 仓库中暂未找到已发布的版本。\n\(proxyNote)"
+      case .assetNotFound(let fileName, let proxyNote):
+        return "找不到 \(fileName)，Release 附件命名可能不对。\n\(proxyNote)"
       case .httpStatus(let code, let proxyNote):
         return "GitHub 返回异常状态（HTTP \(code)）。\n\(proxyNote)"
       case .invalidResponse:
@@ -221,21 +234,27 @@ final class AppUpdater {
     phase = .checking
 
     do {
-      let release = try await fetchLatestRelease()
+      let latest = try await fetchLatestVersionFromPage()
       let current = currentAppVersion()
-      let latest = Self.normalizedVersion(release.tagName)
       let cmp = Self.compareVersions(current, latest)
 
       switch cmp {
       case .orderedSame, .orderedDescending:
         phase = .upToDate(version: current)
-        presentUpToDateAlert(currentVersion: current, latestTag: release.tagName)
+        presentUpToDateAlert(currentVersion: current, latestTag: "v\(latest)")
       case .orderedAscending:
+        let body = await fetchReleaseBodyFromAPI(expectedVersion: latest)
+        let release = Self.makeReleaseInfo(
+          version: latest,
+          arch: Self.currentArchitecture(),
+          body: body
+        )
         phase = .idle
         let shouldInstall = presentUpdateAvailableAlert(
           currentVersion: current,
           latestVersion: latest,
-          body: release.body
+          body: release.body,
+          releaseURL: release.htmlURL
         )
         if shouldInstall {
           AboutPanel.show()
@@ -284,7 +303,11 @@ final class AppUpdater {
 
       // 1. 先下载并解析 SHA256SUMS.txt，确保对应 dmg 的期望校验值存在
       phase = .downloading(progress: nil)
-      let checksumData = try await fetchData(from: checksumAsset.browserDownloadURL, timeout: Self.checkTimeoutSeconds)
+      let checksumData = try await fetchData(
+        from: checksumAsset.browserDownloadURL,
+        timeout: Self.checkTimeoutSeconds,
+        notFoundFileName: checksumAsset.name
+      )
       guard let checksumText = String(data: checksumData, encoding: .utf8) else {
         throw UpdateError.invalidResponse
       }
@@ -296,7 +319,7 @@ final class AppUpdater {
       // 2. 下载对应芯片的 dmg，实时汇报下载进度
       let dmgURL = workDir.appendingPathComponent(dmgAsset.name)
       phase = .downloading(progress: 0)
-      try await downloadFile(from: dmgAsset.browserDownloadURL, to: dmgURL) { [weak self] written, total in
+      try await downloadFile(from: dmgAsset.browserDownloadURL, fileName: dmgAsset.name, to: dmgURL) { [weak self] written, total in
         Task { @MainActor [weak self] in
           guard let self else { return }
           if total > 0 {
@@ -382,6 +405,59 @@ final class AppUpdater {
     return trimmed
   }
 
+  /// 从 GitHub Release 跳转后的 URL（如 `.../releases/tag/v1.4.0` 或 `.../releases/tag/1.4.0`）解析出规范化版本号
+  nonisolated static func parseTagFromReleaseURL(_ url: URL) -> String? {
+    let components = url.pathComponents.filter { $0 != "/" }
+    guard components.count >= 3,
+          components[components.count - 3].lowercased() == "releases",
+          components[components.count - 2].lowercased() == "tag"
+    else { return nil }
+    let version = normalizedVersion(components[components.count - 1])
+    return version.isEmpty ? nil : version
+  }
+
+  /// 按固定发布命名规则构造 ReleaseInfo（`Haiyin-<版本>-<架构>.dmg` 与 `SHA256SUMS.txt`）
+  nonisolated static func makeReleaseInfo(
+    version: String,
+    arch: String,
+    body: String? = nil
+  ) -> ReleaseInfo {
+    let ver = normalizedVersion(version)
+    let tag = "v\(ver)"
+    let normArch = normalizedArchitecture(arch)
+    let downloadBase = releasesBaseURL
+      .appendingPathComponent("download", isDirectory: true)
+      .appendingPathComponent(tag, isDirectory: true)
+    let dmgName = "Haiyin-\(ver)-\(normArch).dmg"
+    let dmgAsset = ReleaseAsset(
+      name: dmgName,
+      browserDownloadURL: downloadBase.appendingPathComponent(dmgName)
+    )
+    let checksumAsset = ReleaseAsset(
+      name: "SHA256SUMS.txt",
+      browserDownloadURL: downloadBase.appendingPathComponent("SHA256SUMS.txt")
+    )
+    let htmlURL = releasesBaseURL
+      .appendingPathComponent("tag", isDirectory: true)
+      .appendingPathComponent(tag)
+    return ReleaseInfo(
+      tagName: tag,
+      name: tag,
+      body: body,
+      htmlURL: htmlURL,
+      assets: [dmgAsset, checksumAsset]
+    )
+  }
+
+  nonisolated private static func normalizedArchitecture(_ arch: String) -> String {
+    let rawArch = arch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch rawArch {
+    case "aarch64": return "arm64"
+    case "amd64": return "x86_64"
+    default: return rawArch
+    }
+  }
+
   /// 语义版本比较：支持 `v` 前缀、任意段数（如 `1.3` 与 `1.3.0` 相等、`1.3.0` < `1.3.1` < `1.10.0`）以及预发布后缀
   nonisolated static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
     let a = parseSemVer(lhs)
@@ -424,13 +500,7 @@ final class AppUpdater {
 
   /// 按芯片架构从 Release 附件中挑选对应 dmg（如 `Haiyin-1.3.1-arm64.dmg` / `Haiyin-1.3.1-x86_64.dmg`）
   nonisolated static func pickAsset(assets: [ReleaseAsset], arch: String) -> ReleaseAsset? {
-    let rawArch = arch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let normArch: String
-    switch rawArch {
-    case "aarch64": normArch = "arm64"
-    case "amd64": normArch = "x86_64"
-    default: normArch = rawArch
-    }
+    let normArch = normalizedArchitecture(arch)
     guard !normArch.isEmpty else { return nil }
 
     let dmgs = assets.filter { $0.name.lowercased().hasSuffix(".dmg") }
@@ -541,23 +611,96 @@ final class AppUpdater {
     return "代理设置：\(trimmed)"
   }
 
-  private func fetchLatestRelease() async throws -> ReleaseInfo {
-    let data = try await fetchData(
-      from: Self.latestReleaseURL,
-      timeout: Self.checkTimeoutSeconds,
-      acceptJSON: true
-    )
+  /// 通过 `HEAD https://github.com/tluo-github/haiyin/releases/latest` 的 302 跳转解析最新版本号
+  private func fetchLatestVersionFromPage() async throws -> String {
+    let url = Self.latestReleasePageURL
+    guard Self.isAllowedURL(url) else {
+      throw UpdateError.disallowedHost(url.host ?? url.absoluteString)
+    }
+
+    let proxy = AccountConfig.effectiveProxy()
+    let primaryConfig = Self.sessionConfiguration(proxy: proxy, requestTimeout: Self.checkTimeoutSeconds)
     do {
-      return try JSONDecoder().decode(ReleaseInfo.self, from: data)
+      return try await performLatestVersionHeadRequest(
+        url: url,
+        config: primaryConfig,
+        timeout: Self.checkTimeoutSeconds,
+        proxyNote: Self.proxyNote(proxy: proxy, fellBackToDirect: false)
+      )
+    } catch let firstErr as UpdateError where Self.shouldRetryWithoutProxy(firstErr, usedProxyConfig: primaryConfig) {
+      let directConfig = Self.sessionConfiguration(proxy: "", requestTimeout: Self.checkTimeoutSeconds)
+      return try await performLatestVersionHeadRequest(
+        url: url,
+        config: directConfig,
+        timeout: Self.checkTimeoutSeconds,
+        proxyNote: Self.proxyNote(proxy: proxy, fellBackToDirect: true)
+      )
+    }
+  }
+
+  private func performLatestVersionHeadRequest(
+    url: URL,
+    config: URLSessionConfiguration,
+    timeout: TimeInterval,
+    proxyNote: String
+  ) async throws -> String {
+    let guardDelegate = GitHubRedirectGuard(stopAtReleaseTag: true)
+    let session = URLSession(configuration: config, delegate: guardDelegate, delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+
+    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+    req.httpMethod = "HEAD"
+    req.setValue("Haiyin/\(currentAppVersion())", forHTTPHeaderField: "User-Agent")
+
+    do {
+      let (_, response) = try await session.data(for: req)
+      if let blockedHost = guardDelegate.blockedHost {
+        throw UpdateError.disallowedHost(blockedHost)
+      }
+      if let resolvedURL = guardDelegate.resolvedReleaseURL,
+         let version = Self.parseTagFromReleaseURL(resolvedURL)
+      {
+        return version
+      }
+      try Self.validateHTTPResponse(response, proxyNote: proxyNote)
+      if let finalURL = response.url, let version = Self.parseTagFromReleaseURL(finalURL) {
+        return version
+      }
+      throw UpdateError.releaseNotFound(proxyNote: proxyNote)
+    } catch let err as UpdateError {
+      throw err
     } catch {
-      throw UpdateError.invalidResponse
+      if let blockedHost = guardDelegate.blockedHost {
+        throw UpdateError.disallowedHost(blockedHost)
+      }
+      throw Self.mapNetworkError(error, proxyNote: proxyNote)
+    }
+  }
+
+  /// 尝试从 GitHub API 读取更新说明；限流、超时或任何错误都静默返回 nil，不影响检查更新
+  private func fetchReleaseBodyFromAPI(expectedVersion: String) async -> String? {
+    do {
+      let data = try await fetchData(
+        from: Self.latestReleaseURL,
+        timeout: min(Self.checkTimeoutSeconds, 8),
+        acceptJSON: true
+      )
+      let info = try JSONDecoder().decode(ReleaseInfo.self, from: data)
+      guard Self.normalizedVersion(info.tagName) == Self.normalizedVersion(expectedVersion) else {
+        return nil
+      }
+      let trimmed = (info.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : info.body
+    } catch {
+      return nil
     }
   }
 
   private func fetchData(
     from url: URL,
     timeout: TimeInterval,
-    acceptJSON: Bool = false
+    acceptJSON: Bool = false,
+    notFoundFileName: String? = nil
   ) async throws -> Data {
     guard Self.isAllowedURL(url) else {
       throw UpdateError.disallowedHost(url.host ?? url.absoluteString)
@@ -571,6 +714,7 @@ final class AppUpdater {
         config: primaryConfig,
         timeout: timeout,
         acceptJSON: acceptJSON,
+        notFoundFileName: notFoundFileName,
         proxyNote: Self.proxyNote(proxy: proxy, fellBackToDirect: false)
       )
     } catch let firstErr as UpdateError where Self.shouldRetryWithoutProxy(firstErr, usedProxyConfig: primaryConfig) {
@@ -580,6 +724,7 @@ final class AppUpdater {
         config: directConfig,
         timeout: timeout,
         acceptJSON: acceptJSON,
+        notFoundFileName: notFoundFileName,
         proxyNote: Self.proxyNote(proxy: proxy, fellBackToDirect: true)
       )
     }
@@ -590,6 +735,7 @@ final class AppUpdater {
     config: URLSessionConfiguration,
     timeout: TimeInterval,
     acceptJSON: Bool,
+    notFoundFileName: String?,
     proxyNote: String
   ) async throws -> Data {
     let guardDelegate = GitHubRedirectGuard()
@@ -608,7 +754,7 @@ final class AppUpdater {
       if let blockedHost = guardDelegate.blockedHost {
         throw UpdateError.disallowedHost(blockedHost)
       }
-      try Self.validateHTTPResponse(response, proxyNote: proxyNote)
+      try Self.validateHTTPResponse(response, proxyNote: proxyNote, notFoundFileName: notFoundFileName)
       return data
     } catch let err as UpdateError {
       throw err
@@ -622,6 +768,7 @@ final class AppUpdater {
 
   private func downloadFile(
     from url: URL,
+    fileName: String,
     to destinationURL: URL,
     onProgress: @escaping @Sendable (Int64, Int64) -> Void
   ) async throws {
@@ -638,6 +785,7 @@ final class AppUpdater {
     do {
       try await performDownload(
         url: url,
+        fileName: fileName,
         destinationURL: destinationURL,
         config: primaryConfig,
         proxyNote: Self.proxyNote(proxy: proxy, fellBackToDirect: false),
@@ -652,6 +800,7 @@ final class AppUpdater {
       )
       try await performDownload(
         url: url,
+        fileName: fileName,
         destinationURL: destinationURL,
         config: directConfig,
         proxyNote: Self.proxyNote(proxy: proxy, fellBackToDirect: true),
@@ -662,12 +811,14 @@ final class AppUpdater {
 
   private func performDownload(
     url: URL,
+    fileName: String,
     destinationURL: URL,
     config: URLSessionConfiguration,
     proxyNote: String,
     onProgress: @escaping @Sendable (Int64, Int64) -> Void
   ) async throws {
     let delegate = GitHubDownloadDelegate(
+      fileName: fileName,
       destinationURL: destinationURL,
       proxyNote: proxyNote,
       onProgress: onProgress
@@ -695,26 +846,40 @@ final class AppUpdater {
     }
   }
 
-  nonisolated private static func validateHTTPResponse(_ response: URLResponse, proxyNote: String) throws {
+  nonisolated fileprivate static func retryAfterMinutes(from http: HTTPURLResponse) -> Int? {
+    if let retryAfter = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+       let seconds = TimeInterval(retryAfter), seconds > 0
+    {
+      return max(1, Int(ceil(seconds / 60)))
+    }
+    if let resetStr = http.value(forHTTPHeaderField: "X-RateLimit-Reset"),
+       let resetEpoch = TimeInterval(resetStr)
+    {
+      let diff = resetEpoch - Date().timeIntervalSince1970
+      return diff > 0 ? max(1, Int(ceil(diff / 60))) : nil
+    }
+    return nil
+  }
+
+  nonisolated private static func validateHTTPResponse(
+    _ response: URLResponse,
+    proxyNote: String,
+    notFoundFileName: String? = nil
+  ) throws {
     guard let http = response as? HTTPURLResponse else {
       throw UpdateError.invalidResponse
     }
     if (200...299).contains(http.statusCode) { return }
-    if http.statusCode == 429 ||
-      (http.statusCode == 403 && http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0")
-    {
-      let minutes: Int?
-      if let resetStr = http.value(forHTTPHeaderField: "X-RateLimit-Reset"),
-         let resetEpoch = TimeInterval(resetStr)
-      {
-        let diff = resetEpoch - Date().timeIntervalSince1970
-        minutes = diff > 0 ? max(1, Int(ceil(diff / 60))) : nil
-      } else {
-        minutes = nil
-      }
-      throw UpdateError.rateLimited(retryMinutes: minutes, proxyNote: proxyNote)
+    if http.statusCode == 429 {
+      throw UpdateError.rateLimited(
+        retryMinutes: retryAfterMinutes(from: http),
+        proxyNote: proxyNote
+      )
     }
     if http.statusCode == 404 {
+      if let notFoundFileName {
+        throw UpdateError.assetNotFound(fileName: notFoundFileName, proxyNote: proxyNote)
+      }
       throw UpdateError.releaseNotFound(proxyNote: proxyNote)
     }
     throw UpdateError.httpStatus(code: http.statusCode, proxyNote: proxyNote)
@@ -943,17 +1108,54 @@ final class AppUpdater {
   private func presentUpdateAvailableAlert(
     currentVersion: String,
     latestVersion: String,
-    body: String?
+    body: String?,
+    releaseURL: URL?
   ) -> Bool {
     NSApp.activate()
     let alert = NSAlert()
     alert.alertStyle = .informational
     alert.messageText = "发现新版本 \(latestVersion)"
-    let notes = Self.truncatedReleaseBody(body, maxLength: 800)
-    alert.informativeText = "当前版本：\(currentVersion) → 最新版本：\(latestVersion)\n\n\(notes)"
+    let trimmedBody = (body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedBody.isEmpty {
+      let notes = Self.truncatedReleaseBody(trimmedBody, maxLength: 800)
+      alert.informativeText = "当前版本：\(currentVersion) → 最新版本：\(latestVersion)\n\n\(notes)"
+    } else if let releaseURL {
+      alert.informativeText = "当前版本：\(currentVersion) → 最新版本：\(latestVersion)"
+      alert.accessoryView = makeReleaseLinkView(url: releaseURL)
+    } else {
+      let notes = Self.truncatedReleaseBody(nil, maxLength: 800)
+      alert.informativeText = "当前版本：\(currentVersion) → 最新版本：\(latestVersion)\n\n\(notes)"
+    }
     alert.addButton(withTitle: "下载并安装")
     alert.addButton(withTitle: "取消")
     return alert.runModal() == .alertFirstButtonReturn
+  }
+
+  private func makeReleaseLinkView(url: URL) -> NSView {
+    let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+    let prefixLabel = NSTextField(labelWithString: "更新说明：")
+    prefixLabel.font = font
+    prefixLabel.textColor = .secondaryLabelColor
+    prefixLabel.lineBreakMode = .byClipping
+
+    let linkButton = ReleaseLinkButton(url: url, font: font)
+
+    let stack = NSStackView(views: [prefixLabel, linkButton])
+    stack.orientation = .horizontal
+    stack.alignment = .firstBaseline
+    stack.spacing = 0
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let size = stack.fittingSize
+    let container = NSView(frame: NSRect(origin: .zero, size: size))
+    container.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      stack.topAnchor.constraint(equalTo: container.topAnchor),
+      stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+    return container
   }
 
   private func presentErrorAlert(title: String, message: String) {
@@ -1052,14 +1254,63 @@ final class AppUpdater {
   }
 }
 
+// MARK: - 弹窗可点击链接按钮
+
+@MainActor
+private final class ReleaseLinkButton: NSButton {
+  private let targetURL: URL
+
+  init(url: URL, font: NSFont) {
+    self.targetURL = url
+    super.init(frame: .zero)
+    isBordered = false
+    bezelStyle = .inline
+    setButtonType(.momentaryChange)
+    attributedTitle = NSAttributedString(
+      string: url.absoluteString,
+      attributes: [
+        .font: font,
+        .foregroundColor: NSColor.linkColor,
+        .underlineStyle: NSUnderlineStyle.single.rawValue,
+      ]
+    )
+    target = self
+    action = #selector(openURL)
+    sizeToFit()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func resetCursorRects() {
+    addCursorRect(bounds, cursor: .pointingHand)
+  }
+
+  @objc private func openURL() {
+    NSWorkspace.shared.open(targetURL)
+  }
+}
+
 // MARK: - GitHub 重定向守卫与带进度下载委托
 
 private final class GitHubRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  private let stopAtReleaseTag: Bool
   private let lock = NSLock()
   private var _blockedHost: String?
+  private var _resolvedReleaseURL: URL?
+
+  init(stopAtReleaseTag: Bool = false) {
+    self.stopAtReleaseTag = stopAtReleaseTag
+  }
 
   var blockedHost: String? {
     lock.withLock { _blockedHost }
+  }
+
+  var resolvedReleaseURL: URL? {
+    lock.withLock { _resolvedReleaseURL }
   }
 
   func urlSession(
@@ -1076,11 +1327,17 @@ private final class GitHubRedirectGuard: NSObject, URLSessionTaskDelegate, @unch
       completionHandler(nil)
       return
     }
+    if stopAtReleaseTag, AppUpdater.parseTagFromReleaseURL(url) != nil {
+      lock.withLock { _resolvedReleaseURL = url }
+      completionHandler(nil)
+      return
+    }
     completionHandler(request)
   }
 }
 
 private final class GitHubDownloadDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+  private let fileName: String
   private let destinationURL: URL
   private let proxyNote: String
   private let onProgress: @Sendable (Int64, Int64) -> Void
@@ -1091,10 +1348,12 @@ private final class GitHubDownloadDelegate: NSObject, URLSessionDownloadDelegate
   private var lastReportedPercent: Int = -1
 
   init(
+    fileName: String,
     destinationURL: URL,
     proxyNote: String,
     onProgress: @escaping @Sendable (Int64, Int64) -> Void
   ) {
+    self.fileName = fileName
     self.destinationURL = destinationURL
     self.proxyNote = proxyNote
     self.onProgress = onProgress
@@ -1196,12 +1455,13 @@ private final class GitHubDownloadDelegate: NSObject, URLSessionDownloadDelegate
       return
     }
     if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-      if http.statusCode == 429 ||
-        (http.statusCode == 403 && http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0")
-      {
-        finish(with: .failure(AppUpdater.UpdateError.rateLimited(retryMinutes: nil, proxyNote: proxyNote)))
+      if http.statusCode == 429 {
+        finish(with: .failure(AppUpdater.UpdateError.rateLimited(
+          retryMinutes: AppUpdater.retryAfterMinutes(from: http),
+          proxyNote: proxyNote
+        )))
       } else if http.statusCode == 404 {
-        finish(with: .failure(AppUpdater.UpdateError.releaseNotFound(proxyNote: proxyNote)))
+        finish(with: .failure(AppUpdater.UpdateError.assetNotFound(fileName: fileName, proxyNote: proxyNote)))
       } else {
         finish(with: .failure(AppUpdater.UpdateError.httpStatus(code: http.statusCode, proxyNote: proxyNote)))
       }

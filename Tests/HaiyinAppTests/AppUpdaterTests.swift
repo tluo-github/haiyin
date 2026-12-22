@@ -106,6 +106,75 @@ final class AppUpdaterTests: XCTestCase {
     XCTAssertEqual(hash, "2bf48aa2b85c993e2b36f7b370c6a604865fa60c9f30468eb154009d851e03c9")
   }
 
+  // MARK: - 网页跳转解析与固定命名构造
+
+  func testParseTagFromReleaseURL() {
+    XCTAssertEqual(
+      AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/tag/v1.4.0")!),
+      "1.4.0"
+    )
+    XCTAssertEqual(
+      AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/tag/1.4.0")!),
+      "1.4.0"
+    )
+    XCTAssertEqual(
+      AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/tag/V1.4.0/")!),
+      "1.4.0"
+    )
+    XCTAssertEqual(
+      AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/tag/v1.4.0-beta.1")!),
+      "1.4.0-beta.1"
+    )
+
+    XCTAssertNil(AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/latest")!))
+    XCTAssertNil(AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases")!))
+    XCTAssertNil(AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/tag/")!))
+    XCTAssertNil(AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/tag/v")!))
+    XCTAssertNil(AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin/releases/tag/v1.4.0/extra")!))
+    XCTAssertNil(AppUpdater.parseTagFromReleaseURL(URL(string: "https://github.com/tluo-github/haiyin")!))
+  }
+
+  func testMakeReleaseInfoByArchitecture() {
+    let armInfo = AppUpdater.makeReleaseInfo(version: "1.4.0", arch: "arm64")
+    XCTAssertEqual(armInfo.tagName, "v1.4.0")
+    XCTAssertEqual(armInfo.htmlURL?.absoluteString, "https://github.com/tluo-github/haiyin/releases/tag/v1.4.0")
+    XCTAssertNil(armInfo.body)
+    let armDmg = AppUpdater.pickAsset(assets: armInfo.assets, arch: "arm64")
+    XCTAssertEqual(armDmg?.name, "Haiyin-1.4.0-arm64.dmg")
+    XCTAssertEqual(
+      armDmg?.browserDownloadURL.absoluteString,
+      "https://github.com/tluo-github/haiyin/releases/download/v1.4.0/Haiyin-1.4.0-arm64.dmg"
+    )
+    let armSums = AppUpdater.pickChecksumAsset(assets: armInfo.assets)
+    XCTAssertEqual(armSums?.name, "SHA256SUMS.txt")
+    XCTAssertEqual(
+      armSums?.browserDownloadURL.absoluteString,
+      "https://github.com/tluo-github/haiyin/releases/download/v1.4.0/SHA256SUMS.txt"
+    )
+
+    let x86Info = AppUpdater.makeReleaseInfo(version: "v1.4.0", arch: "x86_64")
+    XCTAssertEqual(x86Info.tagName, "v1.4.0")
+    let x86Dmg = AppUpdater.pickAsset(assets: x86Info.assets, arch: "x86_64")
+    XCTAssertEqual(x86Dmg?.name, "Haiyin-1.4.0-x86_64.dmg")
+    XCTAssertEqual(
+      x86Dmg?.browserDownloadURL.absoluteString,
+      "https://github.com/tluo-github/haiyin/releases/download/v1.4.0/Haiyin-1.4.0-x86_64.dmg"
+    )
+    let x86Sums = AppUpdater.pickChecksumAsset(assets: x86Info.assets)
+    XCTAssertEqual(
+      x86Sums?.browserDownloadURL.absoluteString,
+      "https://github.com/tluo-github/haiyin/releases/download/v1.4.0/SHA256SUMS.txt"
+    )
+  }
+
+  func testAssetNotFoundErrorDescription() {
+    let err = AppUpdater.UpdateError.assetNotFound(
+      fileName: "Haiyin-1.4.0-arm64.dmg",
+      proxyNote: "代理设置：未配置（使用系统网络设置）"
+    )
+    XCTAssertTrue(err.localizedDescription.contains("找不到 Haiyin-1.4.0-arm64.dmg，Release 附件命名可能不对"))
+  }
+
   // MARK: - 代理字符串到 connectionProxyDictionary 映射
 
   func testProxyConfigurationMapping() {
