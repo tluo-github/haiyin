@@ -416,7 +416,7 @@ private struct ChatMessage: View {
                 .foregroundStyle(.tertiary)
             }
           }
-          .copyButtonPlate(.leading, spacing: 8, hasButton: !item.text.isEmpty, visible: hovering)
+          .copyButtonPlate(spacing: 8, hasButton: !item.text.isEmpty, visible: hovering)
           .padding(.trailing, 4)
         }
       }
@@ -430,26 +430,21 @@ private struct ChatMessage: View {
           .padding(.top, 1)
 
         VStack(alignment: .leading, spacing: 5) {
-          HStack(spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-              Text(MemberLabel.text(row.title, project: row.project))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-              if let roleLabel {
-                RoleTag(label: roleLabel, tint: visual.tint)
-              }
-              if let d = item.date {
-                Text(ChatTime.clock(d))
-                  .font(.system(size: 10.5).monospacedDigit())
-                  .foregroundStyle(.tertiary)
-              }
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(MemberLabel.text(row.title, project: row.project))
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+            if let roleLabel {
+              RoleTag(label: roleLabel, tint: visual.tint)
             }
-            if !item.text.isEmpty {
-              CopyMessageButton(text: item.text, visible: hovering)
+            if let d = item.date {
+              Text(ChatTime.clock(d))
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.tertiary)
             }
           }
-          .copyButtonPlate(.trailing, spacing: 6, hasButton: !item.text.isEmpty, visible: hovering)
+          .wallpaperPlate()
           .frame(maxWidth: .infinity, alignment: .leading)
 
           VStack(alignment: .leading, spacing: 8) {
@@ -465,6 +460,14 @@ private struct ChatMessage: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           .chatMessageCard()
+          .overlay(alignment: .topTrailing) {
+            if !item.text.isEmpty {
+              // 按钮自身上下各收了 2pt，顶部多给 2pt，看上去四边都是 6pt
+              CopyMessageButton(text: item.text, visible: hovering, idleStyle: .secondary)
+                .padding(.top, 8)
+                .padding(.trailing, 6)
+            }
+          }
           .contextMenu { copyMenu }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
