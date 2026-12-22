@@ -8,6 +8,7 @@ struct HaiyinApp: App {
   @State private var desk = Haiyin.shared
   @State private var collab = Collab.shared
   @State private var chats = ChatThreadsModel.shared
+  @State private var updater = AppUpdater.shared
 
   var body: some Scene {
     Window("海印", id: "main") {
@@ -22,6 +23,10 @@ struct HaiyinApp: App {
       CommandGroup(replacing: .newItem) {}
       CommandGroup(replacing: .appInfo) {
         Button("关于海印") { AboutPanel.show() }
+        Button("检查更新…") {
+          Task { await updater.check() }
+        }
+        .disabled(updater.isBusy)
       }
       // ⌘, 不再弹独立设置窗，而是在主窗口里切到「设置」页（对齐 ChatGPT 桌面版）
       CommandGroup(replacing: .appSettings) {

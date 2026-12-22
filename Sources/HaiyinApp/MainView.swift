@@ -379,6 +379,8 @@ struct MainView: View {
           desk.pane = .assistant
         case "workspaces", "projects":
           desk.pane = .projects
+        case "about":
+          AboutPanel.show()
         default: break
         }
       }
@@ -425,6 +427,10 @@ struct MainView: View {
             // 截图预览：只在内存里停用工具（disabled=codex,agy；disabled= 清空），不写 config.json
             let ids = opt.dropFirst(9).split(separator: ",").map(String.init)
             ConfigStore.shared.config.disabledTools = ids.sorted()
+          } else if opt == "about=on" {
+            AboutPanel.show()
+          } else if opt == "update=check" {
+            Task { await AppUpdater.shared.check() }
           } else if opt.hasPrefix("wp=") {
             // T159 背景图候选：wp=<图片路径>（wp=off 移除）、strength=<0.2…1>
             let v = String(opt.dropFirst(3))
