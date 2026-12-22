@@ -61,7 +61,7 @@ public struct StoredChatMessage: Codable, Equatable, Sendable {
   }
 }
 
-/// SQLite `session_files` 表缓存记录（文件级元数据 + 全量 token 汇总）
+/// SQLite `session_files` 表缓存记录（文件级元数据 + 全量 token 汇总 + 增量解析游标）
 public struct CachedSessionFile: Equatable, Hashable, Sendable {
   public var path: String
   public var tool: AITool
@@ -74,9 +74,14 @@ public struct CachedSessionFile: Equatable, Hashable, Sendable {
   public var outputTokens: Int
   public var cacheReadTokens: Int
   public var cacheWriteTokens: Int
+  public var cacheWrite5mTokens: Int
+  public var cacheWrite1hTokens: Int
+  public var reasoningTokens: Int
   public var turns: Int
   public var model: String?
   public var hasUsage: Bool
+  public var parsedOffset: UInt64
+  public var lastDedupeKey: String?
 
   public init(
     path: String,
@@ -90,9 +95,14 @@ public struct CachedSessionFile: Equatable, Hashable, Sendable {
     outputTokens: Int = 0,
     cacheReadTokens: Int = 0,
     cacheWriteTokens: Int = 0,
+    cacheWrite5mTokens: Int = 0,
+    cacheWrite1hTokens: Int = 0,
+    reasoningTokens: Int = 0,
     turns: Int = 0,
     model: String? = nil,
-    hasUsage: Bool = false
+    hasUsage: Bool = false,
+    parsedOffset: UInt64 = 0,
+    lastDedupeKey: String? = nil
   ) {
     self.path = path
     self.tool = tool
@@ -105,9 +115,14 @@ public struct CachedSessionFile: Equatable, Hashable, Sendable {
     self.outputTokens = outputTokens
     self.cacheReadTokens = cacheReadTokens
     self.cacheWriteTokens = cacheWriteTokens
+    self.cacheWrite5mTokens = cacheWrite5mTokens
+    self.cacheWrite1hTokens = cacheWrite1hTokens
+    self.reasoningTokens = reasoningTokens
     self.turns = turns
     self.model = model
     self.hasUsage = hasUsage
+    self.parsedOffset = parsedOffset
+    self.lastDedupeKey = lastDedupeKey
   }
 }
 
@@ -189,7 +204,7 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private var db: OpaquePointer?
   private var localWriteCounter: Int64 = 0
 
-  static let currentSchemaVersion = "5"
+  static let currentSchemaVersion = "6"
 
   private init(path: String) throws {
     self.path = path
@@ -285,7 +300,12 @@ public final class HaiyinDatabase: @unchecked Sendable {
         cache_write_tokens INTEGER NOT NULL DEFAULT 0,
         turns INTEGER NOT NULL DEFAULT 0,
         model TEXT,
-        has_usage INTEGER NOT NULL DEFAULT 0
+        has_usage INTEGER NOT NULL DEFAULT 0,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_5m_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+        parsed_offset INTEGER NOT NULL DEFAULT 0,
+        last_dedupe_key TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_session_files_tool_mtime ON session_files(tool, mtime);
 
@@ -359,7 +379,40 @@ public final class HaiyinDatabase: @unchecked Sendable {
       );
       CREATE INDEX IF NOT EXISTS idx_asks_project_status ON asks(project, status);
       """)
+    try migrateSessionFilesColumnsLocked()
     try setMetaLocked("schema_version", value: Self.currentSchemaVersion)
+  }
+
+  /// v6 迁移：`session_files` 补齐分项列与增量游标列，并令旧版缓存失效一次以重算补齐分项
+  private func migrateSessionFilesColumnsLocked() throws {
+    var existingCols = Set<String>()
+    if let stmt = try? prepareLocked("PRAGMA table_info(session_files);") {
+      defer { sqlite3_finalize(stmt) }
+      while sqlite3_step(stmt) == SQLITE_ROW {
+        if let name = columnString(stmt, index: 1) {
+          existingCols.insert(name)
+        }
+      }
+    }
+    let additions: [(String, String)] = [
+      ("reasoning_tokens", "INTEGER NOT NULL DEFAULT 0"),
+      ("cache_write_5m_tokens", "INTEGER NOT NULL DEFAULT 0"),
+      ("cache_write_1h_tokens", "INTEGER NOT NULL DEFAULT 0"),
+      ("parsed_offset", "INTEGER NOT NULL DEFAULT 0"),
+      ("last_dedupe_key", "TEXT"),
+    ]
+    for (col, ddl) in additions where !existingCols.contains(col) {
+      try execLocked("ALTER TABLE session_files ADD COLUMN \(col) \(ddl);")
+    }
+    // 旧 schema（< 6）的记录缺少新增分项和 parsed_offset，重置元数据让下次读取自然重算（保留 cwd）
+    if let prev = getMetaLocked("schema_version"), (Int(prev) ?? 0) < 6 {
+      try execLocked("""
+        UPDATE session_files
+        SET mtime = -1, size = 0, parsed_offset = 0, last_dedupe_key = NULL
+        WHERE subagent_sig != '__cwd_only__';
+        DELETE FROM session_daily_tokens;
+        """)
+    }
   }
 
   // MARK: - 底层执行辅助
@@ -757,7 +810,9 @@ public final class HaiyinDatabase: @unchecked Sendable {
     guard let stmt = try? prepareLocked("""
       SELECT path, tool, mtime, size, subagent_sig, cwd, session_id,
              input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-             turns, model, has_usage
+             turns, model, has_usage,
+             reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+             parsed_offset, last_dedupe_key
       FROM session_files
       WHERE path = ?1;
       """) else { return nil }
@@ -777,7 +832,9 @@ public final class HaiyinDatabase: @unchecked Sendable {
     let sql = """
       SELECT path, tool, mtime, size, subagent_sig, cwd, session_id,
              input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-             turns, model, has_usage
+             turns, model, has_usage,
+             reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+             parsed_offset, last_dedupe_key
       FROM session_files
       \(whereSql);
       """
@@ -807,8 +864,10 @@ public final class HaiyinDatabase: @unchecked Sendable {
         INSERT INTO session_files(
           path, tool, mtime, size, subagent_sig, cwd, session_id,
           input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-          turns, model, has_usage
-        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+          turns, model, has_usage,
+          reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+          parsed_offset, last_dedupe_key
+        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
         ON CONFLICT(path) DO UPDATE SET
           tool = excluded.tool,
           mtime = excluded.mtime,
@@ -822,7 +881,12 @@ public final class HaiyinDatabase: @unchecked Sendable {
           cache_write_tokens = excluded.cache_write_tokens,
           turns = excluded.turns,
           model = excluded.model,
-          has_usage = excluded.has_usage;
+          has_usage = excluded.has_usage,
+          reasoning_tokens = excluded.reasoning_tokens,
+          cache_write_5m_tokens = excluded.cache_write_5m_tokens,
+          cache_write_1h_tokens = excluded.cache_write_1h_tokens,
+          parsed_offset = excluded.parsed_offset,
+          last_dedupe_key = excluded.last_dedupe_key;
         """)
       defer { sqlite3_finalize(stmt) }
       sqlite3_bind_text(stmt, 1, file.path, -1, sqliteTransient)
@@ -839,6 +903,11 @@ public final class HaiyinDatabase: @unchecked Sendable {
       sqlite3_bind_int64(stmt, 12, Int64(file.turns))
       self.bindOptionalText(stmt, index: 13, value: file.model)
       sqlite3_bind_int64(stmt, 14, file.hasUsage ? 1 : 0)
+      sqlite3_bind_int64(stmt, 15, Int64(file.reasoningTokens))
+      sqlite3_bind_int64(stmt, 16, Int64(file.cacheWrite5mTokens))
+      sqlite3_bind_int64(stmt, 17, Int64(file.cacheWrite1hTokens))
+      sqlite3_bind_int64(stmt, 18, Int64(bitPattern: file.parsedOffset))
+      self.bindOptionalText(stmt, index: 19, value: file.lastDedupeKey)
       _ = sqlite3_step(stmt)
 
       let delStmt = try self.prepareLocked("DELETE FROM session_daily_tokens WHERE path = ?1;")
@@ -853,6 +922,89 @@ public final class HaiyinDatabase: @unchecked Sendable {
           """)
         defer { sqlite3_finalize(ins) }
         for row in daily {
+          sqlite3_reset(ins)
+          sqlite3_clear_bindings(ins)
+          sqlite3_bind_text(ins, 1, file.path, -1, sqliteTransient)
+          sqlite3_bind_text(ins, 2, row.day, -1, sqliteTransient)
+          sqlite3_bind_int64(ins, 3, Int64(row.inputTokens))
+          sqlite3_bind_int64(ins, 4, Int64(row.outputTokens))
+          sqlite3_bind_int64(ins, 5, Int64(row.cacheReadTokens))
+          sqlite3_bind_int64(ins, 6, Int64(row.cacheWriteTokens))
+          sqlite3_bind_int64(ins, 7, Int64(row.turns))
+          _ = sqlite3_step(ins)
+        }
+      }
+    }
+  }
+
+  /// 增量更新 `session_files` 并将新增按天切片累加进 `session_daily_tokens`（单事务原子提交）
+  public func upsertSessionFileIncremental(_ file: CachedSessionFile, dailyDelta: [SessionDailyTokenRow]) {
+    lock.lock()
+    defer { lock.unlock() }
+    try? inImmediateTransactionLocked {
+      let stmt = try self.prepareLocked("""
+        INSERT INTO session_files(
+          path, tool, mtime, size, subagent_sig, cwd, session_id,
+          input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+          turns, model, has_usage,
+          reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+          parsed_offset, last_dedupe_key
+        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+        ON CONFLICT(path) DO UPDATE SET
+          tool = excluded.tool,
+          mtime = excluded.mtime,
+          size = excluded.size,
+          subagent_sig = excluded.subagent_sig,
+          cwd = COALESCE(excluded.cwd, session_files.cwd),
+          session_id = COALESCE(excluded.session_id, session_files.session_id),
+          input_tokens = excluded.input_tokens,
+          output_tokens = excluded.output_tokens,
+          cache_read_tokens = excluded.cache_read_tokens,
+          cache_write_tokens = excluded.cache_write_tokens,
+          turns = excluded.turns,
+          model = COALESCE(excluded.model, session_files.model),
+          has_usage = excluded.has_usage,
+          reasoning_tokens = excluded.reasoning_tokens,
+          cache_write_5m_tokens = excluded.cache_write_5m_tokens,
+          cache_write_1h_tokens = excluded.cache_write_1h_tokens,
+          parsed_offset = excluded.parsed_offset,
+          last_dedupe_key = excluded.last_dedupe_key;
+        """)
+      defer { sqlite3_finalize(stmt) }
+      sqlite3_bind_text(stmt, 1, file.path, -1, sqliteTransient)
+      sqlite3_bind_text(stmt, 2, file.tool.rawValue, -1, sqliteTransient)
+      sqlite3_bind_double(stmt, 3, file.mtime)
+      sqlite3_bind_int64(stmt, 4, Int64(bitPattern: file.size))
+      sqlite3_bind_text(stmt, 5, file.subagentSig, -1, sqliteTransient)
+      self.bindOptionalText(stmt, index: 6, value: file.cwd)
+      self.bindOptionalText(stmt, index: 7, value: file.sessionId)
+      sqlite3_bind_int64(stmt, 8, Int64(file.inputTokens))
+      sqlite3_bind_int64(stmt, 9, Int64(file.outputTokens))
+      sqlite3_bind_int64(stmt, 10, Int64(file.cacheReadTokens))
+      sqlite3_bind_int64(stmt, 11, Int64(file.cacheWriteTokens))
+      sqlite3_bind_int64(stmt, 12, Int64(file.turns))
+      self.bindOptionalText(stmt, index: 13, value: file.model)
+      sqlite3_bind_int64(stmt, 14, file.hasUsage ? 1 : 0)
+      sqlite3_bind_int64(stmt, 15, Int64(file.reasoningTokens))
+      sqlite3_bind_int64(stmt, 16, Int64(file.cacheWrite5mTokens))
+      sqlite3_bind_int64(stmt, 17, Int64(file.cacheWrite1hTokens))
+      sqlite3_bind_int64(stmt, 18, Int64(bitPattern: file.parsedOffset))
+      self.bindOptionalText(stmt, index: 19, value: file.lastDedupeKey)
+      _ = sqlite3_step(stmt)
+
+      if !dailyDelta.isEmpty {
+        let ins = try self.prepareLocked("""
+          INSERT INTO session_daily_tokens(path, day, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns)
+          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+          ON CONFLICT(path, day) DO UPDATE SET
+            input_tokens = session_daily_tokens.input_tokens + excluded.input_tokens,
+            output_tokens = session_daily_tokens.output_tokens + excluded.output_tokens,
+            cache_read_tokens = session_daily_tokens.cache_read_tokens + excluded.cache_read_tokens,
+            cache_write_tokens = session_daily_tokens.cache_write_tokens + excluded.cache_write_tokens,
+            turns = session_daily_tokens.turns + excluded.turns;
+          """)
+        defer { sqlite3_finalize(ins) }
+        for row in dailyDelta {
           sqlite3_reset(ins)
           sqlite3_clear_bindings(ins)
           sqlite3_bind_text(ins, 1, file.path, -1, sqliteTransient)
@@ -943,9 +1095,14 @@ public final class HaiyinDatabase: @unchecked Sendable {
       outputTokens: Int(sqlite3_column_int64(stmt, 8)),
       cacheReadTokens: Int(sqlite3_column_int64(stmt, 9)),
       cacheWriteTokens: Int(sqlite3_column_int64(stmt, 10)),
+      cacheWrite5mTokens: Int(sqlite3_column_int64(stmt, 15)),
+      cacheWrite1hTokens: Int(sqlite3_column_int64(stmt, 16)),
+      reasoningTokens: Int(sqlite3_column_int64(stmt, 14)),
       turns: Int(sqlite3_column_int64(stmt, 11)),
       model: columnString(stmt, index: 12),
-      hasUsage: sqlite3_column_int64(stmt, 13) != 0
+      hasUsage: sqlite3_column_int64(stmt, 13) != 0,
+      parsedOffset: UInt64(bitPattern: sqlite3_column_int64(stmt, 17)),
+      lastDedupeKey: columnString(stmt, index: 18)
     )
   }
 

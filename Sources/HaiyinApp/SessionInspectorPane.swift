@@ -262,6 +262,12 @@ struct SessionInspectorPane: View {
           Rectangle().fill(DS.divider).frame(height: 1).padding(.vertical, 2)
           quotaBlock(quota)
         }
+
+        // Token 分项明细（有任意大于 0 的分项时显示）
+        if let st = stats, st.hasTokenBreakdown {
+          Rectangle().fill(DS.divider).frame(height: 1).padding(.vertical, 2)
+          tokenBlock(st)
+        }
       }
       .padding(11)
       .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(DS.surface))
@@ -294,13 +300,112 @@ struct SessionInspectorPane: View {
     .help(info.tooltip)
   }
 
+  private struct TokenBreakdownRow: Identifiable {
+    var id: String { label }
+    var label: String
+    var value: Int
+    var help: String?
+  }
+
+  private func tokenRows(for st: SessionStats) -> [TokenBreakdownRow] {
+    guard let u = st.tokenUsage else { return [] }
+    var rows: [TokenBreakdownRow] = []
+    if u.inputTokens > 0 {
+      rows.append(TokenBreakdownRow(label: "输入", value: u.inputTokens, help: nil))
+    }
+    if u.outputTokens > 0 {
+      rows.append(TokenBreakdownRow(label: "输出", value: u.outputTokens, help: nil))
+    }
+    if u.cacheReadTokens > 0 {
+      rows.append(TokenBreakdownRow(label: "缓存读", value: u.cacheReadTokens, help: nil))
+    }
+    if u.cacheWriteTokens > 0 {
+      rows.append(TokenBreakdownRow(label: "缓存写", value: u.cacheWriteTokens, help: cacheWriteTooltip(u)))
+    }
+    if u.reasoningTokens > 0 {
+      rows.append(TokenBreakdownRow(label: "推理", value: u.reasoningTokens, help: nil))
+    }
+    return rows
+  }
+
+  private func cacheWriteTooltip(_ u: SessionTokenUsage) -> String? {
+    guard u.cacheWrite5mTokens > 0 || u.cacheWrite1hTokens > 0 else { return nil }
+    return "5 分钟：\(SessionStats.formatTokens(u.cacheWrite5mTokens))\n1 小时：\(SessionStats.formatTokens(u.cacheWrite1hTokens))"
+  }
+
+  private func formatPercent(_ value: Int, total: Int) -> String? {
+    guard total > 0, value > 0 else { return nil }
+    let pct = Double(value) * 100.0 / Double(total)
+    if pct < 0.5 { return "<1%" }
+    return "\(Int(pct.rounded()))%"
+  }
+
+  private func tokenBlock(_ st: SessionStats) -> some View {
+    let rows = tokenRows(for: st)
+    let total = st.totalTokens
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline) {
+        Text("Token")
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(.secondary)
+        Spacer(minLength: 4)
+        Text(SessionStats.formatTokens(total))
+          .font(.system(size: 11, weight: .semibold).monospacedDigit())
+          .foregroundStyle(.primary)
+      }
+
+      VStack(alignment: .leading, spacing: 5) {
+        ForEach(rows) { item in
+          let rowView = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(item.label)
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            HStack(spacing: 3) {
+              Text(SessionStats.formatTokens(item.value))
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.primary)
+              if let pct = formatPercent(item.value, total: total) {
+                Text("· \(pct)")
+                  .font(.system(size: 10.5).monospacedDigit())
+                  .foregroundStyle(.secondary)
+              }
+            }
+          }
+          .contentShape(Rectangle())
+
+          if let tip = item.help {
+            rowView.help(tip)
+          } else {
+            rowView
+          }
+        }
+      }
+    }
+  }
+
   private func tokenTooltip(_ st: SessionStats) -> String {
     var lines: [String] = []
     if let m = st.model { lines.append("模型：\(m)") }
     if st.contextTokens > 0 { lines.append("当前上下文：\(SessionStats.formatTokens(st.contextTokens)) tokens") }
-    if st.totalInputTokens > 0 { lines.append("累计输入：\(SessionStats.formatTokens(st.totalInputTokens)) tokens") }
-    if st.totalCacheRead > 0 { lines.append("缓存命中：\(SessionStats.formatTokens(st.totalCacheRead)) tokens") }
-    if st.totalOutputTokens > 0 { lines.append("累计输出：\(SessionStats.formatTokens(st.totalOutputTokens)) tokens") }
+    if let u = st.tokenUsage {
+      if u.inputTokens > 0 { lines.append("输入：\(SessionStats.formatTokens(u.inputTokens)) tokens") }
+      if u.outputTokens > 0 { lines.append("输出：\(SessionStats.formatTokens(u.outputTokens)) tokens") }
+      if u.cacheReadTokens > 0 { lines.append("缓存读：\(SessionStats.formatTokens(u.cacheReadTokens)) tokens") }
+      if u.cacheWriteTokens > 0 {
+        var line = "缓存写：\(SessionStats.formatTokens(u.cacheWriteTokens)) tokens"
+        var parts: [String] = []
+        if u.cacheWrite5mTokens > 0 { parts.append("5 分钟 \(SessionStats.formatTokens(u.cacheWrite5mTokens))") }
+        if u.cacheWrite1hTokens > 0 { parts.append("1 小时 \(SessionStats.formatTokens(u.cacheWrite1hTokens))") }
+        if !parts.isEmpty { line += "（\(parts.joined(separator: " / "))）" }
+        lines.append(line)
+      }
+      if u.reasoningTokens > 0 { lines.append("推理：\(SessionStats.formatTokens(u.reasoningTokens)) tokens") }
+    } else {
+      if st.totalInputTokens > 0 { lines.append("累计输入：\(SessionStats.formatTokens(st.totalInputTokens)) tokens") }
+      if st.totalCacheRead > 0 { lines.append("缓存命中：\(SessionStats.formatTokens(st.totalCacheRead)) tokens") }
+      if st.totalOutputTokens > 0 { lines.append("累计输出：\(SessionStats.formatTokens(st.totalOutputTokens)) tokens") }
+    }
     if st.totalTokens > 0 { lines.append("累计总计：\(SessionStats.formatTokens(st.totalTokens)) tokens") }
     return lines.joined(separator: "\n")
   }
