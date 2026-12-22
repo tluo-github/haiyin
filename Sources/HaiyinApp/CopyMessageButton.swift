@@ -3,12 +3,14 @@ import SwiftUI
 
 /// 会话消息的「复制」小按钮：点一下复制整条 Markdown 原文，图标变对勾约 1.2 秒后复原。
 /// 显隐由调用方传 `visible` 控制，只改透明度、不改布局。
-/// 自己不垫底板：AI 回复里盖在正文卡片右上角，用户气泡里由所在那行的 plate 托住（见 `copyButtonPlate`）。
+/// AI 回复里放在头部行最右端，`plated` 自带底板；用户气泡里由所在那行的 plate 托住（见 `copyButtonPlate`）。
 struct CopyMessageButton: View {
   var text: String
   var visible: Bool
   /// 鼠标没停在按钮上时的图标颜色
   var idleStyle: HierarchicalShapeStyle = .tertiary
+  /// 设了背景图时自己垫一块底板，随按钮一起显隐
+  var plated = false
   static let width: CGFloat = 20
   @State private var copied = false
   @State private var hovering = false
@@ -42,6 +44,9 @@ struct CopyMessageButton: View {
     .onHoverAlways { hovering = $0 }
     // 上下各收 2pt，免得 18pt 高的按钮把所在那行撑高
     .padding(.vertical, -2)
+    .background {
+      if plated { Color.clear.wallpaperPlate() }
+    }
     .opacity(shown ? 1 : 0)
     .allowsHitTesting(shown)
     .animation(.easeInOut(duration: 0.12), value: shown)
