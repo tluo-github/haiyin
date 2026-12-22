@@ -1,0 +1,144 @@
+import Foundation
+import Observation
+
+/// T176：输入框回车后立刻显示的「待送达」消息，真实消息进会话文件后移除
+struct PendingSend: Identifiable, Equatable {
+  enum Status: Equatable {
+    case sending
+    case delivered
+    case queued
+    case failed(String)
+  }
+
+  var id = UUID()
+  var memberId: String
+  var text: String
+  var attachments: [String] = []
+  var sentAt = Date()
+  var status: Status = .sending
+  /// 确认送达的时间，60 秒兜底移除从这里算
+  var deliveredAt: Date?
+}
+
+/// 待送达列表：只在内存里，按成员 ID 存，切会话不丢，App 重启丢失
+@MainActor
+@Observable
+final class PendingSendStore {
+  static let shared = PendingSendStore()
+
+  /// 会话文件时间允许比发送时间早这么多
+  nonisolated static let clockSlack: TimeInterval = 5
+  nonisolated static let deliveredTimeout: TimeInterval = 60
+  nonisolated static let matchPrefixLength = 40
+
+  private var pending: [String: [PendingSend]] = [:]
+  /// 点了「重新编辑」、等输入框取走的内容
+  private(set) var editRequests: [String: PendingSend] = [:]
+  /// 已经对应过待送达的真实消息：连发两条相同内容时，后一条不会误对到前一条
+  @ObservationIgnored private var consumed: [String: Set<String>] = [:]
+  /// 每个成员最后一次发送：连续发时排队执行，保证顺序、不会同时往一个终端投
+  @ObservationIgnored private var tails: [String: Task<Void, Never>] = [:]
+
+  func list(_ memberId: String) -> [PendingSend] { pending[memberId] ?? [] }
+
+  func add(_ send: PendingSend) {
+    pending[send.memberId, default: []].append(send)
+  }
+
+  func update(_ id: UUID, memberId: String, status: PendingSend.Status, now: Date = Date()) {
+    guard let i = pending[memberId]?.firstIndex(where: { $0.id == id }) else { return }
+    pending[memberId]?[i].status = status
+    guard status == .delivered else { return }
+    pending[memberId]?[i].deliveredAt = now
+    // 会话没有新内容时不会触发对应，到点自己清
+    Task { [weak self] in
+      try? await Task.sleep(for: .seconds(Self.deliveredTimeout))
+      self?.remove(id, memberId: memberId)
+    }
+  }
+
+  func remove(_ id: UUID, memberId: String) {
+    guard pending[memberId]?.contains(where: { $0.id == id }) == true else { return }
+    pending[memberId]?.removeAll { $0.id == id }
+  }
+
+  /// 立刻加进列表，后台按顺序发送并更新状态
+  func submit(memberId: String, text: String, attachments: [String]) {
+    let item = PendingSend(memberId: memberId, text: text, attachments: attachments)
+    add(item)
+    let previous = tails[memberId]
+    tails[memberId] = Task {
+      await previous?.value
+      let body = ComposerImages.compose(text: text, attachments: attachments)
+      let status: PendingSend.Status = switch await DirectSendRunner.send(memberId: memberId, text: body) {
+      case .delivered: .delivered
+      case .queued: .queued
+      case .failed(let msg): .failed(msg)
+      }
+      update(item.id, memberId: memberId, status: status)
+    }
+  }
+
+  // MARK: 重新编辑
+
+  func requestEdit(_ send: PendingSend) {
+    remove(send.id, memberId: send.memberId)
+    editRequests[send.memberId] = send
+  }
+
+  func takeEditRequest(_ memberId: String) -> PendingSend? {
+    editRequests.removeValue(forKey: memberId)
+  }
+
+  // MARK: 与真实消息对应
+
+  /// 移除已对上或已超时的待送达，返回移除的 id
+  @discardableResult
+  func reconcile(memberId: String, items: [TimelineItem], now: Date = Date()) -> [UUID] {
+    let sends = list(memberId)
+    guard !sends.isEmpty else { return [] }
+    let result = Self.match(sends, items: items, consumed: consumed[memberId] ?? [], now: now)
+    consumed[memberId, default: []].formUnion(result.consumed)
+    if !result.removed.isEmpty {
+      pending[memberId]?.removeAll { result.removed.contains($0.id) }
+    }
+    return result.removed
+  }
+
+  /// 纯逻辑：按发送顺序逐条找对应的真实用户消息，一条真实消息只对应一条待送达
+  nonisolated static func match(
+    _ sends: [PendingSend], items: [TimelineItem], consumed: Set<String>, now: Date
+  ) -> (removed: [UUID], consumed: Set<String>) {
+    var used = consumed
+    var removed: [UUID] = []
+    let users = items.compactMap { item -> (key: String, date: Date, text: String)? in
+      guard item.role == .user, let date = item.date else { return nil }
+      return ("\(item.id)|\(date.timeIntervalSince1970)", date, squash(item.text))
+    }
+    for send in sends {
+      let needle = String(squash(send.text).prefix(matchPrefixLength))
+      let earliest = send.sentAt.addingTimeInterval(-clockSlack)
+      let hit = users.first { user in
+        guard user.date >= earliest, !used.contains(user.key) else { return false }
+        if needle.isEmpty {
+          // 只有图片：对第一条；发送失败的不能这样猜，否则会丢掉没发出去的图
+          if case .failed = send.status { return false }
+          return true
+        }
+        return user.text.contains(needle)
+      }
+      if let hit {
+        used.insert(hit.key)
+        removed.append(send.id)
+      } else if send.status == .delivered,
+                now.timeIntervalSince(send.deliveredAt ?? send.sentAt) >= deliveredTimeout {
+        removed.append(send.id)
+      }
+    }
+    return (removed, used.subtracting(consumed))
+  }
+
+  nonisolated private static func squash(_ text: String) -> String {
+    text.filter { !$0.isWhitespace }
+  }
+}
