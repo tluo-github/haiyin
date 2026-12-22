@@ -519,6 +519,21 @@ struct MainView: View {
             }
           } else if opt == "l-archived=open" || opt == "l-archived=closed" {
             UserDefaults.standard.set(opt == "l-archived=open", forKey: "previewArchivedExpanded")
+          } else if opt.hasPrefix("offline=") {
+            // 截图预览：展开指定工作区的「已结束（N）」折叠段（如 offline=haiyin、offline=off）
+            let target = String(opt.dropFirst(8))
+            if target == "off" || target.isEmpty {
+              UserDefaults.standard.set("off", forKey: "previewOfflineExpanded")
+            } else {
+              for proj in target.split(separator: ",").map(String.init) where !proj.isEmpty {
+                collab.collapsedProjects.remove(proj)
+              }
+              UserDefaults.standard.set(target, forKey: "previewOfflineExpanded")
+            }
+          } else if opt.hasPrefix("uncollapse=") {
+            for proj in opt.dropFirst(11).split(separator: ",").map(String.init) where !proj.isEmpty {
+              collab.collapsedProjects.remove(proj)
+            }
           } else if opt.hasPrefix("inspector-tab=") {
             let t = String(opt.dropFirst(14))
             switch t {
