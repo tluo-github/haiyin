@@ -1240,6 +1240,7 @@ public enum HaiyinCoordinator {
   }
 
   /// 回车后通过 hooks 事件流确认这条消息真的提交了（Claude/Codex 认 `UserPromptSubmit`，agy 认 `PreInvocation`）：
+  /// - 斜杠命令（如 `/clear`、`/compact`）不触发提交事件且不补按回车，另走 `confirmSlashDelivery`；
   /// - 约 3 秒没收到任何新 hook 事件，就补按一次回车，最多补两次；
   /// - 收到该分屏的其他新 hook 事件但还没对上这条指纹：不再补回车，最多等 12 秒；
   /// - 未接入 hooks 的会话不补按回车（避免误点启动弹窗或 Codex `/hooks` 信任确认框）；
@@ -1255,6 +1256,16 @@ public enum HaiyinCoordinator {
   ) -> DeliveryReport {
     guard probe.canVerify else {
       return DeliveryReport(target: target.name, delivered: true, state: state, note: "对方不是 AI 会话，没法核对")
+    }
+
+    if DeliveryProbe.isSlashCommand(line) {
+      return confirmSlashDelivery(
+        target: target,
+        line: line,
+        probe: &probe,
+        state: state,
+        deadline: deadline
+      )
     }
 
     let fingerprint = DeliveryProbe.fingerprint(of: line)
@@ -1335,6 +1346,36 @@ public enum HaiyinCoordinator {
         state: state,
         error: "消息停在输入框（补按了 \(enterRetries) 次回车仍没收到 hook 提交事件），请到 iTerm 按回车"
       )
+    }
+  }
+
+  /// 斜杠命令投递确认：不补按回车（免得误选命令菜单）；
+  /// `/clear`、`/new`、`/reset` 认同分屏 `SessionStart`，其他斜杠命令认同分屏任意新 hook 事件；
+  /// 12 秒内（且不超过总时限）没收到任何确认事件也按「已投递（未核对）」处理，不报失败。
+  static func confirmSlashDelivery(
+    target: AgentPresence,
+    line: String,
+    probe: inout DeliveryProbe,
+    state: SessionState,
+    deadline: Date,
+    waitLimit: TimeInterval = 12,
+    pollInterval: TimeInterval = 0.25
+  ) -> DeliveryReport {
+    let slashDeadline = min(Date().addingTimeInterval(waitLimit), deadline)
+    while true {
+      if probe.checkSlash(command: line) == .found {
+        return DeliveryReport(target: target.name, delivered: true, state: state)
+      }
+      let remaining = slashDeadline.timeIntervalSinceNow
+      if remaining <= 0 {
+        return DeliveryReport(
+          target: target.name,
+          delivered: true,
+          state: state,
+          note: "斜杠命令不触发提交事件，已按回车，未核对"
+        )
+      }
+      Thread.sleep(forTimeInterval: min(pollInterval, remaining))
     }
   }
 

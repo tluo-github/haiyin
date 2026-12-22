@@ -37,6 +37,38 @@ public struct DeliveryProbe {
     String(normalize(line).prefix(40))
   }
 
+  /// 会触发重置并重新 `SessionStart` 的斜杠命令名（小写、不含前导 `/`）
+  static let resetSlashCommands: Set<String> = ["clear", "new", "reset"]
+
+  /// 提取单行斜杠命令的命令名（小写、不含前导 `/`）；非斜杠命令返回 nil。
+  /// 整段 trim 后必须以 `/` 开头、只有一行、首词非空且不再含 `/`（排除单发附件路径与 `//` 注释）。
+  public static func slashCommandName(_ line: String) -> String? {
+    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.hasPrefix("/"), !trimmed.contains(where: \.isNewline) else { return nil }
+    let name = trimmed.dropFirst().prefix(while: { !$0.isWhitespace })
+    guard !name.isEmpty, !name.contains("/") else { return nil }
+    return String(name).lowercased()
+  }
+
+  /// 判断发送文本是否为单行、不带附件的斜杠命令（如 `/clear`、`/compact 保留要点`）
+  public static func isSlashCommand(_ line: String) -> Bool {
+    slashCommandName(line) != nil
+  }
+
+  /// 判断某条 hook 事件是否确认了指定斜杠命令的投递：
+  /// - `/clear`、`/new`、`/reset` 认同分屏 `SessionStart`（记录了 `sessionSource` 时要求为 `clear`，未记录则只认事件名）；
+  /// - 其他斜杠命令收到同分屏任意新 hook 事件即视为已投递。
+  static func matchesSlashEvent(commandName: String, line: HookEventLine) -> Bool {
+    if resetSlashCommands.contains(commandName) {
+      guard line.event == "SessionStart" else { return false }
+      if let src = line.sessionSource?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !src.isEmpty {
+        return src == "clear"
+      }
+      return true
+    }
+    return true
+  }
+
   /// 判断某条 hook 事件是否属于「对方已接收用户提示词」事件
   static func isPromptSubmitEvent(tool: AITool, event: String) -> Bool {
     switch tool {
@@ -63,6 +95,26 @@ public struct DeliveryProbe {
         if Self.isPromptSubmitEvent(tool: line.tool, event: line.event),
            let prompt = line.lastPrompt,
            Self.normalize(prompt).contains(needle) {
+          return .found
+        }
+        changed = true
+      }
+    }
+    return changed ? .changed : .unchanged
+  }
+
+  /// 斜杠命令投递核对：不依赖 `UserPromptSubmit` / `PreInvocation`。
+  mutating func checkSlash(command: String, now: Date = Date()) -> Outcome {
+    guard canVerify, let name = Self.slashCommandName(command) else { return .unchanged }
+    var changed = false
+
+    for path in Self.eventFilesToScan(since: startDate, now: now, hooksDir: hooksDir) {
+      let from = offsets[path] ?? 0
+      let (lines, newOffset) = Self.readNewLines(of: path, from: from)
+      offsets[path] = newOffset
+      for line in lines {
+        guard line.nested != true, line.paneId == paneId, line.tool == tool else { continue }
+        if Self.matchesSlashEvent(commandName: name, line: line) {
           return .found
         }
         changed = true
