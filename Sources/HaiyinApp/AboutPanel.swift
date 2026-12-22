@@ -12,6 +12,7 @@ enum AboutPanel {
       return
     }
     let host = NSHostingController(rootView: AboutView().modifier(Themed()))
+    host.sizingOptions = [.intrinsicContentSize]
     let w = NSWindow(contentViewController: host)
     w.title = "关于海印"
     w.styleMask = [.titled, .closable, .fullSizeContentView]
@@ -27,6 +28,8 @@ enum AboutPanel {
 }
 
 private struct AboutView: View {
+  @State private var updater = AppUpdater.shared
+
   private var version: String {
     let info = Bundle.main.infoDictionary
     let v = info?["CFBundleShortVersionString"] as? String ?? "—"
@@ -52,6 +55,9 @@ private struct AboutView: View {
         .font(.system(size: 11))
         .foregroundStyle(.tertiary)
         .padding(.top, 4)
+
+      updateSection
+        .padding(.top, 10)
 
       Rectangle()
         .fill(Color.secondary.opacity(0.18))
@@ -88,5 +94,56 @@ private struct AboutView: View {
     }
     .frame(width: 360)
     .background(DS.canvas)
+  }
+
+  @ViewBuilder
+  private var updateSection: some View {
+    VStack(spacing: 6) {
+      Button {
+        Task { await updater.check() }
+      } label: {
+        Text("检查更新")
+          .font(.system(size: 11.5))
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(updater.isBusy)
+
+      if case .downloading(let progress) = updater.phase {
+        VStack(spacing: 4) {
+          if let progress {
+            ProgressView(value: progress)
+              .progressViewStyle(.linear)
+              .frame(width: 180)
+          } else {
+            ProgressView()
+              .controlSize(.mini)
+          }
+          if let text = updater.statusText {
+            Text(text)
+              .font(.system(size: 10.5))
+              .foregroundStyle(.secondary)
+          }
+        }
+      } else if let text = updater.statusText {
+        HStack(spacing: 5) {
+          if updater.isBusy {
+            ProgressView()
+              .controlSize(.mini)
+          }
+          Text(text)
+            .font(.system(size: 10.5))
+            .foregroundStyle(isFailedPhase ? DS.stateError : Color.secondary)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+        }
+        .padding(.horizontal, 24)
+      }
+    }
+  }
+
+  private var isFailedPhase: Bool {
+    if case .failed = updater.phase { return true }
+    return false
   }
 }

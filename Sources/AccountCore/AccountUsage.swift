@@ -192,10 +192,10 @@ enum AccountUsageHTTP {
   static func send(_ req: URLRequest, profile: String, attempts: AccountUsageAttempts) throws
     -> (Data?, Int, String?, AccountUsageRateLimit?) {
     let proxy = AccountConfig.effectiveProxy()
-    let config = configuration(proxy: proxy)
+    let config = AccountUsage.configuration(proxy: proxy)
     var (data, response, error) = try request(req, configuration: config, profile: profile, attempts: attempts)
     if error != nil, response?.statusCode != 429, config.connectionProxyDictionary != nil {
-      (data, response, error) = try request(req, configuration: configuration(proxy: ""), profile: profile, attempts: attempts)
+      (data, response, error) = try request(req, configuration: AccountUsage.configuration(proxy: ""), profile: profile, attempts: attempts)
     }
     let code = response?.statusCode ?? 0
     if code == 429 { return (data, code, nil, AccountUsageRateLimit(response?.value(forHTTPHeaderField: "Retry-After"))) }
@@ -220,11 +220,15 @@ enum AccountUsageHTTP {
     done.wait()
     return (result.0, result.1 as? HTTPURLResponse, result.2)
   }
+}
 
-  private static func configuration(proxy: String) -> URLSessionConfiguration {
+extension AccountUsage {
+  /// 构造带代理设置的 URLSessionConfiguration（支持 http/https/socks；proxy 为空时走系统网络设置）
+  public static func configuration(proxy: String) -> URLSessionConfiguration {
     let cfg = URLSessionConfiguration.ephemeral
     cfg.timeoutIntervalForRequest = 20
-    if let url = URL(string: proxy), let host = url.host, let scheme = url.scheme?.lowercased() {
+    let trimmed = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let url = URL(string: trimmed), let host = url.host, let scheme = url.scheme?.lowercased() {
       let port = url.port ?? (scheme.hasPrefix("socks") ? 1080 : 8080)
       if scheme.hasPrefix("socks") {
         cfg.connectionProxyDictionary = [
