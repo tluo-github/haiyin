@@ -410,6 +410,11 @@ extension View {
   func onHoverAlways(onMouseDown: (() -> Void)? = nil, perform action: @escaping (Bool) -> Void) -> some View {
     background(HoverTrackingView(onHover: action, onMouseDown: onMouseDown))
   }
+
+  /// 同 onHoverAlways，但跟踪视图盖在内容之上：内容里有 NSTextView 等 AppKit 子视图时用这个。不拦截点击、拖选和光标
+  func onHoverAlwaysOverlay(perform action: @escaping (Bool) -> Void) -> some View {
+    overlay(HoverTrackingView(onHover: action, onMouseDown: nil).allowsHitTesting(false))
+  }
 }
 
 extension View {
