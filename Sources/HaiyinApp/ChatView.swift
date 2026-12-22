@@ -358,6 +358,7 @@ private struct ChatMessage: View {
   @State private var expanded = false
   @State private var toolsExpanded = false
   @State private var replyHintExpanded = false
+  @State private var hovering = false
 
   var body: some View {
     switch item.role {
@@ -407,18 +408,19 @@ private struct ChatMessage: View {
         if item.date != nil || !item.text.isEmpty {
           HStack(spacing: 8) {
             if !item.text.isEmpty {
-              CopyMessageButton(text: item.text)
+              CopyMessageButton(text: item.text, visible: hovering)
             }
             if let d = item.date {
               Text(ChatTime.clock(d))
                 .font(.system(size: 10.5).monospacedDigit())
                 .foregroundStyle(.tertiary)
-                .wallpaperPlate()
             }
           }
+          .copyButtonPlate(.leading, spacing: 8, hasButton: !item.text.isEmpty, visible: hovering)
           .padding(.trailing, 4)
         }
       }
+      .onHoverAlwaysOverlay { hovering = $0 }
       .frame(maxWidth: .infinity, alignment: .trailing)
 
     case .reply:
@@ -428,28 +430,27 @@ private struct ChatMessage: View {
           .padding(.top, 1)
 
         VStack(alignment: .leading, spacing: 5) {
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(MemberLabel.text(row.title, project: row.project))
-              .font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(.primary)
-              .lineLimit(1)
-            if let roleLabel {
-              RoleTag(label: roleLabel, tint: visual.tint)
+          HStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+              Text(MemberLabel.text(row.title, project: row.project))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+              if let roleLabel {
+                RoleTag(label: roleLabel, tint: visual.tint)
+              }
+              if let d = item.date {
+                Text(ChatTime.clock(d))
+                  .font(.system(size: 10.5).monospacedDigit())
+                  .foregroundStyle(.tertiary)
+              }
             }
-            if let d = item.date {
-              Text(ChatTime.clock(d))
-                .font(.system(size: 10.5).monospacedDigit())
-                .foregroundStyle(.tertiary)
-            }
-          }
-          .wallpaperPlate()
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .overlay(alignment: .trailing) {
             if !item.text.isEmpty {
-              CopyMessageButton(text: item.text)
-                .padding(.trailing, 4)
+              CopyMessageButton(text: item.text, visible: hovering)
             }
           }
+          .copyButtonPlate(.trailing, spacing: 6, hasButton: !item.text.isEmpty, visible: hovering)
+          .frame(maxWidth: .infinity, alignment: .leading)
 
           VStack(alignment: .leading, spacing: 8) {
             if !item.text.isEmpty {
@@ -469,6 +470,7 @@ private struct ChatMessage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
+      .onHoverAlwaysOverlay { hovering = $0 }
 
     case .thinking:
       ThinkingBlockView(
