@@ -739,6 +739,8 @@ struct TimelineItem: Identifiable, Hashable {
   var isLatestTools = false
   /// 是否为当前时间线里最新的一段思考过程（供 `.working` 或末尾展示时默认展开）
   var isLatestThinking = false
+  /// 是否来自 Claude 中途插话（attachment/queued_command），用于同内容普通 user 去重
+  var fromQueuedCommand = false
 }
 
 /// 会话中出现或产出的 Markdown 文档
@@ -1009,7 +1011,8 @@ enum SessionReader {
       activeCallIndex = [:]
     }
 
-    func add(_ role: TimelineItem.Role, _ text: String, _ date: Date?, images: [String] = []) {
+    func add(_ role: TimelineItem.Role, _ text: String, _ date: Date?, images: [String] = [],
+             fromQueuedCommand: Bool = false) {
       let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
       let imgs = dedupExistingImages(images)
       let docs = dedupExistingDocs(extractDocPaths(in: t, baseDirs: baseDirs))
@@ -1030,31 +1033,40 @@ enum SessionReader {
           items[items.count - 1].docs = merged
         }
       } else {
-        items.append(TimelineItem(id: (last?.id ?? 0) + items.count, role: role, text: t, date: date, images: imgs, docs: docs))
+        items.append(TimelineItem(
+          id: (last?.id ?? 0) + items.count,
+          role: role,
+          text: t,
+          date: date,
+          images: imgs,
+          docs: docs,
+          fromQueuedCommand: fromQueuedCommand
+        ))
       }
     }
 
     /// 附属记录的第 i 段对应消息里第 i 张图：原图还在就换掉那张缓存图，不在就留着缓存图
     func attachImageSources(_ sources: [String]) {
       guard !sources.isEmpty, let idx = items.lastIndex(where: { $0.role == .user }) else { return }
-      var images = items[idx].images
-      let cached = images.filter(SessionImageCache.contains)
-      var attached = false
-      for (i, source) in sources.enumerated() {
-        guard let path = dedupExistingImages([source]).first else { continue }
-        attached = true
-        let slot = i < cached.count ? images.firstIndex(of: cached[i]) : nil
-        if images.contains(path) {
-          if let slot { images.remove(at: slot) }
-        } else if let slot {
-          images[slot] = path
-        } else {
-          images.append(path)
+      let merged = mergeImageSources(text: items[idx].text, images: items[idx].images, sources: sources)
+      guard merged.attached else { return }
+      items[idx].images = merged.images
+      items[idx].text = merged.text
+    }
+
+    /// 同一条插话如果之后又以普通 type:user 出现，按正文 + 时间 5 秒内去重，只留一条
+    func consumeDuplicateQueuedCommand(text: String, images: [String], date: Date?) -> Bool {
+      guard let date else { return false }
+      for idx in stride(from: items.count - 1, through: 0, by: -1) {
+        let item = items[idx]
+        guard item.role == .user, item.fromQueuedCommand, let prevDate = item.date else { continue }
+        guard abs(date.timeIntervalSince(prevDate)) <= 5 else { continue }
+        if item.text == text, (!text.isEmpty || (!images.isEmpty && !item.images.isEmpty)) {
+          items[idx].fromQueuedCommand = false
+          return true
         }
       }
-      guard attached else { return }
-      items[idx].images = images
-      items[idx].text = stripImagePlaceholders(items[idx].text)
+      return false
     }
 
     func tool(_ name: String, rawArgs: Any?, _ date: Date?, callId: String? = nil, initialStatus: ToolStatus = .pending) -> Int {
@@ -1186,6 +1198,14 @@ enum SessionReader {
 
     default: // Claude Code
       for line in lines {
+        if line.contains("\"queued_command\""),
+           let o = FileTail.json(line),
+           (o["type"] as? String) == "attachment" {
+          if let q = queuedCommandMessage(o) {
+            add(.user, q.text, q.date, images: q.images, fromQueuedCommand: true)
+          }
+          continue
+        }
         guard line.contains("\"message\""), let o = FileTail.json(line),
               let msg = o["message"] as? [String: Any] else { continue }
         if (o["isMeta"] as? Bool) == true {
@@ -1213,7 +1233,11 @@ enum SessionReader {
           let parsed = userMessage(msg["content"])
           if parsed.text != nil || !parsed.images.isEmpty {
             let date = ISO.date(o["timestamp"] as? String)
-            add(.user, parsed.text ?? "", date, images: parsed.images)
+            let text = (parsed.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if consumeDuplicateQueuedCommand(text: text, images: parsed.images, date: date) {
+              continue
+            }
+            add(.user, text, date, images: parsed.images)
           }
         case "assistant":
           let blocks = (msg["content"] as? [[String: Any]]) ?? []
@@ -1464,6 +1488,52 @@ enum SessionReader {
   private static func stripImagePlaceholders(_ text: String) -> String {
     text.replacingOccurrences(of: #"\[Image #\d+\] ?"#, with: "", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// 按顺序用本地原图路径替换对应的 base64 缓存图（原图不存在就留缓存图，已存在则去重）
+  private static func mergeImageSources(
+    text: String, images: [String], sources: [String]
+  ) -> (text: String, images: [String], attached: Bool) {
+    var images = images
+    let cached = images.filter(SessionImageCache.contains)
+    var attached = false
+    for (i, source) in sources.enumerated() {
+      guard let path = dedupExistingImages([source]).first else { continue }
+      attached = true
+      let slot = i < cached.count ? images.firstIndex(of: cached[i]) : nil
+      if images.contains(path) {
+        if let slot { images.remove(at: slot) }
+      } else if let slot {
+        images[slot] = path
+      } else {
+        images.append(path)
+      }
+    }
+    guard attached else { return (text, images, false) }
+    return (stripImagePlaceholders(text), images, true)
+  }
+
+  /// 解析 Claude 中途插话（attachment/queued_command），仅保留人工 prompt
+  private static func queuedCommandMessage(_ o: [String: Any]) -> (text: String, images: [String], date: Date?)? {
+    guard (o["type"] as? String) == "attachment",
+          let att = o["attachment"] as? [String: Any],
+          (att["type"] as? String) == "queued_command",
+          (att["commandMode"] as? String) == "prompt",
+          let origin = att["origin"] as? [String: Any],
+          (origin["kind"] as? String) == "human" else { return nil }
+    let parsed = userMessage(att["prompt"])
+    var text = parsed.text ?? ""
+    var images = dedupExistingImages(parsed.images)
+    if let inlined = att["inlinedImagePaths"] as? [String], !inlined.isEmpty {
+      let merged = mergeImageSources(text: text, images: images, sources: inlined)
+      if merged.attached {
+        text = merged.text
+        images = merged.images
+      }
+    }
+    guard !text.isEmpty || !images.isEmpty else { return nil }
+    let date = ISO.date((o["timestamp"] as? String) ?? (att["timestamp"] as? String))
+    return (text, images, date)
   }
 
   private static func userMessage(_ content: Any?) -> (text: String?, images: [String]) {
