@@ -7,3 +7,4 @@
 - 2026-12-20 · v1.2.2 · ~/Documents/安装包/海印/1.2.2/ · 开会话统一可选本地模型与 API；主账号退出登录与 AI 工具停用；窗口背景图；修两个过时单测
 - 2026-12-21 · v1.2.3 · https://github.com/tluo-github/haiyin/releases/tag/v1.2.3 · 会话页输入框（经 haiyin send，支持粘贴/拖入图片）、底栏步骤清单、消息复制按钮常驻、正文跨段落拖选
 - 2026-12-22 · v1.3.0 · https://github.com/tluo-github/haiyin/releases/tag/v1.3.0 · 会话页改版（去头像卡片、一行会话头、输入框上方「正在」条含命令/计时/token）、左栏单行、中途插话与图片显示、排队立即发送、修斜杠命令误报失败
+- 2026-12-22 · v1.4.0（构建号 11） · https://github.com/tluo-github/haiyin/releases/tag/v1.4.0 · `~/Documents/安装包/海印/1.4.0/海印-1.4.0-{arm64,x86_64}.dmg` · 新增手动检查更新（GitHub Releases、默认走代理、SHA-256/团队 ID/公证校验后替换重启）、会话右栏 Token 分项明细（SQLite 增量、库版本 6）、表格撑满换行、左栏只显示在线与加载更多 5 条，分架构签名公证并钉票
