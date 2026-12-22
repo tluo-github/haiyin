@@ -12,6 +12,12 @@ public struct SessionTokenUsage: Equatable, Hashable, Sendable {
   public var cacheReadTokens: Int
   /// 缓存写入 token（Claude = cache_creation_input_tokens；Codex = cache_write_input_tokens；agy = 0）
   public var cacheWriteTokens: Int
+  /// Claude 5 分钟缓存写入拆分（`usage.cache_creation.ephemeral_5m_input_tokens`）
+  public var cacheWrite5mTokens: Int
+  /// Claude 1 小时缓存写入拆分（`usage.cache_creation.ephemeral_1h_input_tokens`）
+  public var cacheWrite1hTokens: Int
+  /// 推理 token（Codex `reasoning_output_tokens`；OpenCode `tokensReasoning`；Claude / agy 为 0）
+  public var reasoningTokens: Int
   /// 统计到的响应轮次数
   public var turns: Int
   /// 最后出现的模型名（可选）
@@ -22,6 +28,9 @@ public struct SessionTokenUsage: Equatable, Hashable, Sendable {
     outputTokens: Int = 0,
     cacheReadTokens: Int = 0,
     cacheWriteTokens: Int = 0,
+    cacheWrite5mTokens: Int = 0,
+    cacheWrite1hTokens: Int = 0,
+    reasoningTokens: Int = 0,
     turns: Int = 0,
     model: String? = nil
   ) {
@@ -29,6 +38,9 @@ public struct SessionTokenUsage: Equatable, Hashable, Sendable {
     self.outputTokens = max(0, outputTokens)
     self.cacheReadTokens = max(0, cacheReadTokens)
     self.cacheWriteTokens = max(0, cacheWriteTokens)
+    self.cacheWrite5mTokens = max(0, cacheWrite5mTokens)
+    self.cacheWrite1hTokens = max(0, cacheWrite1hTokens)
+    self.reasoningTokens = max(0, reasoningTokens)
     self.turns = max(0, turns)
     self.model = model
   }
@@ -50,6 +62,9 @@ public struct SessionTokenUsage: Equatable, Hashable, Sendable {
       outputTokens: lhs.outputTokens + rhs.outputTokens,
       cacheReadTokens: lhs.cacheReadTokens + rhs.cacheReadTokens,
       cacheWriteTokens: lhs.cacheWriteTokens + rhs.cacheWriteTokens,
+      cacheWrite5mTokens: lhs.cacheWrite5mTokens + rhs.cacheWrite5mTokens,
+      cacheWrite1hTokens: lhs.cacheWrite1hTokens + rhs.cacheWrite1hTokens,
+      reasoningTokens: lhs.reasoningTokens + rhs.reasoningTokens,
       turns: lhs.turns + rhs.turns,
       model: rhs.model ?? lhs.model
     )
@@ -153,6 +168,9 @@ public enum TokenStats {
           outputTokens: cached.outputTokens,
           cacheReadTokens: cached.cacheReadTokens,
           cacheWriteTokens: cached.cacheWriteTokens,
+          cacheWrite5mTokens: cached.cacheWrite5mTokens,
+          cacheWrite1hTokens: cached.cacheWrite1hTokens,
+          reasoningTokens: cached.reasoningTokens,
           turns: cached.turns,
           model: cached.model
         )
@@ -284,29 +302,52 @@ public enum TokenStats {
     timeZone: TimeZone
   ) -> CachedSessionFile? {
     let db = try? HaiyinDatabase.shared()
-    if let db, let existing = db.loadSessionFile(path: stdPath),
+    let existing = db?.loadSessionFile(path: stdPath)
+
+    if let existing,
        existing.tool == tool,
        abs(existing.mtime - mtime) < 0.001,
        existing.size == size,
-       existing.subagentSig == subagentSig {
-      // 命中缓存（注意：若只是 discoverRecentSessions 写了 cwd，hasUsage=0 且 turns=0，需区分「已解析但无 usage」和「未解析」）
-      // 只要 subagentSig 不是 "__cwd_only__"，即为完整解析缓存
-      if existing.subagentSig != "__cwd_only__" {
-        return existing
+       existing.subagentSig == subagentSig,
+       existing.subagentSig != "__cwd_only__" {
+      return existing
+    }
+
+    // 增量路径：文件只变长（size 变大或不变、未截断）且 subagent 未变、已有有效 parsedOffset，只读新增部分
+    if let existing,
+       existing.tool == tool,
+       existing.subagentSig != "__cwd_only__",
+       existing.subagentSig == subagentSig,
+       existing.parsedOffset > 0,
+       size >= existing.size,
+       size >= existing.parsedOffset {
+      if let incremental = updateIncrementallyInSQLite(
+        existing: existing,
+        stdPath: stdPath,
+        tool: tool,
+        mtime: mtime,
+        size: size,
+        db: db,
+        timeZone: timeZone
+      ) {
+        return incremental
       }
     }
 
     guard let mainData = try? Data(contentsOf: URL(fileURLWithPath: stdPath), options: .mappedIfSafe) else {
       return nil
     }
+    let committedMain = committedSlice(of: mainData)
 
     var allDaily: [String: SessionDailyTokenRow] = [:]
     var totalUsage: SessionTokenUsage? = nil
     var detectedCwd: String? = nil
+    var mainLastDedupeKey: String? = nil
 
-    func mergeParsed(_ parsed: ParsedSessionResult?) {
+    func mergeParsed(_ parsed: ParsedSessionResult?, captureDedupeKey: Bool) {
       guard let parsed else { return }
       if detectedCwd == nil, let c = parsed.cwd { detectedCwd = c }
+      if captureDedupeKey { mainLastDedupeKey = parsed.lastDedupeKey }
       if let u = parsed.total {
         totalUsage = (totalUsage ?? .zero) + u
       }
@@ -326,16 +367,16 @@ public enum TokenStats {
 
     switch tool {
     case .claude:
-      mergeParsed(parseClaudeFull(data: mainData, timeZone: timeZone))
+      mergeParsed(parseClaudeFull(data: committedMain.data, timeZone: timeZone), captureDedupeKey: true)
       for sf in subagentFiles {
         if let subData = try? Data(contentsOf: URL(fileURLWithPath: sf.path), options: .mappedIfSafe) {
-          mergeParsed(parseClaudeFull(data: subData, timeZone: timeZone))
+          mergeParsed(parseClaudeFull(data: subData, timeZone: timeZone), captureDedupeKey: false)
         }
       }
     case .codex:
-      mergeParsed(parseCodexFull(data: mainData, timeZone: timeZone))
+      mergeParsed(parseCodexFull(data: committedMain.data, timeZone: timeZone), captureDedupeKey: true)
     case .agy:
-      mergeParsed(parseAgyFull(data: mainData, timeZone: timeZone))
+      mergeParsed(parseAgyFull(data: committedMain.data, timeZone: timeZone), captureDedupeKey: true)
     case .opencode, .unknown:
       break
     }
@@ -353,12 +394,179 @@ public enum TokenStats {
       outputTokens: totalUsage?.outputTokens ?? 0,
       cacheReadTokens: totalUsage?.cacheReadTokens ?? 0,
       cacheWriteTokens: totalUsage?.cacheWriteTokens ?? 0,
+      cacheWrite5mTokens: totalUsage?.cacheWrite5mTokens ?? 0,
+      cacheWrite1hTokens: totalUsage?.cacheWrite1hTokens ?? 0,
+      reasoningTokens: totalUsage?.reasoningTokens ?? 0,
       turns: totalUsage?.turns ?? 0,
       model: totalUsage?.model,
-      hasUsage: (totalUsage?.totalTokens ?? 0) > 0
+      hasUsage: (totalUsage?.totalTokens ?? 0) > 0,
+      parsedOffset: UInt64(committedMain.committedBytes),
+      lastDedupeKey: mainLastDedupeKey
     )
     db?.upsertSessionFile(record, daily: sortedDaily)
     return record
+  }
+
+  /// 从 `existing.parsedOffset` 往后读取新增字节并增量累加进 SQLite；遇到需要全量重算的异常情况返回 nil
+  private static func updateIncrementallyInSQLite(
+    existing: CachedSessionFile,
+    stdPath: String,
+    tool: AITool,
+    mtime: Double,
+    size: UInt64,
+    db: HaiyinDatabase?,
+    timeZone: TimeZone
+  ) -> CachedSessionFile? {
+    if size == existing.parsedOffset {
+      var updated = existing
+      updated.mtime = mtime
+      updated.size = size
+      db?.upsertSessionFileIncremental(updated, dailyDelta: [])
+      return updated
+    }
+
+    guard let fh = FileHandle(forReadingAtPath: stdPath) else { return nil }
+    defer { try? fh.close() }
+    guard (try? fh.seek(toOffset: existing.parsedOffset)) != nil,
+          let rawDelta = try? fh.readToEnd() else { return nil }
+
+    let committed = committedSlice(of: rawDelta)
+    let newOffset = existing.parsedOffset + UInt64(committed.committedBytes)
+
+    // 新增部分全是未写完的半行：不推进 parsedOffset，直接返回现有累计
+    if committed.committedBytes == 0 {
+      return existing
+    }
+
+    var updated = existing
+    updated.mtime = mtime
+    updated.size = size
+    updated.parsedOffset = newOffset
+
+    let dailyDelta: [SessionDailyTokenRow]
+    switch tool {
+    case .claude:
+      let parsed = parseClaudeCore(
+        data: committed.data,
+        since: nil,
+        until: nil,
+        timeZone: timeZone,
+        collectDaily: true,
+        skipDedupeKey: existing.lastDedupeKey
+      )
+      if updated.cwd == nil, let c = parsed.cwd { updated.cwd = c }
+      if let u = parsed.total {
+        updated.inputTokens += u.inputTokens
+        updated.outputTokens += u.outputTokens
+        updated.cacheReadTokens += u.cacheReadTokens
+        updated.cacheWriteTokens += u.cacheWriteTokens
+        updated.cacheWrite5mTokens += u.cacheWrite5mTokens
+        updated.cacheWrite1hTokens += u.cacheWrite1hTokens
+        updated.reasoningTokens += u.reasoningTokens
+        updated.turns += u.turns
+        if let m = u.model, !m.isEmpty { updated.model = m }
+        if u.totalTokens > 0 { updated.hasUsage = true }
+      }
+      if let key = parsed.lastDedupeKey {
+        updated.lastDedupeKey = key
+      }
+      dailyDelta = parsed.daily
+
+    case .codex:
+      let prevTotals: CodexRawTotals? = existing.hasUsage
+        ? CodexRawTotals(
+            inputAll: existing.inputTokens + existing.cacheReadTokens,
+            cached: existing.cacheReadTokens,
+            cacheWrite: existing.cacheWriteTokens,
+            output: existing.outputTokens,
+            reasoning: existing.reasoningTokens
+          )
+        : nil
+      let parsed = parseCodexCore(
+        data: committed.data,
+        since: nil,
+        until: nil,
+        timeZone: timeZone,
+        collectDaily: true,
+        initialPrevSeen: prevTotals
+      )
+      // Codex 若发生计数器回退，退回全量重算保证准确
+      if parsed.codexSawReset {
+        return nil
+      }
+      if updated.cwd == nil, let c = parsed.cwd { updated.cwd = c }
+      if let end = parsed.codexFinalTotals {
+        updated.inputTokens = max(0, end.inputAll - end.cached)
+        updated.cacheReadTokens = end.cached
+        updated.cacheWriteTokens = end.cacheWrite
+        updated.outputTokens = end.output
+        updated.reasoningTokens = end.reasoning
+        updated.turns += parsed.total?.turns ?? 0
+        updated.hasUsage = (updated.inputTokens + updated.outputTokens + updated.cacheReadTokens + updated.cacheWriteTokens) > 0
+      }
+      if let m = parsed.lastModel, !m.isEmpty {
+        updated.model = m
+      }
+      dailyDelta = parsed.daily
+
+    case .agy:
+      let parsed = parseAgyCore(
+        data: committed.data,
+        since: nil,
+        until: nil,
+        timeZone: timeZone,
+        collectDaily: true,
+        skipDedupeKey: existing.lastDedupeKey
+      )
+      if let u = parsed.total {
+        updated.inputTokens += u.inputTokens
+        updated.outputTokens += u.outputTokens
+        updated.cacheReadTokens += u.cacheReadTokens
+        updated.cacheWriteTokens += u.cacheWriteTokens
+        updated.turns += u.turns
+        if let m = u.model, !m.isEmpty { updated.model = m }
+        if u.totalTokens > 0 { updated.hasUsage = true }
+      }
+      if let key = parsed.lastDedupeKey {
+        updated.lastDedupeKey = key
+      }
+      dailyDelta = parsed.daily
+
+    case .opencode, .unknown:
+      return existing
+    }
+
+    db?.upsertSessionFileIncremental(updated, dailyDelta: dailyDelta)
+    return updated
+  }
+
+  /// 切出可安全提交的完整字节段：
+  /// - 以 `\n` 结尾：整段提交；
+  /// - 末尾无 `\n` 但尾部本身是完整合法 JSON 行：整段提交（兼容无尾换行的测试夹具或已结束文件）；
+  /// - 末尾无 `\n` 且尾部是残缺 JSON（文件正在写入半行）：退回到最后一个 `\n`（含），半行留给下次增量读。
+  private static func committedSlice(of data: Data) -> (data: Data, committedBytes: Int) {
+    guard !data.isEmpty else { return (data, 0) }
+    if data.last == 0x0A {
+      return (data, data.count)
+    }
+    let lastNL = data.lastIndex(of: 0x0A)
+    let tailStart = lastNL.map { data.index(after: $0) } ?? data.startIndex
+    let tail = data[tailStart..<data.endIndex]
+    if isCompleteJSONLine(tail) {
+      return (data, data.count)
+    }
+    if let nl = lastNL {
+      let len = data.distance(from: data.startIndex, to: nl) + 1
+      return (data[data.startIndex...nl], len)
+    }
+    return (Data(), 0)
+  }
+
+  private static func isCompleteJSONLine(_ slice: Data.SubSequence) -> Bool {
+    guard !slice.isEmpty else { return false }
+    let trimmed = slice.last == 0x0D ? slice.dropLast() : slice
+    guard !trimmed.isEmpty else { return false }
+    return (try? JSONSerialization.jsonObject(with: Data(trimmed))) != nil
   }
 
   private static func parseWindowDirectly(
@@ -390,10 +598,22 @@ public enum TokenStats {
     }
   }
 
+  private struct CodexRawTotals: Equatable {
+    var inputAll: Int
+    var cached: Int
+    var cacheWrite: Int
+    var output: Int
+    var reasoning: Int
+  }
+
   private struct ParsedSessionResult {
     var total: SessionTokenUsage?
     var daily: [SessionDailyTokenRow]
     var cwd: String?
+    var lastDedupeKey: String? = nil
+    var lastModel: String? = nil
+    var codexFinalTotals: CodexRawTotals? = nil
+    var codexSawReset: Bool = false
   }
 
   // MARK: - 1. Claude Code（.jsonl，memmem 字节级高速扫描）
@@ -424,19 +644,23 @@ public enum TokenStats {
     since: Date?,
     until: Date?,
     timeZone: TimeZone,
-    collectDaily: Bool
+    collectDaily: Bool,
+    skipDedupeKey: String? = nil
   ) -> ParsedSessionResult {
     struct Entry {
       var input: Int
       var output: Int
       var cacheRead: Int
       var cacheWrite: Int
+      var cacheWrite5m: Int
+      var cacheWrite1h: Int
       var ts: Date?
     }
     var byKey: [String: Entry] = [:]
     var anonIndex = 0
     var lastModel: String?
     var firstCwd: String?
+    var lastDedupeKey: String?
     var foundAny = false
 
     forEachLineRaw(in: data) { ptr, len in
@@ -456,12 +680,18 @@ public enum TokenStats {
       if let m = msg["model"] as? String, m.hasPrefix("<") { return }
 
       let rawIn = intValue(usage["input_tokens"])
-      let cacheWrite = intValue(usage["cache_creation_input_tokens"])
+      let rawCacheWrite = intValue(usage["cache_creation_input_tokens"])
       let cacheRead = intValue(usage["cache_read_input_tokens"])
       let rawOut = intValue(usage["output_tokens"])
+      var cw5m = 0
+      var cw1h = 0
+      if let cc = usage["cache_creation"] as? [String: Any] {
+        cw5m = intValue(cc["ephemeral_5m_input_tokens"])
+        cw1h = intValue(cc["ephemeral_1h_input_tokens"])
+      }
+      let cacheWrite = rawCacheWrite > 0 ? rawCacheWrite : (cw5m + cw1h)
       guard rawIn > 0 || cacheWrite > 0 || cacheRead > 0 || rawOut > 0 else { return }
 
-      foundAny = true
       if let m = msg["model"] as? String, !m.isEmpty {
         lastModel = m
       }
@@ -470,31 +700,53 @@ public enum TokenStats {
       let key: String
       if !mid.isEmpty {
         key = rid.isEmpty ? mid : "\(mid)|\(rid)"
+        // 增量跨边界去重：与上次提交的最后一条 key 相同则跳过
+        if let skip = skipDedupeKey, key == skip {
+          lastDedupeKey = key
+          return
+        }
+        lastDedupeKey = key
       } else {
         anonIndex += 1
         key = "_anon_\(anonIndex)"
       }
+
+      foundAny = true
       if let prev = byKey[key] {
         byKey[key] = Entry(
           input: max(prev.input, rawIn),
           output: max(prev.output, rawOut),
           cacheRead: max(prev.cacheRead, cacheRead),
           cacheWrite: max(prev.cacheWrite, cacheWrite),
+          cacheWrite5m: max(prev.cacheWrite5m, cw5m),
+          cacheWrite1h: max(prev.cacheWrite1h, cw1h),
           ts: maxDate(prev.ts, ts)
         )
       } else {
-        byKey[key] = Entry(input: rawIn, output: rawOut, cacheRead: cacheRead, cacheWrite: cacheWrite, ts: ts)
+        byKey[key] = Entry(
+          input: rawIn,
+          output: rawOut,
+          cacheRead: cacheRead,
+          cacheWrite: cacheWrite,
+          cacheWrite5m: cw5m,
+          cacheWrite1h: cw1h,
+          ts: ts
+        )
       }
     }
 
-    guard foundAny else { return ParsedSessionResult(total: nil, daily: [], cwd: firstCwd) }
-    var totalIn = 0, totalOut = 0, totalCR = 0, totalCW = 0
+    guard foundAny else {
+      return ParsedSessionResult(total: nil, daily: [], cwd: firstCwd, lastDedupeKey: lastDedupeKey, lastModel: lastModel)
+    }
+    var totalIn = 0, totalOut = 0, totalCR = 0, totalCW = 0, totalCW5m = 0, totalCW1h = 0
     var dailyMap: [String: SessionDailyTokenRow] = [:]
     for item in byKey.values {
       totalIn += item.input
       totalOut += item.output
       totalCR += item.cacheRead
       totalCW += item.cacheWrite
+      totalCW5m += item.cacheWrite5m
+      totalCW1h += item.cacheWrite1h
       if collectDaily, let ts = item.ts {
         let day = HaiyinDatabase.dayString(for: ts, timeZone: timeZone)
         var row = dailyMap[day] ?? SessionDailyTokenRow(day: day)
@@ -511,10 +763,12 @@ public enum TokenStats {
       outputTokens: totalOut,
       cacheReadTokens: totalCR,
       cacheWriteTokens: totalCW,
+      cacheWrite5mTokens: totalCW5m,
+      cacheWrite1hTokens: totalCW1h,
       turns: byKey.count,
       model: lastModel
     )
-    return ParsedSessionResult(total: total, daily: Array(dailyMap.values), cwd: firstCwd)
+    return ParsedSessionResult(total: total, daily: Array(dailyMap.values), cwd: firstCwd, lastDedupeKey: lastDedupeKey, lastModel: lastModel)
   }
 
   // MARK: - 2. Codex（rollout-*.jsonl）
@@ -536,22 +790,17 @@ public enum TokenStats {
     since: Date?,
     until: Date?,
     timeZone: TimeZone,
-    collectDaily: Bool
+    collectDaily: Bool,
+    initialPrevSeen: CodexRawTotals? = nil
   ) -> ParsedSessionResult {
-    struct RawTotals: Equatable {
-      var inputAll: Int
-      var cached: Int
-      var cacheWrite: Int
-      var output: Int
-    }
-
-    var beforeBaseline: RawTotals?
-    var lastInWindow: RawTotals?
-    var prevSeen: RawTotals?
+    var beforeBaseline: CodexRawTotals? = initialPrevSeen
+    var lastInWindow: CodexRawTotals?
+    var prevSeen: CodexRawTotals? = initialPrevSeen
     var deltaIn = 0
     var deltaOut = 0
     var deltaCache = 0
     var deltaCacheWrite = 0
+    var deltaReasoning = 0
     var turnsInWindow = 0
     var sawReset = false
     var lastModel: String?
@@ -582,11 +831,12 @@ public enum TokenStats {
             let info = payload["info"] as? [String: Any],
             let totalObj = info["total_token_usage"] as? [String: Any] else { return }
 
-      let totals = RawTotals(
+      let totals = CodexRawTotals(
         inputAll: intValue(totalObj["input_tokens"]),
         cached: intValue(totalObj["cached_input_tokens"]),
         cacheWrite: intValue(totalObj["cache_write_input_tokens"]),
-        output: intValue(totalObj["output_tokens"])
+        output: intValue(totalObj["output_tokens"]),
+        reasoning: intValue(totalObj["reasoning_output_tokens"])
       )
       guard totals.inputAll > 0 || totals.output > 0 else { return }
 
@@ -611,15 +861,18 @@ public enum TokenStats {
       var stepCache = 0
       var stepCacheWrite = 0
       var stepOut = 0
+      var stepReasoning = 0
       if let lastObj = info["last_token_usage"] as? [String: Any] {
         let li = intValue(lastObj["input_tokens"])
         let lc = intValue(lastObj["cached_input_tokens"])
         let lcw = intValue(lastObj["cache_write_input_tokens"])
         let lo = intValue(lastObj["output_tokens"])
+        let lr = intValue(lastObj["reasoning_output_tokens"])
         stepFreshIn = max(0, li - lc)
         stepCache = lc
         stepCacheWrite = lcw
         stepOut = lo
+        stepReasoning = lr
       } else if let prev = prevSeen, totals.inputAll >= prev.inputAll {
         let di = totals.inputAll - prev.inputAll
         let dc = max(0, totals.cached - prev.cached)
@@ -627,17 +880,20 @@ public enum TokenStats {
         stepCache = dc
         stepCacheWrite = max(0, totals.cacheWrite - prev.cacheWrite)
         stepOut = max(0, totals.output - prev.output)
+        stepReasoning = max(0, totals.reasoning - prev.reasoning)
       } else {
         stepFreshIn = max(0, totals.inputAll - totals.cached)
         stepCache = totals.cached
         stepCacheWrite = totals.cacheWrite
         stepOut = totals.output
+        stepReasoning = totals.reasoning
       }
 
       deltaIn += stepFreshIn
       deltaCache += stepCache
       deltaCacheWrite += stepCacheWrite
       deltaOut += stepOut
+      deltaReasoning += stepReasoning
 
       if collectDaily, let ts {
         let day = HaiyinDatabase.dayString(for: ts, timeZone: timeZone)
@@ -656,21 +912,30 @@ public enum TokenStats {
     }
 
     guard let end = lastInWindow else {
-      return ParsedSessionResult(total: nil, daily: [], cwd: firstCwd)
+      return ParsedSessionResult(
+        total: nil,
+        daily: [],
+        cwd: firstCwd,
+        lastModel: lastModel,
+        codexFinalTotals: nil,
+        codexSawReset: sawReset
+      )
     }
     let total: SessionTokenUsage
     if !sawReset {
-      let base = beforeBaseline ?? RawTotals(inputAll: 0, cached: 0, cacheWrite: 0, output: 0)
+      let base = beforeBaseline ?? CodexRawTotals(inputAll: 0, cached: 0, cacheWrite: 0, output: 0, reasoning: 0)
       let diffAllIn = max(0, end.inputAll - base.inputAll)
       let diffCached = max(0, end.cached - base.cached)
       let diffFresh = max(0, diffAllIn - diffCached)
       let diffCW = max(0, end.cacheWrite - base.cacheWrite)
       let diffOut = max(0, end.output - base.output)
+      let diffReasoning = max(0, end.reasoning - base.reasoning)
       total = SessionTokenUsage(
         inputTokens: diffFresh,
         outputTokens: diffOut,
         cacheReadTokens: diffCached,
         cacheWriteTokens: diffCW,
+        reasoningTokens: diffReasoning,
         turns: turnsInWindow,
         model: lastModel
       )
@@ -680,11 +945,19 @@ public enum TokenStats {
         outputTokens: deltaOut,
         cacheReadTokens: deltaCache,
         cacheWriteTokens: deltaCacheWrite,
+        reasoningTokens: deltaReasoning,
         turns: turnsInWindow,
         model: lastModel
       )
     }
-    return ParsedSessionResult(total: total, daily: Array(dailyMap.values), cwd: firstCwd)
+    return ParsedSessionResult(
+      total: total,
+      daily: Array(dailyMap.values),
+      cwd: firstCwd,
+      lastModel: lastModel,
+      codexFinalTotals: end,
+      codexSawReset: sawReset
+    )
   }
 
   // MARK: - 3. agy（transcript.jsonl）
@@ -704,7 +977,8 @@ public enum TokenStats {
     since: Date?,
     until: Date?,
     timeZone: TimeZone,
-    collectDaily: Bool
+    collectDaily: Bool,
+    skipDedupeKey: String? = nil
   ) -> ParsedSessionResult {
     struct StepItem {
       var input: Int
@@ -715,6 +989,7 @@ public enum TokenStats {
     var byStep: [String: StepItem] = [:]
     var anonIndex = 0
     var lastModel: String?
+    var lastDedupeKey: String?
     var foundAny = false
 
     forEachLineRaw(in: data) { ptr, len in
@@ -735,21 +1010,28 @@ public enum TokenStats {
       let cacheRead = intValue(obj["cache_read_tokens"])
       guard rawIn > 0 || rawOut > 0 || cacheRead > 0 else { return }
 
-      foundAny = true
       if let m = obj["model"] as? String, !m.isEmpty {
         lastModel = m
       }
       let key: String
       if let step = obj["step_index"] as? Int {
         key = "step_\(step)"
+        if let skip = skipDedupeKey, key == skip {
+          lastDedupeKey = key
+          return
+        }
+        lastDedupeKey = key
       } else {
         anonIndex += 1
         key = "_anon_\(anonIndex)"
       }
+      foundAny = true
       byStep[key] = StepItem(input: rawIn, output: rawOut, cacheRead: cacheRead, ts: ts)
     }
 
-    guard foundAny else { return ParsedSessionResult(total: nil, daily: [], cwd: nil) }
+    guard foundAny else {
+      return ParsedSessionResult(total: nil, daily: [], cwd: nil, lastDedupeKey: lastDedupeKey, lastModel: lastModel)
+    }
     var totalIn = 0, totalOut = 0, totalCR = 0
     var dailyMap: [String: SessionDailyTokenRow] = [:]
     for item in byStep.values {
@@ -774,7 +1056,7 @@ public enum TokenStats {
       turns: byStep.count,
       model: lastModel
     )
-    return ParsedSessionResult(total: total, daily: Array(dailyMap.values), cwd: nil)
+    return ParsedSessionResult(total: total, daily: Array(dailyMap.values), cwd: nil, lastDedupeKey: lastDedupeKey, lastModel: lastModel)
   }
 
   // MARK: - 字节级扫描工具（零拷贝 memchr + memmem）

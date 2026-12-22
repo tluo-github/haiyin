@@ -3,20 +3,36 @@ import HaiyinCore
 import Foundation
 import ImageIO
 
-/// 会话时长与 Token 统计（agy / Claude Code / Codex 三种格式统一汇总）
+/// 会话时长与 Token 统计（agy / Claude Code / Codex / OpenCode 四种格式统一汇总）
 struct SessionStats: Hashable {
   var startedAt: Date?
   var lastAt: Date?
   var contextTokens: Int = 0       // 最后一轮上下文窗口占用（输入 + 缓存读取/写入）
-  var totalInputTokens: Int = 0    // 累计输入（含缓存）
-  var totalOutputTokens: Int = 0   // 累计输出
-  var totalCacheRead: Int = 0      // 累计缓存命中
+  var totalInputTokens: Int = 0    // 累计输入（含缓存，保留旧字段兼容）
+  var totalOutputTokens: Int = 0   // 累计输出（保留旧字段兼容）
+  var totalCacheRead: Int = 0      // 累计缓存命中（保留旧字段兼容）
   var totalTokensOverride: Int?    // Codex 直接给 total_tokens 时优先用
+  var tokenUsage: SessionTokenUsage?  // 来自 HaiyinCore/TokenStats（SQLite 持久化 + 增量解析）或 OpenCode 本地库
+  var reasoningIncludedInOutput: Bool = true  // Codex 的 output_tokens 已含 reasoning；OpenCode 分开计
   var model: String?
 
   var totalTokens: Int {
+    if let u = tokenUsage {
+      let sum = reasoningIncludedInOutput ? u.totalTokens : (u.totalTokens + u.reasoningTokens)
+      if sum > 0 { return sum }
+    }
     if let o = totalTokensOverride, o > 0 { return o }
     return totalInputTokens + totalOutputTokens
+  }
+
+  /// 是否有任意大于 0 的分项可供右栏明细块展示
+  var hasTokenBreakdown: Bool {
+    guard let u = tokenUsage else { return false }
+    return u.inputTokens > 0
+      || u.outputTokens > 0
+      || u.cacheReadTokens > 0
+      || u.cacheWriteTokens > 0
+      || u.reasoningTokens > 0
   }
 
   var hasTokens: Bool { totalTokens > 0 || contextTokens > 0 }
@@ -1865,7 +1881,7 @@ enum SessionReader {
     return max(0, (u["output_tokens"] as? Int) ?? 0)
   }
 
-  /// 快速统计会话的时长与 token 消耗（agy 整文件扫，Claude / Codex 首行 + 尾部扫描，不卡界面）
+  /// 统计会话的时长、当前上下文与全量分项 token 消耗（仅在后台调用；分项与总数复用 `TokenStats.readUsage` + SQLite 增量缓存）
   static func stats(_ s: SessionRef) -> SessionStats {
     var st = SessionStats()
 
@@ -1877,6 +1893,7 @@ enum SessionReader {
 
     switch s.tool {
     case "opencode":
+      st.reasoningIncludedInOutput = false
       if let meta = OpenCodeSessionStore.readMeta(ref: s.file) {
         recordDate(meta.createdAt)
         recordDate(meta.updatedAt)
@@ -1884,6 +1901,17 @@ enum SessionReader {
         st.totalInputTokens = meta.tokensInput + meta.tokensCacheRead + meta.tokensCacheWrite
         st.totalOutputTokens = meta.tokensOutput + meta.tokensReasoning
         st.totalCacheRead = meta.tokensCacheRead
+        let usage = SessionTokenUsage(
+          inputTokens: meta.tokensInput,
+          outputTokens: meta.tokensOutput,
+          cacheReadTokens: meta.tokensCacheRead,
+          cacheWriteTokens: meta.tokensCacheWrite,
+          reasoningTokens: meta.tokensReasoning,
+          model: meta.model
+        )
+        if usage.totalTokens + usage.reasoningTokens > 0 {
+          st.tokenUsage = usage
+        }
       }
 
     case "agy":
@@ -1900,6 +1928,10 @@ enum SessionReader {
           st.totalOutputTokens += out
           st.contextTokens = inp + cache
         }
+      }
+      if let usage = TokenStats.readUsage(file: s.file, tool: .agy) {
+        st.tokenUsage = usage
+        if st.model == nil, let m = usage.model, !m.isEmpty { st.model = m }
       }
 
     case "codex":
@@ -1933,6 +1965,10 @@ enum SessionReader {
           }
         }
       }
+      if let usage = TokenStats.readUsage(file: s.file, tool: .codex) {
+        st.tokenUsage = usage
+        if st.model == nil, let m = usage.model, !m.isEmpty { st.model = m }
+      }
 
     default: // Claude Code
       // 从文件头部找最早 timestamp（前几行可能是 file-history-snapshot，扫前 64KB）
@@ -1962,6 +1998,10 @@ enum SessionReader {
             if turnIn > 0 { st.contextTokens = turnIn }
           }
         }
+      }
+      if let usage = TokenStats.readUsage(file: s.file, tool: .claude) {
+        st.tokenUsage = usage
+        if st.model == nil, let m = usage.model, !m.isEmpty { st.model = m }
       }
     }
 
