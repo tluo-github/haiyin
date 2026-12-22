@@ -435,21 +435,27 @@ private struct ChatMessage: View {
           .padding(.top, 1)
 
         VStack(alignment: .leading, spacing: 5) {
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(MemberLabel.text(row.title, project: row.project))
-              .font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(.primary)
-              .lineLimit(1)
-            if let roleLabel {
-              RoleTag(label: roleLabel, tint: visual.tint)
+          HStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+              Text(MemberLabel.text(row.title, project: row.project))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+              if let roleLabel {
+                RoleTag(label: roleLabel, tint: visual.tint)
+              }
+              if let d = item.date {
+                Text(ChatTime.clock(d))
+                  .font(.system(size: 10.5).monospacedDigit())
+                  .foregroundStyle(.tertiary)
+              }
             }
-            if let d = item.date {
-              Text(ChatTime.clock(d))
-                .font(.system(size: 10.5).monospacedDigit())
-                .foregroundStyle(.tertiary)
+            .wallpaperPlate()
+            Spacer(minLength: 8)
+            if !item.text.isEmpty {
+              CopyMessageButton(text: item.text, visible: hovering, idleStyle: .secondary, plated: true)
             }
           }
-          .wallpaperPlate()
           .frame(maxWidth: .infinity, alignment: .leading)
 
           VStack(alignment: .leading, spacing: 8) {
@@ -465,14 +471,6 @@ private struct ChatMessage: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           .chatMessageCard()
-          .overlay(alignment: .topTrailing) {
-            if !item.text.isEmpty {
-              // 按钮自身上下各收了 2pt，顶部多给 2pt，看上去四边都是 6pt
-              CopyMessageButton(text: item.text, visible: hovering, idleStyle: .secondary)
-                .padding(.top, 8)
-                .padding(.trailing, 6)
-            }
-          }
           .contextMenu { copyMenu }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
