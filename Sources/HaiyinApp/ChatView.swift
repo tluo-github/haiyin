@@ -253,11 +253,9 @@ struct ChatView: View {
     if row.state == .working {
       let workingActivity = ToolStep.workingActivity(from: items)
       WorkingNowBar(
-        label: WorkingNowBar.resolveLabel(
-          activeToolLabel: workingActivity.toolLabel,
-          detailLine: StatusFooterBar.detailLine(for: row)
-        ),
-        startedAt: workingActivity.roundStartedAt
+        activity: workingActivity,
+        fallbackDetailLine: StatusFooterBar.detailLine(for: row),
+        baseDirs: baseDirs
       )
       .frame(maxWidth: ChatLayout.readingMaxWidth, alignment: .leading)
       .padding(.horizontal, ChatLayout.readingHorizontalMargin)
@@ -2015,10 +2013,11 @@ private struct ChatCodeBlock: View {
   }
 }
 
-/// T191：会话运行中在输入框正上方显示的「正在做什么」单行状态条。
+/// T191 / T192：会话运行中在输入框正上方显示的「正在做什么」状态条（最多两行 + 右端本轮计时/token）。
 private struct WorkingNowBar: View {
-  var label: String
-  var startedAt: Date? = nil
+  var activity: WorkingActivity
+  var fallbackDetailLine: String? = nil
+  var baseDirs: [String] = []
 
   /// 文案优先级：当前工具名 → 状态详情 → 兜底「思考中…」
   static func resolveLabel(activeToolLabel: String?, detailLine: String?) -> String {
@@ -2031,24 +2030,77 @@ private struct WorkingNowBar: View {
     return "思考中…"
   }
 
+  private var label: String {
+    Self.resolveLabel(activeToolLabel: activity.toolLabel, detailLine: fallbackDetailLine)
+  }
+
+  /// 第 1 行计时优先取当前进行中工具的开始时间，没有则退回本轮开始时间
+  private var stepTimerDate: Date? {
+    activity.stepStartedAt ?? activity.roundStartedAt
+  }
+
+  /// 第 2 行展示文本：路径类做相对/波浪号精简，命令原文保持不变
+  private var displayCommand: String? {
+    guard let raw = activity.command?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return nil
+    }
+    if !raw.hasPrefix("$ ") && (raw.hasPrefix("/") || raw.hasPrefix("~/")) {
+      return ToolStep.relativePath(raw, bases: baseDirs)
+    }
+    return raw
+  }
+
   var body: some View {
-    HStack(alignment: .center, spacing: 7) {
-      ProgressView()
-        .controlSize(.small)
-        .tint(AgentState.working.color)
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(alignment: .center, spacing: 7) {
+        ProgressView()
+          .controlSize(.small)
+          .tint(AgentState.working.color)
+          .frame(width: 16, height: 16)
 
-      Text(label)
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(.primary)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .help(label)
+        Text(label)
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .help(label)
 
-      if let startedAt {
-        ElapsedTimerText(since: startedAt, prefix: "· ")
-          .font(.system(size: 12).monospacedDigit())
+        if let stepTimerDate {
+          ElapsedTimerText(since: stepTimerDate, prefix: "· ", style: .units)
+            .font(.system(size: 12).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize()
+        }
+
+        Spacer(minLength: 8)
+
+        if activity.roundStartedAt != nil || activity.roundOutputTokens > 0 {
+          HStack(spacing: 4) {
+            if let roundStartedAt = activity.roundStartedAt {
+              ElapsedTimerText(since: roundStartedAt, prefix: "本轮 ")
+            }
+            if activity.roundStartedAt != nil && activity.roundOutputTokens > 0 {
+              Text("·")
+            }
+            if activity.roundOutputTokens > 0 {
+              Text("↓ \(SessionStats.formatTokens(activity.roundOutputTokens)) tokens")
+            }
+          }
+          .font(.system(size: 11).monospacedDigit())
           .foregroundStyle(.secondary)
           .fixedSize()
+        }
+      }
+
+      if let displayCommand, let fullCommand = activity.command {
+        Text(displayCommand)
+          .font(.system(size: 11.5, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+          .truncationMode(.tail)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.leading, 23)
+          .help(fullCommand)
       }
     }
     .wallpaperPlate()

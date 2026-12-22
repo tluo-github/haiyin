@@ -490,8 +490,14 @@ enum ToolDisplayRow: Hashable, Identifiable {
 struct WorkingActivity: Equatable {
   /// 最新一个未完成工具的说明（优先 note，无则取工具名）
   var toolLabel: String?
+  /// 最新一个未完成工具的命令或目标（运行类带 `$ ` 前缀，读/改文件类为路径原文）
+  var command: String? = nil
+  /// 最新一个未完成工具的开始时间（用于第 1 行步骤计时）
+  var stepStartedAt: Date? = nil
   /// 本轮开始时间（时间线最后一条用户消息的时间）
   var roundStartedAt: Date?
+  /// 本轮累计输出 token 数（最后一条用户消息之后所有 AI 回复与工具调用的 output_tokens 之和）
+  var roundOutputTokens: Int = 0
 }
 
 /// 单次工具调用的摘要（T135 改版：类别归一、相对路径、diff、结果状态）
@@ -512,22 +518,64 @@ struct ToolStep: Hashable, Identifiable {
   /// 该次工具调用在会话日志中的开始时间（供运行中工具行计时）
   var startedAt: Date? = nil
 
-  /// 把已用秒数格式化为 `m:ss`（负数归零）
-  static func formatElapsed(_ interval: TimeInterval) -> String {
-    let total = max(0, Int(interval))
-    return String(format: "%d:%02d", total / 60, total % 60)
+  /// 计时展示格式
+  enum ElapsedStyle: Equatable {
+    /// `m:ss`，例如 `0:05`、`1:43`（默认）
+    case colon
+    /// 终端风格：不到 60 秒 `20s`，满 60 秒 `1m 2s`
+    case units
   }
 
-  /// 从时间线里提取当前 working 状态要显示的「正在做什么」和「本轮开始时间」
+  /// 把已用秒数格式化为 `m:ss` 或 `1m 2s`（负数归零）
+  static func formatElapsed(_ interval: TimeInterval, style: ElapsedStyle = .colon) -> String {
+    let total = max(0, Int(interval))
+    switch style {
+    case .colon:
+      return String(format: "%d:%02d", total / 60, total % 60)
+    case .units:
+      if total < 60 { return "\(total)s" }
+      return "\(total / 60)m \(total % 60)s"
+    }
+  }
+
+  /// 提取正在运行工具的第 2 行展示文本：运行类带 `$ ` 前缀，读/改文件类取目标路径原文
+  private static func commandText(for step: ToolStep) -> String? {
+    let trimmedTarget = step.target?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedDetail = step.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let raw: String?
+    if step.kind == .run {
+      let candidates = [trimmedDetail, trimmedTarget].compactMap { $0 }.filter { !$0.isEmpty }
+      raw = candidates.max(by: { $0.count < $1.count })
+    } else if let t = trimmedTarget, !t.isEmpty {
+      raw = t
+    } else if let d = trimmedDetail, !d.isEmpty {
+      raw = d
+    } else {
+      raw = nil
+    }
+    guard let raw else { return nil }
+    if step.kind == .run {
+      return raw.hasPrefix("$ ") ? raw : "$ \(raw)"
+    }
+    return raw
+  }
+
+  /// 从时间线里提取当前 working 状态要显示的「正在做什么」、具体命令、步骤开始时间、本轮开始时间与本轮输出 token
   static func workingActivity(from items: [TimelineItem]) -> WorkingActivity {
     var roundStartedAt: Date?
     var activeToolLabel: String?
+    var activeCommand: String?
+    var stepStartedAt: Date?
+    var roundOutputTokens = 0
 
-    // 倒序扫到最后一条用户消息为止：只看本轮未完成工具，避免捞到上一轮历史残留
+    // 倒序扫到最后一条用户消息为止：只看本轮未完成工具与本轮输出 token，避免捞到上一轮历史残留
     for item in items.reversed() {
       if item.role == .user {
         roundStartedAt = item.date
         break
+      }
+      if item.outputTokens > 0 {
+        roundOutputTokens += item.outputTokens
       }
       if activeToolLabel == nil && item.role == .tools {
         if let pending = item.tools.last(where: { $0.status == .pending }) {
@@ -538,11 +586,19 @@ struct ToolStep: Hashable, Identifiable {
           } else {
             activeToolLabel = pending.kind.label
           }
+          activeCommand = commandText(for: pending)
+          stepStartedAt = pending.startedAt
         }
       }
     }
 
-    return WorkingActivity(toolLabel: activeToolLabel, roundStartedAt: roundStartedAt)
+    return WorkingActivity(
+      toolLabel: activeToolLabel,
+      command: activeCommand,
+      stepStartedAt: stepStartedAt,
+      roundStartedAt: roundStartedAt,
+      roundOutputTokens: roundOutputTokens
+    )
   }
 
   /// 把路径改成相对工作目录的路径；不在工作目录下则用 ~ 缩写
@@ -735,6 +791,8 @@ struct TimelineItem: Identifiable, Hashable {
   var tools: [ToolStep] = []
   var images: [String] = []
   var docs: [String] = []
+  /// 该条目累计的 AI 输出 token 数（来自会话日志 output_tokens，供本轮统计）
+  var outputTokens = 0
   /// 是否为当前时间线里最新的一组工具调用（供会话页 `.working` 时自动展开）
   var isLatestTools = false
   /// 是否为当前时间线里最新的一段思考过程（供 `.working` 或末尾展示时默认展开）
@@ -980,12 +1038,15 @@ enum SessionReader {
     var items = last.map { [$0] } ?? []
     var toolSteps: [ToolStep] = []
     var toolDate: Date?
+    var toolOutputTokens = 0
+    var orphanOutputTokens = 0
     var pendingAgyIndices: [Int] = []
     var activeCallIndex: [String: Int] = [:]
     if last?.role == .tools {
       let previous = items.removeLast()
       toolSteps = previous.tools
       toolDate = previous.date
+      toolOutputTokens = previous.outputTokens
       for (idx, st) in toolSteps.enumerated() {
         if let cid = st.callId, !cid.isEmpty { activeCallIndex[cid] = idx }
       }
@@ -1004,20 +1065,50 @@ enum SessionReader {
     func flushTools() {
       guard !toolSteps.isEmpty else { return }
       let summary = ToolStep.summaryText(toolSteps)
-      items.append(TimelineItem(id: (last?.id ?? 0) + items.count, role: .tools, text: summary, date: toolDate, count: toolSteps.count, tools: toolSteps))
+      let tokens = toolOutputTokens + orphanOutputTokens
+      items.append(TimelineItem(
+        id: (last?.id ?? 0) + items.count,
+        role: .tools,
+        text: summary,
+        date: toolDate,
+        count: toolSteps.count,
+        tools: toolSteps,
+        outputTokens: tokens
+      ))
       toolSteps = []
       toolDate = nil
+      toolOutputTokens = 0
+      orphanOutputTokens = 0
       pendingAgyIndices = []
       activeCallIndex = [:]
     }
 
+    func attachOrphanOutputTokens(_ tokens: Int) {
+      guard tokens > 0 else { return }
+      if !toolSteps.isEmpty {
+        toolOutputTokens += tokens
+      } else if let idx = items.indices.last, items[idx].role != .user {
+        items[idx].outputTokens += tokens
+      } else {
+        orphanOutputTokens += tokens
+      }
+    }
+
+    @discardableResult
     func add(_ role: TimelineItem.Role, _ text: String, _ date: Date?, images: [String] = [],
-             fromQueuedCommand: Bool = false) {
+             fromQueuedCommand: Bool = false, outputTokens: Int = 0) -> Bool {
       let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
       let imgs = dedupExistingImages(images)
       let docs = dedupExistingDocs(extractDocPaths(in: t, baseDirs: baseDirs))
-      guard !t.isEmpty || !imgs.isEmpty || !docs.isEmpty else { return }
+      guard !t.isEmpty || !imgs.isEmpty || !docs.isEmpty else { return false }
       flushTools()
+      if role == .user {
+        orphanOutputTokens = 0
+      }
+      let addedTokens = role == .user ? 0 : (max(0, outputTokens) + orphanOutputTokens)
+      if role != .user {
+        orphanOutputTokens = 0
+      }
       if role == .reply, let last = items.last, last.role == .reply {
         if !t.isEmpty {
           items[items.count - 1].text = last.text.isEmpty ? t : last.text + "\n\n" + t
@@ -1032,6 +1123,9 @@ enum SessionReader {
           for p in docs where !merged.contains(p) { merged.append(p) }
           items[items.count - 1].docs = merged
         }
+        if addedTokens > 0 {
+          items[items.count - 1].outputTokens += addedTokens
+        }
       } else {
         items.append(TimelineItem(
           id: (last?.id ?? 0) + items.count,
@@ -1040,9 +1134,11 @@ enum SessionReader {
           date: date,
           images: imgs,
           docs: docs,
+          outputTokens: addedTokens,
           fromQueuedCommand: fromQueuedCommand
         ))
       }
+      return true
     }
 
     /// 附属记录的第 i 段对应消息里第 i 张图：原图还在就换掉那张缓存图，不在就留着缓存图
@@ -1135,12 +1231,24 @@ enum SessionReader {
           let date = ISO.date(o["created_at"] as? String)
           let c = (o["content"] as? String) ?? ""
           let imgs = extractImagePaths(in: c)
-          if !c.isEmpty || !imgs.isEmpty { add(.reply, c, date, images: imgs) }
+          var pendingOut = agyOutputTokens(in: o)
+          if !c.isEmpty || !imgs.isEmpty {
+            if add(.reply, c, date, images: imgs, outputTokens: pendingOut) {
+              pendingOut = 0
+            }
+          }
           for t in (o["tool_calls"] as? [[String: Any]]) ?? [] {
             let name = (t["name"] as? String) ?? "工具"
             let rawArgs = t["args"] ?? t["arguments"] ?? t["input"]
             let idx = tool(name, rawArgs: rawArgs, date)
             pendingAgyIndices.append(idx)
+            if pendingOut > 0 {
+              toolOutputTokens += pendingOut
+              pendingOut = 0
+            }
+          }
+          if pendingOut > 0 {
+            attachOrphanOutputTokens(pendingOut)
           }
         case "GENERIC":
           guard !pendingAgyIndices.isEmpty else { break }
@@ -1248,17 +1356,27 @@ enum SessionReader {
             cachedDate = d
             return d
           }
+          var pendingOut = claudeOutputTokens(in: msg)
           for b in blocks {
             switch b["type"] as? String {
             case "text":
               let t = (b["text"] as? String) ?? ""
-              add(.reply, t, lineDate(), images: extractImagePaths(in: t))
+              if add(.reply, t, lineDate(), images: extractImagePaths(in: t), outputTokens: pendingOut) {
+                pendingOut = 0
+              }
             case "tool_use":
               let name = (b["name"] as? String) ?? "工具"
               let callId = b["id"] as? String
               _ = tool(name, rawArgs: b["input"], lineDate(), callId: callId)
+              if pendingOut > 0 {
+                toolOutputTokens += pendingOut
+                pendingOut = 0
+              }
             default: break
             }
+          }
+          if pendingOut > 0 {
+            attachOrphanOutputTokens(pendingOut)
           }
         default: break
         }
@@ -1736,6 +1854,17 @@ enum SessionReader {
     return try? String(contentsOfFile: f + "/walkthrough.md", encoding: .utf8)
   }
 
+  /// 从 agy 记录字典提取 `output_tokens`（与 `stats()` 共用）
+  private static func agyOutputTokens(in object: [String: Any]) -> Int {
+    max(0, (object["output_tokens"] as? Int) ?? 0)
+  }
+
+  /// 从 Claude `message` 字典提取 `usage.output_tokens`（与 `stats()` 共用）
+  private static func claudeOutputTokens(in message: [String: Any]) -> Int {
+    guard let u = message["usage"] as? [String: Any] else { return 0 }
+    return max(0, (u["output_tokens"] as? Int) ?? 0)
+  }
+
   /// 快速统计会话的时长与 token 消耗（agy 整文件扫，Claude / Codex 首行 + 尾部扫描，不卡界面）
   static func stats(_ s: SessionRef) -> SessionStats {
     var st = SessionStats()
@@ -1764,7 +1893,7 @@ enum SessionReader {
         if let m = o["model"] as? String, !m.isEmpty { st.model = m }
         let inp = (o["input_tokens"] as? Int) ?? 0
         let cache = (o["cache_read_tokens"] as? Int) ?? 0
-        let out = (o["output_tokens"] as? Int) ?? 0
+        let out = agyOutputTokens(in: o)
         if inp > 0 || cache > 0 || out > 0 {
           st.totalInputTokens += inp + cache
           st.totalCacheRead += cache
@@ -1824,7 +1953,7 @@ enum SessionReader {
           let inp = (u["input_tokens"] as? Int) ?? 0
           let cacheRead = (u["cache_read_input_tokens"] as? Int) ?? 0
           let cacheCreate = (u["cache_creation_input_tokens"] as? Int) ?? 0
-          let out = (u["output_tokens"] as? Int) ?? 0
+          let out = claudeOutputTokens(in: msg)
           let turnIn = inp + cacheRead + cacheCreate
           if turnIn > 0 || out > 0 {
             st.totalInputTokens += turnIn
