@@ -126,6 +126,58 @@ final class DirectSendTests: XCTestCase {
     XCTAssertTrue(ev.summary.hasPrefix("标题"))
   }
 
+  // MARK: - T179 强制投递
+
+  private func forceSend(state: SessionState, dropQueuedSeq: UInt64? = nil, delivered: Bool = true,
+                         onDeliver: @escaping () -> Void = {}) throws -> HaiyinCoordinator.DirectSendOutcome {
+    try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1", body: "继续", presences: [presence(id: "claude-t1", state: state)],
+      force: true, dropQueuedSeq: dropQueuedSeq, store: store,
+      deliver: { t, _, _, _ in
+        onDeliver()
+        return HaiyinCoordinator.DeliveryReport(
+          target: t.name, delivered: delivered, state: t.state, error: delivered ? nil : "消息停在输入框")
+      }
+    )
+  }
+
+  private func enqueue() throws -> UInt64 {
+    let out = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1", body: "继续", presences: [presence(id: "claude-t1", state: .working)], store: store)
+    return try XCTUnwrap(out.mqSeq)
+  }
+
+  private func claimInputs() throws -> [UInt64] {
+    try store.claim(consumerId: "claude-t1", matchTargets: ["claude-t1"], kinds: [.input]).map(\.seq)
+  }
+
+  func testForceDeliversWhenWorkingOrWaiting() throws {
+    for state in [SessionState.working, .waiting] {
+      var calls = 0
+      let out = try forceSend(state: state) { calls += 1 }
+      XCTAssertEqual(out.status, .delivered)
+      XCTAssertEqual(calls, 1)
+    }
+    XCTAssertTrue(store.readEvents(topic: MQStore.defaultTopic).isEmpty, "强制投递不入队")
+  }
+
+  func testForceDropsOnlyThatQueuedInput() throws {
+    let seq = try enqueue()
+    let other = try enqueue()
+    XCTAssertEqual(try forceSend(state: .working, dropQueuedSeq: seq).status, .delivered)
+    XCTAssertEqual(try claimInputs(), [other], "已强制发出的不再补推，其他排队的照常")
+  }
+
+  func testForceFailureKeepsQueuedInput() throws {
+    let seq = try enqueue()
+    XCTAssertThrowsError(try forceSend(state: .working, dropQueuedSeq: seq, delivered: false))
+    XCTAssertEqual(try claimInputs(), [seq])
+  }
+
+  func testForceStillThrowsWhenOffline() throws {
+    XCTAssertThrowsError(try forceSend(state: .off))
+  }
+
   // MARK: - 离线报错
 
   func testOfflineOrNoPaneThrows() throws {

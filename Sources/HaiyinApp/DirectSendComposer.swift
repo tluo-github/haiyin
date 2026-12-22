@@ -6,25 +6,35 @@ import SwiftUI
 enum DirectSendRunner {
   enum Outcome: Equatable {
     case delivered
-    case queued
+    /// 带上排队事件的序号，「立即发送」时用来销掉它
+    case queued(seq: UInt64?)
     case failed(String)
   }
 
   static var binary: String { Clix.binary ?? Paths.home + "/.haiyin/bin/haiyin" }
 
   /// 后台跑 `haiyin send`，不卡主线程
-  static func send(memberId: String, text: String) async -> Outcome {
+  static func send(memberId: String, text: String, force: Bool = false, dropQueuedSeq: UInt64? = nil) async -> Outcome {
     await withCheckedContinuation { cont in
       DispatchQueue.global(qos: .userInitiated).async {
-        cont.resume(returning: runSync(memberId: memberId, text: text))
+        cont.resume(returning: runSync(memberId: memberId, text: text, force: force, dropQueuedSeq: dropQueuedSeq))
       }
     }
   }
 
-  static func runSync(memberId: String, text: String) -> Outcome {
+  static func arguments(memberId: String, force: Bool, dropQueuedSeq: UInt64?) -> [String] {
+    var args = ["send", memberId, "-", "--json"]
+    if force {
+      args.append("--now")
+      if let dropQueuedSeq { args += ["--drop-queued", String(dropQueuedSeq)] }
+    }
+    return args
+  }
+
+  static func runSync(memberId: String, text: String, force: Bool = false, dropQueuedSeq: UInt64? = nil) -> Outcome {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: binary)
-    p.arguments = ["send", memberId, "-", "--json"]
+    p.arguments = arguments(memberId: memberId, force: force, dropQueuedSeq: dropQueuedSeq)
     let inPipe = Pipe()
     let outPipe = Pipe()
     let errPipe = Pipe()
@@ -51,7 +61,7 @@ enum DirectSendRunner {
     }
     if let res = try? JSONDecoder().decode(HaiyinCoordinator.DirectSendOutcome.self, from: stdout),
        res.status == .queued {
-      return .queued
+      return .queued(seq: res.mqSeq)
     }
     return .delivered
   }

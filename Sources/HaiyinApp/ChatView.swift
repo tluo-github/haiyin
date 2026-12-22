@@ -319,7 +319,18 @@ private struct PendingUserBubble: View {
     case .delivered:
       EmptyView()
     case .queued:
-      Label("已排队，停下后送达", systemImage: "clock").foregroundStyle(.secondary).wallpaperPlate()
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Label("已排队，停下后送达", systemImage: "clock").foregroundStyle(.secondary)
+        // 没有序号就没法销掉排队事件，会重复送达，不给按钮
+        if send.mqSeq != nil {
+          Button("立即发送") { PendingSendStore.shared.sendNow(send.id, memberId: send.memberId) }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(Color.accentColor)
+            .help("不等对方停下，直接投递到终端")
+        }
+      }
+      .wallpaperPlate()
     case .failed(let msg):
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text("发送失败：\(msg)")
