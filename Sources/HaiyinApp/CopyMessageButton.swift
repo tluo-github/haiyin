@@ -3,10 +3,12 @@ import SwiftUI
 
 /// 会话消息的「复制」小按钮：点一下复制整条 Markdown 原文，图标变对勾约 1.2 秒后复原。
 /// 显隐由调用方传 `visible` 控制，只改透明度、不改布局。
-/// 自己不垫底板，设了背景图时由所在那行的 plate 托住（见 `copyButtonPlate`）。
+/// 自己不垫底板：AI 回复里盖在正文卡片右上角，用户气泡里由所在那行的 plate 托住（见 `copyButtonPlate`）。
 struct CopyMessageButton: View {
   var text: String
   var visible: Bool
+  /// 鼠标没停在按钮上时的图标颜色
+  var idleStyle: HierarchicalShapeStyle = .tertiary
   static let width: CGFloat = 20
   @State private var copied = false
   @State private var hovering = false
@@ -27,7 +29,7 @@ struct CopyMessageButton: View {
     } label: {
       Image(systemName: copied ? "checkmark" : "doc.on.doc")
         .font(.system(size: 10.5))
-        .foregroundStyle(hovering ? .secondary : .tertiary)
+        .foregroundStyle(hovering ? .secondary : idleStyle)
         .frame(width: Self.width, height: 18)
         .background(
           RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -53,13 +55,13 @@ struct CopyMessageButton: View {
 }
 
 extension View {
-  /// 名字 / 时间那行的 plate：平时只垫文字，按钮出现时才延伸到按钮下面；行本身的布局宽度不变。
-  /// `edge` 是按钮在行内的哪一侧，`spacing` 是按钮和旁边文字的间距。
-  func copyButtonPlate(_ edge: Edge.Set, spacing: CGFloat, hasButton: Bool, visible: Bool) -> some View {
+  /// 用户气泡下「按钮 + 时间」那行的 plate：平时只垫文字，按钮出现时才延伸到左侧按钮下面；行本身的布局宽度不变。
+  /// `spacing` 是按钮和旁边文字的间距。
+  func copyButtonPlate(spacing: CGFloat, hasButton: Bool, visible: Bool) -> some View {
     let inset = hasButton && !visible ? CopyMessageButton.width + spacing : 0
-    return padding(edge, -inset)
+    return padding(.leading, -inset)
       .wallpaperPlate()
-      .padding(edge, inset)
+      .padding(.leading, inset)
       .animation(.easeInOut(duration: 0.12), value: visible)
   }
 }
