@@ -1215,23 +1215,18 @@ enum HaiyinCLI {
     let existing = try MemberStore.loadChecked()
     let explicitId = values["--id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
     let explicitName = values["--name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-    func pickId(_ list: [MemberRecord]) -> String {
+    // 在线分屏：同工具同角色同目录的旧登记只有已下线才沿用 ID，避免抢走在线大脑的登记（T165）
+    let livePanes: Set<String>? = dryRun ? nil : (try? ITermBridge.listPanes(timeout: 5)).map { Set($0.map(\.sessionId)) }
+    func pickId(_ list: [MemberRecord], ownSession: String? = nil) -> String {
       if let explicitId, !explicitId.isEmpty { return explicitId }
       let rawStem = task ?? projectName
       let stem = rawStem.lowercased()
         .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: "-")
       let base = stem.isEmpty ? tool.rawValue : "\(tool.rawValue)-\(stem)"
-      let norm = WorktreeManager.normalize(workDir)
-      let taken: (String) -> Bool = { id in
-        list.contains { m in
-          (m.id.lowercased() == id.lowercased() || m.name.lowercased() == id.lowercased())
-            && !(m.tool.rawValue == tool.rawValue && m.role == role && WorktreeManager.normalize(m.path) == norm)
-        }
-      }
-      if !taken(base) { return base }
-      var n = 2
-      while taken("\(base)-\(n)") { n += 1 }
-      return "\(base)-\(n)"
+      return MemberStore.startMemberId(
+        base: base, tool: tool, role: role, path: workDir,
+        existing: list, ownSession: ownSession, livePanes: livePanes
+      )
     }
 
     var result = StartResult(
@@ -1268,7 +1263,7 @@ enum HaiyinCLI {
     try MemberStore.update { list in
       // 新分屏可能已被 App 刷新时自动起名登记过：把那条自动登记并进来
       list.removeAll { $0.sessionId == sessionId && $0.autoNamed == true && $0.id != explicitId }
-      let id = pickId(list)
+      let id = pickId(list, ownSession: sessionId)
       result.id = id
       if explicitName?.isEmpty != false { result.name = id }
       let idx = list.firstIndex(where: { $0.id == id })

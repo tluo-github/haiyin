@@ -252,6 +252,39 @@ public enum MemberStore {
     return URL(fileURLWithPath: expanded).lastPathComponent
   }
 
+  /// `haiyin start` 选成员 ID：`base` 没人用就用它，否则加 `-2`、`-3`…
+  /// 同工具、同角色、同目录的旧登记可以沿用（接着用上次的名字），但**只限它已经下线**：
+  /// 没有分屏、分屏就是本次新开的 `ownSession`，或分屏已不在 `livePanes` 里。
+  /// `livePanes` 为 nil（读不到 iTerm 分屏列表）时一律当作在线，宁可多起一个 `-n` 也不抢在线成员的 ID。
+  public static func startMemberId(
+    base: String,
+    tool: AITool,
+    role: CollabRole,
+    path: String,
+    existing: [MemberRecord],
+    ownSession: String? = nil,
+    livePanes: Set<String>?
+  ) -> String {
+    let norm = WorktreeManager.normalize(path)
+    func reusable(_ m: MemberRecord) -> Bool {
+      guard m.tool == tool, m.role == role, WorktreeManager.normalize(m.path) == norm else { return false }
+      guard let sid = m.sessionId, !sid.isEmpty else { return true }
+      if let ownSession, sid == ownSession { return true }
+      guard let livePanes else { return false }
+      return !livePanes.contains(sid)
+    }
+    func taken(_ id: String) -> Bool {
+      let key = id.lowercased()
+      return existing.contains { m in
+        (m.id.lowercased() == key || m.name.lowercased() == key) && !reusable(m)
+      }
+    }
+    if !taken(base) { return base }
+    var n = 2
+    while taken("\(base)-\(n)") { n += 1 }
+    return "\(base)-\(n)"
+  }
+
   /// 按「工具 + 目录」起一个好记、不随分屏位置变化的名字：
   /// 副本 `T1-codex` 里的 Codex → `codex-t1`；`~/Code/quotlet` 里的 agy → `agy-quotlet`；重名加 `-2`、`-3`…
   public static func autoName(tool: AITool, path: String, existing: [MemberRecord]) -> String {
