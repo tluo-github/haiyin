@@ -77,15 +77,45 @@ struct SessionPages {
     case special(String)
   }
 
+  /// 分组会话拆分结果：在线直出，离线默认折叠并单独分页
+  struct Slice {
+    var online: [AgentRow]
+    var offlineTotal: Int
+    var offlineExpanded: Bool
+    var visibleOffline: [AgentRow]
+    var remainingOffline: Int
+  }
+
   private let size = 10
   private var extra: [Group: Int] = [:]
 
-  func limit(for group: Group, online: Int) -> Int {
-    max(size, online) + extra[group, default: 0]
+  /// 离线段分页上限（每页 10 条，不再用离线补足在线）
+  func limit(for group: Group) -> Int {
+    size + extra[group, default: 0]
   }
 
   mutating func loadMore(_ group: Group) {
     extra[group, default: 0] += size
+  }
+
+  /// 将已排好序的会话拆成在线列表与「已结束」离线段
+  func slice(
+    _ rows: [AgentRow],
+    group: Group,
+    expandedOffline: Set<Group>
+  ) -> Slice {
+    let online = rows.filter { $0.state != .missing }
+    let offline = rows.filter { $0.state == .missing }
+    let expanded = expandedOffline.contains(group)
+    let visibleOffline = expanded ? Array(offline.prefix(limit(for: group))) : []
+    let remaining = expanded ? max(0, offline.count - visibleOffline.count) : offline.count
+    return Slice(
+      online: online,
+      offlineTotal: offline.count,
+      offlineExpanded: expanded,
+      visibleOffline: visibleOffline,
+      remainingOffline: remaining
+    )
   }
 }
 
@@ -94,6 +124,8 @@ struct CollabLiveView: View {
   @Environment(Haiyin.self) private var desk
   @State private var configStore = ConfigStore.shared
   @State private var pages = SessionPages()
+  /// 每个工作区/分组的「已结束（N）」展开状态（只放内存，不持久化）
+  @State private var expandedOffline: Set<SessionPages.Group> = []
   @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
   /// 左栏底部「归档群 (N)」折叠开关（默认折叠）
   @State private var archivedChatsExpanded = false
@@ -176,8 +208,10 @@ struct CollabLiveView: View {
     // 每 10 秒读一次本地额度文件（只读，不联网）
     .task { await LiveQuota.shared.loop() }
     .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-      guard let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !env.isEmpty else { return }
-      archivedChatsExpanded = UserDefaults.standard.bool(forKey: "previewArchivedExpanded")
+      syncPreviewState()
+    }
+    .onAppear {
+      syncPreviewState()
     }
     .alert(
       "删除群「\(pendingDelete?.title ?? "")」？",
@@ -211,6 +245,20 @@ struct CollabLiveView: View {
     .onChange(of: projectsToRemember, initial: true) { _, names in
       guard !names.isEmpty else { return }
       configStore.rememberSidebarProjects(names)
+    }
+  }
+
+  /// 截图预览专用：在设置 HAIYIN_PREVIEW_CMD_FILE 时同步折叠展开状态
+  private func syncPreviewState() {
+    guard let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !env.isEmpty else { return }
+    archivedChatsExpanded = UserDefaults.standard.bool(forKey: "previewArchivedExpanded")
+    if let raw = UserDefaults.standard.string(forKey: "previewOfflineExpanded") {
+      if raw.isEmpty || raw == "off" {
+        expandedOffline.removeAll()
+      } else {
+        let targets = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        expandedOffline = Set(targets.map { SessionPages.Group.project($0) })
+      }
     }
   }
 
@@ -392,25 +440,25 @@ struct CollabLiveView: View {
       if errorCount > 0 {
         HStack(spacing: 4) {
           Circle().fill(AgentState.error.color).frame(width: 6, height: 6)
-          Text("\(errorCount) error").font(.caption.weight(.semibold)).foregroundStyle(AgentState.error.color)
+          Text("\(errorCount) 个出错").font(.caption.weight(.semibold)).foregroundStyle(AgentState.error.color)
         }
       }
       if workingCount > 0 {
         HStack(spacing: 4) {
           Circle().fill(AgentState.working.color).frame(width: 6, height: 6)
-          Text("\(workingCount) working").font(.caption.weight(.medium)).foregroundStyle(AgentState.working.color)
+          Text("\(workingCount) 在跑").font(.caption.weight(.medium)).foregroundStyle(AgentState.working.color)
         }
       }
       if waitingCount > 0 {
         HStack(spacing: 4) {
           Circle().fill(AgentState.waiting.color).frame(width: 6, height: 6)
-          Text("\(waitingCount) waiting").font(.caption.weight(.medium)).foregroundStyle(AgentState.waiting.color)
+          Text("\(waitingCount) 等回复").font(.caption.weight(.medium)).foregroundStyle(AgentState.waiting.color)
         }
       }
       if doneCount > 0 {
         HStack(spacing: 4) {
           Circle().fill(AgentState.done.color).frame(width: 6, height: 6)
-          Text("\(doneCount) done").font(.caption.weight(.medium)).foregroundStyle(AgentState.done.color)
+          Text("\(doneCount) 刚完成").font(.caption.weight(.medium)).foregroundStyle(AgentState.done.color)
         }
       }
       if errorCount == 0 && workingCount == 0 && waitingCount == 0 && doneCount == 0 {
@@ -560,24 +608,56 @@ struct CollabLiveView: View {
 
   @ViewBuilder
   private func sessionRows(_ rows: [AgentRow], group: SessionPages.Group) -> some View {
-    // 列表已按在线优先排序，分页只截断离线部分。
-    let online = rows.prefix { $0.state != .missing }.count
-    let visible = rows.prefix(pages.limit(for: group, online: online))
-    ForEach(visible) { AgentListRow(row: $0) }
-    if visible.count < rows.count {
+    let slice = pages.slice(rows, group: group, expandedOffline: expandedOffline)
+    ForEach(slice.online) { AgentListRow(row: $0) }
+    if slice.offlineTotal > 0 {
       Button {
-        pages.loadMore(group)
-      } label: {
-        HStack(spacing: 5) {
-          Image(systemName: "chevron.down").font(.caption2)
-          Text("加载更多（剩余 \(rows.count - visible.count) 条）").font(.caption)
+        withAnimation(.easeInOut(duration: 0.16)) {
+          if expandedOffline.contains(group) {
+            expandedOffline.remove(group)
+          } else {
+            expandedOffline.insert(group)
+          }
         }
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+      } label: {
+        HStack(spacing: 4) {
+          Text("已结束（\(slice.offlineTotal)）")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+          Image(systemName: slice.offlineExpanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(.tertiary)
+          Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(slice.offlineExpanded ? DS.subtleFill : Color.clear)
+        )
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .help(slice.offlineExpanded ? "收起已结束的会话" : "展开查看 \(slice.offlineTotal) 个已结束的会话")
+
+      if slice.offlineExpanded {
+        ForEach(slice.visibleOffline) { AgentListRow(row: $0) }
+        if slice.remainingOffline > 0 {
+          Button {
+            pages.loadMore(group)
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "chevron.down").font(.caption2)
+              Text("加载更多（剩余 \(slice.remainingOffline) 条）").font(.caption)
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
+      }
     }
   }
 
@@ -1049,16 +1129,19 @@ private struct AgentListRow: View {
     }
   }
 
-  /// 副本会话的悬停说明：「项目 · 任务 · 分支」+ 副本目录
+  /// 副本会话的悬停路径说明：副本目录与任务/分支标签
   private var worktreeHelp: String? {
     guard let wt = row.worktree else { return nil }
-    let project = row.project.isEmpty ? wt.project : row.project
-    return "在副本里干活：\(project) · \(wt.label)\n\(Paths.pretty(wt.worktreeRoot))"
+    let pretty = Paths.pretty(wt.worktreeRoot)
+    return wt.label.isEmpty ? pretty : "\(pretty)（\(wt.label)）"
   }
 
-  /// 第 1 行跟在名称后的简短描述（任务标题 / 步骤 / 摘要）
+  /// 运行中跟在标题后的当前步骤 / 简短描述
   private var inlineDesc: String? {
-    if let t = row.task {
+    if let active = row.session?.steps?.activeStepTitle, !active.isEmpty {
+      return active
+    }
+    if multiCollab, let t = row.task {
       return collab.taskTitle(t, project: row.project)
     }
     if row.unrecognized {
@@ -1073,7 +1156,7 @@ private struct AgentListRow: View {
     return nil
   }
 
-  /// 第 2 行：优先展示「时长 · 上下文 · 共 xxx」；没会话统计时回退显示端口/分屏/路径
+  /// 指标或路径回退信息（挪进悬停说明）
   private var secondLine: (isMetrics: Bool, text: String)? {
     if let st = row.session?.stats {
       var parts: [String] = []
@@ -1097,10 +1180,50 @@ private struct AgentListRow: View {
     return fallback.isEmpty ? nil : (false, fallback)
   }
 
+  /// 悬停说明：第一行「任务号 · 副本路径 · 5h 额度 · 最后活动时间」，附带出错/摘要/指标/步骤
+  private func rowHelp(profile: Clix.Profile?) -> String {
+    var head: [String] = []
+    if multiCollab, let t = row.task, !t.isEmpty {
+      head.append(t)
+    }
+    if let wt = worktreeHelp {
+      head.append(wt)
+    } else if !row.path.isEmpty {
+      head.append(Paths.pretty(row.path))
+    }
+    if ConfigStore.shared.config.showUsageInSidebar,
+       let quota = LiveQuota.shared.info(for: row, profile: profile),
+       let label = quota.label {
+      head.append(label)
+    }
+    if row.lastActivity != .distantPast {
+      head.append(ChatTime.long(row.lastActivity))
+    }
+
+    var lines: [String] = []
+    if !head.isEmpty {
+      lines.append(head.joined(separator: " · "))
+    }
+    if row.state == .error, let ed = row.errorDetail, !ed.isEmpty {
+      lines.append("出错：\(ed)")
+    } else if let desc = inlineDesc, !desc.isEmpty {
+      lines.append(desc)
+    }
+    if let second = secondLine,
+       !lines.contains(where: { $0.contains(second.text) }) {
+      lines.append(second.text)
+    }
+    if let plan = row.session?.steps, plan.totalCount > 0, !(row.state == .missing && plan.isAllCompleted) {
+      lines.append("步骤 \(plan.summaryText)")
+    }
+    return lines.isEmpty ? row.title : lines.joined(separator: "\n")
+  }
+
   var body: some View {
     let profile = collab.accountProfile(for: row)
     let visual = MemberVisual.forAgentRow(row, multiCollab: multiCollab)
     let collabRole = MemberVisual.collabRole(for: row, multiCollab: multiCollab)
+    let isOffline = row.state == .missing
     Button {
       // 第一次点选中这个会话；再点一次已选中的行，右栏在会话概览和成员信息卡之间切换（T28）
       if selected {
@@ -1110,126 +1233,42 @@ private struct AgentListRow: View {
         desk.chatThread = nil
       }
     } label: {
-      VStack(alignment: .leading, spacing: 5) {
-        HStack(alignment: .center, spacing: 9) {
-          Button(action: toggleCard) {
-            MemberAvatar(visual: visual, size: 26)
-          }
-          .buttonStyle(MemberTapStyle(active: cardOpen, cornerRadius: 9))
-          .help(cardOpen ? "收起成员信息卡" : "看 \(row.title) 的成员信息卡")
+      HStack(alignment: .center, spacing: 7) {
+        Button(action: toggleCard) {
+          MemberAvatar(visual: visual, size: 20)
+        }
+        .buttonStyle(MemberTapStyle(active: cardOpen, cornerRadius: 7))
+        .help(cardOpen ? "收起成员信息卡" : "看 \(row.title) 的成员信息卡")
 
-          VStack(alignment: .leading, spacing: 2.5) {
-            // 第 1 行：名称（一律 .primary）+ 角色标签 + 右侧状态
-            HStack(alignment: .center, spacing: 5) {
-              Text(row.title)
-                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .layoutPriority(2)
+        Text(row.title)
+          .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+          .foregroundStyle(isOffline ? .secondary : .primary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(2)
 
-              if collabRole != .worker, let label = MemberVisual.roleLabel(collabRole) {
-                RoleTag(label: label, tint: visual.tint)
-                  .fixedSize()
-                  .layoutPriority(2)
-              }
-
-              Spacer(minLength: 4)
-              trailingTag
-                .layoutPriority(2)
-            }
-
-            // 第 2 行：任务/副本胶囊 + 简短描述/指标 + 紧凑额度（适配 ~248pt 窄栏）
-            HStack(spacing: 4) {
-              if multiCollab, let t = row.task {
-                HStack(spacing: 2) {
-                  if row.worktree?.task == t {
-                    Image(systemName: "arrow.triangle.branch")
-                      .font(.system(size: 8, weight: .semibold))
-                  }
-                  Text(t)
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                }
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 0.5)
-                .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(Color.accentColor.opacity(0.11)))
-                .help(worktreeHelp ?? "任务 \(t)")
-                .layoutPriority(2)
-              } else if let wt = row.worktree {
-                HStack(spacing: 2) {
-                  Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 8, weight: .semibold))
-                  Text(wt.task ?? wt.branch ?? "副本")
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 0.5)
-                .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(DS.subtleFill))
-                .help(worktreeHelp ?? "副本")
-                .layoutPriority(1)
-              }
-
-              if row.state == .error, let ed = row.errorDetail, !ed.isEmpty {
-                Text(ed)
-                  .font(.system(size: 10.5, weight: .medium))
-                  .foregroundStyle(AgentState.error.color)
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-                  .help(ed)
-              } else if let desc = inlineDesc {
-                Text(desc)
-                  .font(.system(size: 10.5))
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              } else if let second = secondLine {
-                Text(second.text)
-                  .font(.system(size: 10).monospacedDigit())
-                  .foregroundStyle(.tertiary)
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              }
-
-              Spacer(minLength: 2)
-
-              if ConfigStore.shared.config.showUsageInSidebar,
-                 let quota = LiveQuota.shared.info(for: row, profile: profile) {
-                QuotaTag(info: quota, compact: true)
-                  .help(quota.tooltip)
-                  .layoutPriority(2)
-              }
-            }
-          }
+        if collabRole == .brain, let label = MemberVisual.roleLabel(collabRole) {
+          RoleTag(label: label, tint: visual.tint)
+            .fixedSize()
+            .layoutPriority(2)
         }
 
-        // 第 3 行（有步骤清单时显示；已下线且全部完成则隐藏）：细蓝色进度条 +「4/5 · 进行中那步的标题」（T72 / T126）
-        if let plan = row.session?.steps, plan.totalCount > 0, !(row.state == .missing && plan.isAllCompleted) {
-          VStack(alignment: .leading, spacing: 3) {
-            StepProgressBar(progress: plan.progress, height: 2.5)
-            HStack(spacing: 4) {
-              Text("\(plan.completedCount)/\(plan.totalCount)")
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(DS.stepBlue)
-              if let active = plan.activeStepTitle, !active.isEmpty {
-                Text("·")
-                  .font(.system(size: 10))
-                  .foregroundStyle(.tertiary)
-                Text(active)
-                  .font(.system(size: 10))
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              }
-              Spacer(minLength: 0)
-            }
-          }
-          .padding(.top, 1)
-          .help("步骤进度 \(plan.summaryText)")
+        if row.state == .working, let desc = inlineDesc {
+          Text(desc)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .layoutPriority(0)
         }
+
+        Spacer(minLength: 4)
+
+        statusDot
+          .layoutPriority(2)
       }
       .padding(.horizontal, 8)
-      .padding(.vertical, 6)
+      .frame(height: 29)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1238,6 +1277,7 @@ private struct AgentListRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .help(rowHelp(profile: profile))
     .onHover { hover = $0 }
     .contextMenu {
       Button(action: toggleCard) {
@@ -1294,71 +1334,24 @@ private struct AgentListRow: View {
     }
   }
 
+  /// 右侧状态圆点：离线不显示，其余状态用对应色圆点
   @ViewBuilder
-  private var trailingTag: some View {
+  private var statusDot: some View {
     switch row.state {
-    case .working:
-      HStack(spacing: 4) {
-        ProgressView().controlSize(.mini).scaleEffect(0.7)
-        Text("working")
-          .font(.system(size: 10.5, weight: .medium))
-          .foregroundStyle(AgentState.working.color)
-      }
-      .padding(.horizontal, 6)
-      .padding(.vertical, 1.5)
-      .background(Capsule().fill(AgentState.working.color.opacity(0.11)))
-    case .waiting:
-      HStack(spacing: 4) {
-        Circle().fill(AgentState.waiting.color).frame(width: 5.5, height: 5.5)
-        Text("waiting")
-          .font(.system(size: 10.5, weight: .semibold))
-          .foregroundStyle(AgentState.waiting.color)
-      }
-      .padding(.horizontal, 6)
-      .padding(.vertical, 1.5)
-      .background(Capsule().fill(AgentState.waiting.color.opacity(0.13)))
     case .error:
-      HStack(spacing: 4) {
-        Circle().fill(AgentState.error.color).frame(width: 5.5, height: 5.5)
-        Text("error")
-          .font(.system(size: 10.5, weight: .semibold))
-          .foregroundStyle(AgentState.error.color)
-      }
-      .padding(.horizontal, 6)
-      .padding(.vertical, 1.5)
-      .background(Capsule().fill(AgentState.error.color.opacity(0.14)))
-      .help(row.errorDetail ?? "会话出错")
+      Circle().fill(AgentState.error.color).frame(width: 7, height: 7)
+    case .working:
+      Circle().fill(AgentState.working.color).frame(width: 7, height: 7)
+    case .waiting:
+      Circle().fill(AgentState.waiting.color).frame(width: 7, height: 7)
     case .done:
-      HStack(spacing: 4) {
-        Circle().fill(AgentState.done.color).frame(width: 5.5, height: 5.5)
-        Text("done")
-          .font(.system(size: 10.5, weight: .medium))
-          .foregroundStyle(AgentState.done.color)
-      }
-      .padding(.horizontal, 6)
-      .padding(.vertical, 1.5)
-      .background(Capsule().fill(AgentState.done.color.opacity(0.11)))
+      Circle().fill(AgentState.done.color).frame(width: 7, height: 7)
     case .missing:
-      Text("off")
-        .font(.system(size: 10.5))
-        .foregroundStyle(.tertiary)
+      EmptyView()
     case .idle, .unknown:
-      if row.unrecognized {
-        HStack(spacing: 4) {
-          Circle().fill(Color.gray.opacity(0.75)).frame(width: 5.5, height: 5.5)
-          Text("未接入")
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 1.5)
-        .background(Capsule().fill(DS.subtleFill))
-        .help("重开会话或在 Codex 里 /hooks 确认")
-      } else if let p = row.pane {
-        Text(p.coordinate)
-          .font(.system(size: 10.5).monospacedDigit())
-          .foregroundStyle(.tertiary)
-      }
+      Circle()
+        .fill(row.unrecognized ? Color.gray.opacity(0.75) : Color.secondary.opacity(0.45))
+        .frame(width: 6.5, height: 6.5)
     }
   }
 }
