@@ -9,6 +9,8 @@ enum ChatLayout {
   static let sidebarMinWidth: CGFloat = 224
   static let sidebarIdealWidth: CGFloat = 248
   static let sidebarMaxWidth: CGFloat = 320
+  /// 左侧会话行相对工作区标题的左缩进（对齐 ProjectHeaderRow：leading 2 + chevron 12 + spacing 3 = 17pt）
+  static let sidebarRowIndent: CGFloat = 17
 
   /// 中间对话阅读列左右各留 32pt 边距，自适应占满中间区域，上限 960pt
   static let readingHorizontalMargin: CGFloat = 32

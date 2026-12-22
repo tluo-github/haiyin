@@ -114,42 +114,74 @@ final class SessionSidebarTests: XCTestCase {
   func testIndependentPages() {
     var pages = SessionPages()
     let group = SessionPages.Group.project("海印")
-    XCTAssertEqual(pages.limit(for: group, online: 0), 5)
-    XCTAssertEqual(pages.limit(for: group, online: 2), 5)
+    XCTAssertEqual(pages.limit(for: group, online: 0), 0)
+    XCTAssertEqual(pages.limit(for: group, online: 2), 2)
     XCTAssertEqual(pages.limit(for: group, online: 7), 7)
     pages.loadMore(group)
-    XCTAssertEqual(pages.limit(for: group, online: 2), 15)
-    XCTAssertEqual(pages.limit(for: group, online: 7), 17)
+    XCTAssertEqual(pages.limit(for: group, online: 2), 7)
+    XCTAssertEqual(pages.limit(for: group, online: 7), 12)
     pages.loadMore(group)
-    XCTAssertEqual(pages.limit(for: group, online: 2), 25)
+    XCTAssertEqual(pages.limit(for: group, online: 2), 12)
     // 不同分组互不影响
-    XCTAssertEqual(pages.limit(for: .project("知量"), online: 0), 5)
+    XCTAssertEqual(pages.limit(for: .project("知量"), online: 0), 0)
   }
 
-  func testUnderFiveOnlineBackfillsWithOfflineAndLoadsMoreByTen() {
+  func testDefaultShowsOnlyOnlineAndLoadsMoreByFive() {
     var pages = SessionPages()
     let group = SessionPages.Group.project("海印")
-    // 在线 2 条 + 离线 20 条：首屏显示 5 条（2 在线 + 3 离线），剩余 17 条
+    // 在线 2 条 + 离线 20 条：默认只显示 2 条在线，剩余 20 条
     let onlineRows = (1...2).map { online("on-\($0)", created: TimeInterval(200 - $0), modified: 200) }
     let offlineRows = (1...20).map { row("off-\($0)", .missing, TimeInterval(100 - $0)) }
     let rows = (onlineRows + offlineRows).sorted(by: AgentRow.sidebarOrder)
 
     let page1 = pages.slice(rows, group: group)
-    XCTAssertEqual(page1.visible.map(\.id), ["on-1", "on-2", "off-1", "off-2", "off-3"])
-    XCTAssertEqual(page1.remaining, 17)
+    XCTAssertEqual(page1.visible.map(\.id), ["on-1", "on-2"])
+    XCTAssertEqual(page1.remaining, 20)
 
-    // 加载更多一次：再多显示 10 条 → 15 条，剩余 7 条
+    // 加载更多一次：多显示 5 条离线 → 7 条，剩余 15 条
     pages.loadMore(group)
     let page2 = pages.slice(rows, group: group)
-    XCTAssertEqual(page2.visible.count, 15)
-    XCTAssertEqual(page2.visible.last?.id, "off-13")
-    XCTAssertEqual(page2.remaining, 7)
+    XCTAssertEqual(page2.visible.count, 7)
+    XCTAssertEqual(page2.visible.last?.id, "off-5")
+    XCTAssertEqual(page2.remaining, 15)
 
-    // 再加载更多一次：全部 22 条，剩余 0
+    // 再加载更多一次：12 条，剩余 10 条
     pages.loadMore(group)
     let page3 = pages.slice(rows, group: group)
-    XCTAssertEqual(page3.visible.count, 22)
+    XCTAssertEqual(page3.visible.count, 12)
+    XCTAssertEqual(page3.visible.last?.id, "off-10")
+    XCTAssertEqual(page3.remaining, 10)
+  }
+
+  func testAllOfflineShowsZeroInitiallyAndLoadsMoreByFive() {
+    var pages = SessionPages()
+    let group = SessionPages.Group.project("海印")
+    // 全是离线 8 条：默认显示 0 条，剩余 8 条
+    let rows = (1...8).map { row("off-\($0)", .missing, TimeInterval(100 - $0)) }
+      .sorted(by: AgentRow.sidebarOrder)
+
+    let page1 = pages.slice(rows, group: group)
+    XCTAssertTrue(page1.visible.isEmpty)
+    XCTAssertEqual(page1.remaining, 8)
+
+    // 加载更多一次：显示 5 条，剩余 3 条
+    pages.loadMore(group)
+    let page2 = pages.slice(rows, group: group)
+    XCTAssertEqual(page2.visible.map(\.id), ["off-1", "off-2", "off-3", "off-4", "off-5"])
+    XCTAssertEqual(page2.remaining, 3)
+
+    // 再加载更多一次：全部 8 条，剩余 0
+    pages.loadMore(group)
+    let page3 = pages.slice(rows, group: group)
+    XCTAssertEqual(page3.visible.count, 8)
     XCTAssertEqual(page3.remaining, 0)
+  }
+
+  func testEmptyGroupShowsNothing() {
+    let pages = SessionPages()
+    let slice = pages.slice([], group: .project("海印"))
+    XCTAssertTrue(slice.visible.isEmpty)
+    XCTAssertEqual(slice.remaining, 0)
   }
 
   func testMoreThanFiveOnlineShowsAllOnlineWithoutOfflineBackfill() {
@@ -165,12 +197,12 @@ final class SessionSidebarTests: XCTestCase {
     XCTAssertTrue(page1.visible.allSatisfy { $0.state != .missing })
     XCTAssertEqual(page1.remaining, 12)
 
-    // 加载更多一次：再多显示 10 条离线 → 17 条，剩余 2 条
+    // 加载更多一次：再多显示 5 条离线 → 12 条，剩余 7 条
     pages.loadMore(group)
     let page2 = pages.slice(rows, group: group)
-    XCTAssertEqual(page2.visible.count, 17)
-    XCTAssertEqual(page2.visible.last?.id, "off-10")
-    XCTAssertEqual(page2.remaining, 2)
+    XCTAssertEqual(page2.visible.count, 12)
+    XCTAssertEqual(page2.visible.last?.id, "off-5")
+    XCTAssertEqual(page2.remaining, 7)
   }
 
   // MARK: - T112 离线可移除、在线无移除 & 忽略旧配置 hiddenSessionKeys

@@ -77,25 +77,24 @@ struct SessionPages {
     case special(String)
   }
 
-  /// 分组会话分页结果：在线全显示，不满首屏上限时用离线补足，其余走「加载更多」
+  /// 分组会话分页结果：默认只显示在线会话，离线会话通过「加载更多」按页展开
   struct Slice {
     var visible: [AgentRow]
     var remaining: Int
   }
 
-  static let initialSize = 5
-  static let pageSize = 10
+  static let pageSize = 5
   private var extra: [Group: Int] = [:]
 
   func limit(for group: Group, online: Int) -> Int {
-    max(Self.initialSize, online) + extra[group, default: 0]
+    online + extra[group, default: 0]
   }
 
   mutating func loadMore(_ group: Group) {
     extra[group, default: 0] += Self.pageSize
   }
 
-  /// 按当前分页上限切出可见会话与剩余数量（调用方已按 sidebarOrder 排好序）
+  /// 按当前分页上限切出可见会话与剩余数量（调用方已按 sidebarOrder 排好序：在线在前、离线在后）
   func slice(_ rows: [AgentRow], group: Group) -> Slice {
     let online = rows.filter { $0.state != .missing }.count
     let visible = Array(rows.prefix(limit(for: group, online: online)))
@@ -583,7 +582,10 @@ struct CollabLiveView: View {
   @ViewBuilder
   private func sessionRows(_ rows: [AgentRow], group: SessionPages.Group) -> some View {
     let slice = pages.slice(rows, group: group)
-    ForEach(slice.visible) { AgentListRow(row: $0) }
+    ForEach(slice.visible) {
+      AgentListRow(row: $0)
+        .padding(.leading, ChatLayout.sidebarRowIndent)
+    }
     if slice.remaining > 0 {
       Button {
         pages.loadMore(group)
@@ -598,6 +600,7 @@ struct CollabLiveView: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .padding(.leading, ChatLayout.sidebarRowIndent)
     }
   }
 
