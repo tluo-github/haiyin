@@ -227,30 +227,7 @@ struct ChatView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-      if ChatStepsStrip.shouldShow(steps), let steps {
-        ChatStepsStrip(plan: steps)
-          .frame(maxWidth: ChatLayout.readingMaxWidth)
-          .padding(.horizontal, ChatLayout.readingHorizontalMargin)
-          .padding(.bottom, 6)
-          .padding(.top, 8)
-          .frame(maxWidth: .infinity)
-      }
-
-      let workingActivity = row.state == .working ? ToolStep.workingActivity(from: items) : nil
-      StatusFooterBar(
-        row: row,
-        activeToolLabel: workingActivity?.toolLabel,
-        roundStartedAt: workingActivity?.roundStartedAt,
-        modelName: modelName,
-        quota: quota,
-        onResume: onResume
-      )
-        .id(row.id)
-        .frame(maxWidth: ChatLayout.readingMaxWidth)
-        .padding(.horizontal, ChatLayout.readingHorizontalMargin)
-        .padding(.bottom, 10)
-        .padding(.top, 8)
-        .frame(maxWidth: .infinity)
+      composerDock
     }
     // 设了背景图时对话区铺照片（只这一块）；没设就是原来的 DS.canvas
     .background(WallpaperChatBackdrop())
@@ -258,6 +235,49 @@ struct ChatView: View {
     .onChange(of: items.last, initial: true) {
       PendingSendStore.shared.reconcile(memberId: row.id, items: items)
     }
+  }
+
+  /// 底部输入区：步骤清单条（如有）+ 运行中「正在」条（working 时）+ 输入框与状态行
+  @ViewBuilder
+  private var composerDock: some View {
+    let hasSteps = ChatStepsStrip.shouldShow(steps)
+    if hasSteps, let steps {
+      ChatStepsStrip(plan: steps)
+        .frame(maxWidth: ChatLayout.readingMaxWidth)
+        .padding(.horizontal, ChatLayout.readingHorizontalMargin)
+        .padding(.bottom, 6)
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity)
+    }
+
+    if row.state == .working {
+      let workingActivity = ToolStep.workingActivity(from: items)
+      WorkingNowBar(
+        label: WorkingNowBar.resolveLabel(
+          activeToolLabel: workingActivity.toolLabel,
+          detailLine: StatusFooterBar.detailLine(for: row)
+        ),
+        startedAt: workingActivity.roundStartedAt
+      )
+      .frame(maxWidth: ChatLayout.readingMaxWidth, alignment: .leading)
+      .padding(.horizontal, ChatLayout.readingHorizontalMargin)
+      .padding(.top, hasSteps ? 0 : 8)
+      .padding(.bottom, 6)
+      .frame(maxWidth: .infinity)
+    }
+
+    StatusFooterBar(
+      row: row,
+      modelName: modelName,
+      quota: quota,
+      onResume: onResume
+    )
+    .id(row.id)
+    .frame(maxWidth: ChatLayout.readingMaxWidth)
+    .padding(.horizontal, ChatLayout.readingHorizontalMargin)
+    .padding(.bottom, 10)
+    .padding(.top, row.state == .working ? 0 : 8)
+    .frame(maxWidth: .infinity)
   }
 }
 
@@ -1995,11 +2015,56 @@ private struct ChatCodeBlock: View {
   }
 }
 
+/// T191：会话运行中在输入框正上方显示的「正在做什么」单行状态条。
+private struct WorkingNowBar: View {
+  var label: String
+  var startedAt: Date? = nil
+
+  /// 文案优先级：当前工具名 → 状态详情 → 兜底「思考中…」
+  static func resolveLabel(activeToolLabel: String?, detailLine: String?) -> String {
+    if let l = activeToolLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !l.isEmpty {
+      return l
+    }
+    if let d = detailLine?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
+      return d
+    }
+    return "思考中…"
+  }
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 7) {
+      ProgressView()
+        .controlSize(.small)
+        .tint(AgentState.working.color)
+
+      Text(label)
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .help(label)
+
+      if let startedAt {
+        ElapsedTimerText(since: startedAt, prefix: "· ")
+          .font(.system(size: 12).monospacedDigit())
+          .foregroundStyle(.secondary)
+          .fixedSize()
+      }
+    }
+    .wallpaperPlate()
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .fill(AgentState.working.color.opacity(0.08))
+    )
+  }
+}
+
 /// 底栏：多行输入框（回车经 `haiyin send` 原文投递）+ 框下方单行状态与模型/额度信息。
 private struct StatusFooterBar: View {
   var row: AgentRow
-  var activeToolLabel: String? = nil
-  var roundStartedAt: Date? = nil
   var modelName: String? = nil
   var quota: QuotaInfo? = nil
   var onResume: (() -> Void)? = nil
@@ -2072,29 +2137,7 @@ private struct StatusFooterBar: View {
           .onHover { resumeHover = $0 }
         }
 
-        if row.state == .working {
-          if let label = activeToolLabel, !label.isEmpty {
-            Text("· 正在：\(label)")
-              .font(.system(size: 11))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .truncationMode(.tail)
-              .help(label)
-          } else if let l = detailLine, !l.isEmpty {
-            Text("· \(l)")
-              .font(.system(size: 11))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .truncationMode(.tail)
-              .help(l)
-          }
-          if let startedAt = roundStartedAt {
-            ElapsedTimerText(since: startedAt, prefix: "· 本轮 ")
-              .font(.system(size: 11).monospacedDigit())
-              .foregroundStyle(.secondary)
-              .fixedSize()
-          }
-        } else {
+        if row.state != .working {
           if row.delivered {
             Text("已交付")
               .font(.system(size: 10, weight: .semibold))
@@ -2282,7 +2325,7 @@ private struct StatusFooterBar: View {
     attachments = []
   }
 
-  private var detailLine: String? {
+  static func detailLine(for row: AgentRow) -> String? {
     if row.state == .missing { return nil }
     if row.state == .error {
       return "请切到 iTerm 查看报错，切换账号或重新发消息后自动恢复"
@@ -2291,6 +2334,8 @@ private struct StatusFooterBar: View {
     if row.unrecognized { return row.unrecognizedHint }
     return row.lastLine
   }
+
+  private var detailLine: String? { Self.detailLine(for: row) }
 
   private var title: String {
     switch row.state {
