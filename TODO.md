@@ -9,4 +9,3 @@
 | T186 | 会话时间线向 Claude 看齐：AI 回复去装饰、正文收窄（`docs/tasks/T186.md`） | claude | 进行中 |
 | T187 | 会话顶栏合一、状态挪到输入框下方（`docs/tasks/T187.md`） | agy | 进行中 |
 | T188 | 左栏会话一行一个、已结束的折叠（`docs/tasks/T188.md`） | agy | 进行中 |
-| T189 | 斜杠命令投递不误报失败（`docs/tasks/T189.md`） | agy | 进行中 |
