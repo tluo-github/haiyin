@@ -56,6 +56,19 @@ final class PendingSendsTests: XCTestCase {
     XCTAssertEqual(store.reconcile(memberId: member, items: [], now: t0.addingTimeInterval(70)), [s.id])
   }
 
+  func testSlashClearDeliveredExpiresAfter60SecondsEvenWhenNewMessagesArrive() {
+    let store = PendingSendStore()
+    let clearSend = send("/clear")
+    store.add(clearSend)
+    store.update(clearSend.id, memberId: member, status: .delivered, now: t0.addingTimeInterval(2))
+
+    let nextMsg = user(1, "新会话的第一条任务", 5)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [nextMsg], now: t0.addingTimeInterval(61)), [])
+    XCTAssertEqual(store.list(member).map(\.status), [.delivered])
+    XCTAssertEqual(store.reconcile(memberId: member, items: [nextMsg], now: t0.addingTimeInterval(62)), [clearSend.id])
+    XCTAssertTrue(store.list(member).isEmpty)
+  }
+
   func testQueuedNeverExpires() {
     let store = PendingSendStore()
     let s = send("排队的", status: .queued)

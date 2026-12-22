@@ -572,6 +572,132 @@ final class HookTests: XCTestCase {
     XCTAssertEqual(agyProbe.check(fingerprint: fp, now: now), .found)
   }
 
+  func testIsSlashCommandClassification() {
+    // 合法斜杠命令（含前后空白、尾随换行、带参数、带命名空间冒号）
+    XCTAssertTrue(DeliveryProbe.isSlashCommand("/clear"))
+    XCTAssertTrue(DeliveryProbe.isSlashCommand("  /clear  "))
+    XCTAssertTrue(DeliveryProbe.isSlashCommand("  /compact\n"))
+    XCTAssertTrue(DeliveryProbe.isSlashCommand("/compact 保留关键决定"))
+    XCTAssertTrue(DeliveryProbe.isSlashCommand("/model sonnet"))
+    XCTAssertTrue(DeliveryProbe.isSlashCommand("/plugin:review"))
+    XCTAssertTrue(DeliveryProbe.isSlashCommand("/add-dir /tmp/work"))
+    XCTAssertEqual(DeliveryProbe.slashCommandName("  /CLEAR  "), "clear")
+
+    // 非斜杠命令：多行、带附件、单发文件路径、普通文本含 /、空白与单独斜杠
+    XCTAssertFalse(DeliveryProbe.isSlashCommand(""))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("   "))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("/"))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("/   "))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("/ clear"))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("// 注释"))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("/clear\n第二行"))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("/clear\n\n/Users/test/1.png"))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("/Users/test/1.png"))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("请帮我执行 /clear"))
+    XCTAssertFalse(DeliveryProbe.isSlashCommand("看看 a/b 文件"))
+  }
+
+  func testDeliveryProbeSlashCommandsAndNormalFallback() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-slash", isDirectory: true).path
+    let now = Date()
+    let env = ["ITERM_SESSION_ID": "w0t0p0:PANE-SLASH"]
+    let otherEnv = ["ITERM_SESSION_ID": "w0t0p0:PANE-OTHER"]
+
+    func ingest(_ tool: AITool, _ obj: [String: Any], env: [String: String] = env) throws {
+      let data = try JSONSerialization.data(withJSONObject: obj)
+      _ = HookStore.ingest(tool: tool, stdinData: data, env: env, now: now, hooksDir: hooksDir)
+    }
+
+    // 1. /clear：其他分屏事件不算；同分屏 SessionEnd / SessionStart(startup) 返 .changed；SessionStart(clear) 返 .found
+    var clearProbe = DeliveryProbe(paneId: "PANE-SLASH", tool: .claude, hooksDir: hooksDir, now: now)
+    XCTAssertEqual(clearProbe.checkSlash(command: "/clear", now: now), .unchanged)
+
+    try ingest(.claude, ["hook_event_name": "SessionStart", "session_id": "other-s", "source": "clear"], env: otherEnv)
+    XCTAssertEqual(clearProbe.checkSlash(command: "/clear", now: now), .unchanged)
+
+    try ingest(.claude, ["hook_event_name": "SessionEnd", "session_id": "s1", "reason": "clear"])
+    XCTAssertEqual(clearProbe.checkSlash(command: "/clear", now: now), .changed)
+
+    try ingest(.claude, ["hook_event_name": "SessionStart", "session_id": "s2", "source": "startup"])
+    XCTAssertEqual(clearProbe.checkSlash(command: "/clear", now: now), .changed)
+
+    try ingest(.claude, ["hook_event_name": "SessionStart", "session_id": "s3", "source": "clear"])
+    XCTAssertEqual(clearProbe.checkSlash(command: "/clear", now: now), .found)
+
+    // 2. /new 与 /reset：未记录 source 的 SessionStart 也返 .found
+    let codexEnv = ["ITERM_SESSION_ID": "w0t0p0:PANE-CODEX-SLASH"]
+    var newProbe = DeliveryProbe(paneId: "PANE-CODEX-SLASH", tool: .codex, hooksDir: hooksDir, now: now)
+    try ingest(.codex, ["hook_event_name": "SessionStart", "session_id": "c-new"], env: codexEnv)
+    XCTAssertEqual(newProbe.checkSlash(command: "/new", now: now), .found)
+
+    var resetProbe = DeliveryProbe(paneId: "PANE-SLASH", tool: .claude, hooksDir: hooksDir, now: now)
+    try ingest(.claude, ["hook_event_name": "SessionStart", "session_id": "s-reset"])
+    XCTAssertEqual(resetProbe.checkSlash(command: "/reset", now: now), .found)
+
+    // 3. /compact：收到同分屏任意新 hook 事件即返 .found
+    var compactProbe = DeliveryProbe(paneId: "PANE-SLASH", tool: .claude, hooksDir: hooksDir, now: now)
+    XCTAssertEqual(compactProbe.checkSlash(command: "/compact", now: now), .unchanged)
+    try ingest(.claude, ["hook_event_name": "Stop", "session_id": "s-reset", "last_assistant_message": "已压缩"])
+    XCTAssertEqual(compactProbe.checkSlash(command: "/compact", now: now), .found)
+
+    // 4. 普通消息：收到别的事件（SessionStart / PreToolUse）仍返 .changed
+    var normalProbe = DeliveryProbe(paneId: "PANE-SLASH", tool: .claude, hooksDir: hooksDir, now: now)
+    let fp = DeliveryProbe.fingerprint(of: "继续修单测")
+    try ingest(.claude, ["hook_event_name": "SessionStart", "session_id": "s4", "source": "clear"])
+    XCTAssertEqual(normalProbe.check(fingerprint: fp, now: now), .changed)
+    try ingest(.claude, ["hook_event_name": "PreToolUse", "session_id": "s4", "tool_name": "Bash"])
+    XCTAssertEqual(normalProbe.check(fingerprint: fp, now: now), .changed)
+  }
+
+  func testConfirmDeliverySlashCommandSucceedsAndFallsBackWithoutError() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-confirm-slash", isDirectory: true).path
+    let now = Date()
+    let env = ["ITERM_SESSION_ID": "w0t0p0:PANE-CONFIRM"]
+    let target = AgentPresence(
+      id: "claude-brain",
+      name: "claude-brain",
+      tool: .claude,
+      role: .brain,
+      path: tempDir.path,
+      state: .idle,
+      stateSource: "hook"
+    )
+
+    // 1. /clear 收到 SessionStart(clear) → 已投递且无错误、无未核对提示
+    var clearProbe = DeliveryProbe(paneId: "PANE-CONFIRM", tool: .claude, hooksDir: hooksDir, now: now)
+    let clearEvent = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "SessionStart", "session_id": "s-clear", "source": "clear"
+    ])
+    _ = HookStore.ingest(tool: .claude, stdinData: clearEvent, env: env, now: now, hooksDir: hooksDir)
+    let clearReport = HaiyinCoordinator.confirmDelivery(
+      target: target,
+      sessionId: "PANE-CONFIRM",
+      line: "/clear",
+      probe: &clearProbe,
+      state: .idle,
+      allowEnterRetry: true,
+      deadline: Date().addingTimeInterval(5)
+    )
+    XCTAssertTrue(clearReport.delivered)
+    XCTAssertNil(clearReport.error)
+    XCTAssertNil(clearReport.note)
+
+    // 2. /model 无任何 hook 事件、到达时限 → 仍报已投递并附未核对说明，不报失败
+    var silentProbe = DeliveryProbe(paneId: "PANE-CONFIRM", tool: .claude, hooksDir: hooksDir, now: now)
+    let silentReport = HaiyinCoordinator.confirmDelivery(
+      target: target,
+      sessionId: "PANE-CONFIRM",
+      line: "/model sonnet",
+      probe: &silentProbe,
+      state: .idle,
+      allowEnterRetry: true,
+      deadline: Date().addingTimeInterval(0.05)
+    )
+    XCTAssertTrue(silentReport.delivered)
+    XCTAssertNil(silentReport.error)
+    XCTAssertEqual(silentReport.note, "斜杠命令不触发提交事件，已按回车，未核对")
+  }
+
   func testHookEventWatcherStreamsChangesAndPersistsCursor() throws {
     let hooksDir = tempDir.appendingPathComponent("hooks-watch", isDirectory: true).path
     let cursorFile = tempDir.appendingPathComponent("watch-cursor.json").path
