@@ -10,9 +10,9 @@ enum ChatLayout {
   static let sidebarIdealWidth: CGFloat = 248
   static let sidebarMaxWidth: CGFloat = 320
 
-  /// 中间对话阅读列左右各留 32pt 边距，自适应占满中间区域，上限 680pt（T186 向 Claude 网页版看齐，群聊共用）
+  /// 中间对话阅读列左右各留 32pt 边距，自适应占满中间区域，上限 900pt（T190 加宽以适配大屏，群聊共用）
   static let readingHorizontalMargin: CGFloat = 32
-  static let readingMaxWidthCap: CGFloat = 680
+  static let readingMaxWidthCap: CGFloat = 900
   static let readingMaxWidth: CGFloat = readingMaxWidthCap
 
   /// 按中间区域可用宽度计算阅读列实际宽度（减去左右各 32pt 边距，不超过上限）
