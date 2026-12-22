@@ -2237,12 +2237,12 @@ private struct WorkspacesSettingsPane: View {
           .surfaceCard(radius: 12)
         }
 
-        // 已移除的项目：在「全景」里手动移除的项目列在这里，可随时恢复
+        // 左栏已隐藏的工作区：在会话页左栏或工作区页隐藏的列在这里，可随时恢复显示
         VStack(alignment: .leading, spacing: 10) {
           VStack(alignment: .leading, spacing: 3) {
-            Text("已移除的项目")
+            Text("左栏已隐藏的工作区")
               .font(.system(size: 15, weight: .semibold))
-            Text("在「全景」里手动移除的项目只是暂时不显示，本地文件未受任何影响，点「恢复」即可重新出现。")
+            Text("在会话页左栏或工作区页右键隐藏的工作区，点「显示」恢复。")
               .font(.caption)
               .foregroundStyle(.secondary)
           }
@@ -2252,7 +2252,7 @@ private struct WorkspacesSettingsPane: View {
               Image(systemName: "eye.slash")
                 .font(.system(size: 12))
                 .foregroundStyle(.tertiary)
-              Text("目前没有已移除的项目。")
+              Text("目前没有隐藏的工作区。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
               Spacer()
@@ -2269,12 +2269,12 @@ private struct WorkspacesSettingsPane: View {
                     Text(name)
                       .font(.callout.weight(.semibold))
                       .foregroundStyle(.primary)
-                    Text("已在全景中隐藏")
+                    Text("已在左栏隐藏")
                       .font(.caption)
                       .foregroundStyle(.secondary)
                   }
                   Spacer()
-                  Button("恢复") {
+                  Button("显示") {
                     store.unhideProject(name)
                     Task { await Collab.shared.refresh() }
                   }
