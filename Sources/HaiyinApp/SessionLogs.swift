@@ -987,6 +987,29 @@ enum SessionReader {
       }
     }
 
+    /// 附属记录的第 i 段对应消息里第 i 张图：原图还在就换掉那张缓存图，不在就留着缓存图
+    func attachImageSources(_ sources: [String]) {
+      guard !sources.isEmpty, let idx = items.lastIndex(where: { $0.role == .user }) else { return }
+      var images = items[idx].images
+      let cached = images.filter(SessionImageCache.contains)
+      var attached = false
+      for (i, source) in sources.enumerated() {
+        guard let path = dedupExistingImages([source]).first else { continue }
+        attached = true
+        let slot = i < cached.count ? images.firstIndex(of: cached[i]) : nil
+        if images.contains(path) {
+          if let slot { images.remove(at: slot) }
+        } else if let slot {
+          images[slot] = path
+        } else {
+          images.append(path)
+        }
+      }
+      guard attached else { return }
+      items[idx].images = images
+      items[idx].text = stripImagePlaceholders(items[idx].text)
+    }
+
     func tool(_ name: String, rawArgs: Any?, _ date: Date?, callId: String? = nil, initialStatus: ToolStatus = .pending) -> Int {
       let kind = ToolKind.classify(tool: s.tool, name: name)
       let target = extractTarget(tool: s.tool, name: name, kind: kind, rawArgs: rawArgs)
@@ -1114,7 +1137,12 @@ enum SessionReader {
     default: // Claude Code
       for line in lines {
         guard line.contains("\"message\""), let o = FileTail.json(line),
-              let msg = o["message"] as? [String: Any], (o["isMeta"] as? Bool) != true else { continue }
+              let msg = o["message"] as? [String: Any] else { continue }
+        if (o["isMeta"] as? Bool) == true {
+          // 图片附属记录：原图路径并进上一条用户消息，其余 isMeta 一律跳过
+          if (o["type"] as? String) == "user" { attachImageSources(imageSources(msg["content"])) }
+          continue
+        }
         switch o["type"] as? String {
         case "user":
           // 含 tool_result 的 user 消息不显示气泡，但提取工具执行状态回填给对应调用
@@ -1356,8 +1384,31 @@ enum SessionReader {
     userMessage(content).text
   }
 
+  /// isMeta 附属记录里的原图路径，每段文字形如「[Image: source: /绝对路径]」；别的格式返回空
+  private static func imageSources(_ content: Any?) -> [String] {
+    let texts: [String]
+    if let s = content as? String {
+      texts = [s]
+    } else {
+      texts = ((content as? [[String: Any]]) ?? []).compactMap { $0["text"] as? String }
+    }
+    let prefix = "[Image: source: "
+    return texts.compactMap { raw in
+      let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard t.hasPrefix(prefix + "/"), t.hasSuffix("]") else { return nil }
+      return String(t.dropFirst(prefix.count).dropLast())
+    }
+  }
+
+  /// 去掉「[Image #N]」占位及其后的一个空格
+  private static func stripImagePlaceholders(_ text: String) -> String {
+    text.replacingOccurrences(of: #"\[Image #\d+\] ?"#, with: "", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   private static func userMessage(_ content: Any?) -> (text: String?, images: [String]) {
     var text: String?
+    var hasImageBlock = false
     var imgs: [String] = []
     if let s = content as? String {
       text = s
@@ -1365,8 +1416,14 @@ enum SessionReader {
       if arr.contains(where: { ($0["type"] as? String) == "tool_result" }) { return (nil, []) }
       text = arr.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
       for item in arr where (item["type"] as? String) == "image" {
-        if let src = item["source"] as? [String: Any], let p = src["path"] as? String {
+        guard let src = item["source"] as? [String: Any] else { continue }
+        if let p = src["path"] as? String {
           imgs.append(p)
+          hasImageBlock = true
+        } else if (src["type"] as? String) == "base64", let data = src["data"] as? String,
+                  let p = SessionImageCache.path(base64: data, mediaType: src["media_type"] as? String) {
+          imgs.append(p)
+          hasImageBlock = true
         }
       }
     }
@@ -1375,7 +1432,9 @@ enum SessionReader {
     }
     let clean: String? = {
       guard let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, !t.hasPrefix("<") else { return nil }
-      return t
+      guard hasImageBlock else { return t }
+      let stripped = stripImagePlaceholders(t)
+      return stripped.isEmpty ? nil : stripped
     }()
     return (clean, imgs)
   }
