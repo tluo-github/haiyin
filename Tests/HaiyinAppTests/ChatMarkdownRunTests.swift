@@ -173,4 +173,149 @@ final class ChatMarkdownRunTests: XCTestCase {
     XCTAssertFalse(hasScrollView(sixWideHost))
     XCTAssertEqual(sixWideHost.fittingSize.width, 640, accuracy: 2)
   }
+
+  func testInlineCodePillsWrappedInIndentedBulletExcludeIndentAndTrailingBlank() {
+    let attr = ChatMarkdown.runAttributed(
+      [.bullet(1, "下载地址为 `release-assets.githubusercontent.com/haiyin/pkg` 请校验")],
+      fontSize: 14.5
+    )
+    let ts = NSTextStorage(attributedString: attr)
+    let lm = NSLayoutManager()
+    let containerWidth: CGFloat = 290
+    let tc = NSTextContainer(size: NSSize(width: containerWidth, height: .greatestFiniteMagnitude))
+    tc.lineFragmentPadding = 3
+    lm.addTextContainer(tc)
+    ts.addLayoutManager(lm)
+    lm.ensureLayout(for: tc)
+
+    let ns = ts.string as NSString
+    let codeRange = ns.range(of: "release-assets.githubusercontent.com/haiyin/pkg")
+    XCTAssertNotEqual(codeRange.location, NSNotFound)
+    let glyphRange = lm.glyphRange(forCharacterRange: codeRange, actualCharacterRange: nil)
+    let font = ts.attribute(.font, at: codeRange.location, effectiveRange: nil) as? NSFont
+    let capHeight = font.map { ceil($0.ascender - $0.descender) + 3 }
+    let style = ts.attribute(.paragraphStyle, at: codeRange.location, effectiveRange: nil) as! NSParagraphStyle
+
+    let pills = ChatMarkdown.inlineCodePillRects(
+      layoutManager: lm,
+      textContainer: tc,
+      textStorage: ts,
+      glyphRange: glyphRange,
+      origin: .zero,
+      capHeight: capHeight
+    )
+
+    // 确认发生了跨行，且每行各画一块
+    XCTAssertGreaterThanOrEqual(pills.count, 2)
+    // 第一行不能延伸到容器右边界（前面放不下完整单词，在 release- 后断行，右边还有大片空白）
+    XCTAssertLessThan(pills[0].maxX, containerWidth - 20)
+    // 第二行起点必须在列表折行缩进 headIndent 处，不能把行首缩进区包进来
+    XCTAssertGreaterThanOrEqual(pills[1].minX, style.headIndent - 0.5)
+    // 每块高度都贴合字高（不被行距拉高）
+    for pill in pills {
+      XCTAssertGreaterThanOrEqual(pill.height, 12)
+      if let capHeight {
+        XCTAssertLessThanOrEqual(pill.height, capHeight + 0.5)
+      }
+    }
+  }
+
+  func testInlineCodePillSingleLineMatchesEnclosingRect() {
+    let attr = ChatMarkdown.runAttributed([.para("看看 `short-code` 效果")], fontSize: 14.5)
+    let ts = NSTextStorage(attributedString: attr)
+    let lm = NSLayoutManager()
+    let tc = NSTextContainer(size: NSSize(width: CGFloat(500), height: .greatestFiniteMagnitude))
+    tc.lineFragmentPadding = 3
+    lm.addTextContainer(tc)
+    ts.addLayoutManager(lm)
+    lm.ensureLayout(for: tc)
+
+    let ns = ts.string as NSString
+    let codeRange = ns.range(of: "short-code")
+    let glyphRange = lm.glyphRange(forCharacterRange: codeRange, actualCharacterRange: nil)
+    let font = ts.attribute(.font, at: codeRange.location, effectiveRange: nil) as? NSFont
+    let capHeight = font.map { ceil($0.ascender - $0.descender) + 3 }
+
+    let pills = ChatMarkdown.inlineCodePillRects(
+      layoutManager: lm,
+      textContainer: tc,
+      textStorage: ts,
+      glyphRange: glyphRange,
+      origin: .zero,
+      capHeight: capHeight
+    )
+
+    var legacy: [NSRect] = []
+    lm.enumerateEnclosingRects(
+      forGlyphRange: glyphRange,
+      withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+      in: tc
+    ) { rect, _ in
+      let h = capHeight.map { min(rect.height, $0) } ?? rect.height
+      legacy.append(NSRect(x: rect.minX - 2.5, y: rect.minY + 0.5, width: rect.width + 5, height: max(12, h)))
+    }
+
+    XCTAssertEqual(pills.count, 1)
+    XCTAssertEqual(legacy.count, 1)
+    XCTAssertEqual(pills[0].minX, legacy[0].minX, accuracy: 0.01)
+    XCTAssertEqual(pills[0].minY, legacy[0].minY, accuracy: 0.01)
+    XCTAssertEqual(pills[0].width, legacy[0].width, accuracy: 0.01)
+    XCTAssertEqual(pills[0].height, legacy[0].height, accuracy: 0.01)
+  }
+
+  func testInlineCodePillsTrimTrailingSpaceBeforeWrap() {
+    let attr = ChatMarkdown.runAttributed(
+      [.bullet(0, "运行 `swift test --filter ChatMarkdownRunTests --disable-sandbox` 查看结果")],
+      fontSize: 14.5
+    )
+    let ts = NSTextStorage(attributedString: attr)
+    let lm = NSLayoutManager()
+    let containerWidth: CGFloat = 260
+    let tc = NSTextContainer(size: NSSize(width: containerWidth, height: .greatestFiniteMagnitude))
+    tc.lineFragmentPadding = 3
+    lm.addTextContainer(tc)
+    ts.addLayoutManager(lm)
+    lm.ensureLayout(for: tc)
+
+    let ns = ts.string as NSString
+    let codeRange = ns.range(of: "swift test --filter ChatMarkdownRunTests --disable-sandbox")
+    let glyphRange = lm.glyphRange(forCharacterRange: codeRange, actualCharacterRange: nil)
+    let font = ts.attribute(.font, at: codeRange.location, effectiveRange: nil) as? NSFont
+    let capHeight = font.map { ceil($0.ascender - $0.descender) + 3 }
+    let style = ts.attribute(.paragraphStyle, at: codeRange.location, effectiveRange: nil) as! NSParagraphStyle
+
+    let pills = ChatMarkdown.inlineCodePillRects(
+      layoutManager: lm,
+      textContainer: tc,
+      textStorage: ts,
+      glyphRange: glyphRange,
+      origin: .zero,
+      capHeight: capHeight
+    )
+
+    XCTAssertGreaterThanOrEqual(pills.count, 2)
+    // 后续行的药丸都不应吃进列表缩进区
+    for pill in pills.dropFirst() {
+      XCTAssertGreaterThanOrEqual(pill.minX, style.headIndent - 0.5)
+    }
+    // 确认每行药丸宽度与去掉末尾空白后的 boundingRect 一致
+    var expectedCount = 0
+    lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, lineRange, _ in
+      var seg = NSIntersectionRange(lineRange, glyphRange)
+      while seg.length > 0 {
+        let idx = lm.characterIndexForGlyph(at: NSMaxRange(seg) - 1)
+        if let scalar = UnicodeScalar(ns.character(at: idx)), CharacterSet.whitespacesAndNewlines.contains(scalar) {
+          seg.length -= 1
+        } else {
+          break
+        }
+      }
+      if seg.length > 0 {
+        let r = lm.boundingRect(forGlyphRange: seg, in: tc)
+        XCTAssertEqual(pills[expectedCount].width, r.width + 5, accuracy: 0.01)
+        expectedCount += 1
+      }
+    }
+    XCTAssertEqual(pills.count, expectedCount)
+  }
 }
