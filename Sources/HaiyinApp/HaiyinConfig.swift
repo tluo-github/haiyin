@@ -249,7 +249,7 @@ enum MemberLabel {
     save()
   }
 
-  /// 从海印助手里移除一个项目：只记名字、不再显示，不删任何文件
+  /// 在会话页左栏隐藏工作区：只记名字、不再显示，不删文件、不关会话
   func hideProject(_ name: String) {
     guard !name.isEmpty else { return }
     var changed = false
@@ -277,17 +277,6 @@ enum MemberLabel {
     if changed { save() }
   }
 
-  /// 从会话页左栏移除工作区（同时清掉手工排序里的占位；之后有新会话会再加回）
-  func removeFromSidebar(_ name: String) {
-    let beforeProjects = config.sidebarProjects
-    let beforeOrder = config.sidebarOrder
-    config.sidebarProjects.removeAll { $0 == name }
-    config.sidebarOrder.removeAll { $0 == name }
-    if config.sidebarProjects != beforeProjects || config.sidebarOrder != beforeOrder {
-      save()
-    }
-  }
-
   /// 保存会话页左栏工作区的手工顺序（传空数组表示恢复字母顺序）
   func setSidebarOrder(_ order: [String]) {
     guard config.sidebarOrder != order else { return }
@@ -295,8 +284,12 @@ enum MemberLabel {
     save()
   }
 
+  /// 取消隐藏；已配置的工作区同时放回左栏常驻列表（没有会话也能看到）
   func unhideProject(_ name: String) {
     config.hiddenProjects.removeAll { $0 == name }
+    if config.workspaces.contains(where: { $0.name == name }), !config.sidebarProjects.contains(name) {
+      config.sidebarProjects.append(name)
+    }
     save()
   }
 

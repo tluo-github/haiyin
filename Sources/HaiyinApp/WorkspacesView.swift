@@ -178,6 +178,10 @@ struct WorkspaceRow: View {
   @State private var noteDraft = ""
   @AppStorage("workspacePreviewProjectDocs") private var previewProjectDocs = ""
 
+  private var isHiddenInSidebar: Bool {
+    ConfigStore.shared.config.hiddenProjects.contains(workspace.name)
+  }
+
   var body: some View {
     HStack(alignment: .center, spacing: 14) {
       IconTile(symbol: workspace.icon ?? "folder.fill", color: .named(workspace.color ?? "gray"), size: 36)
@@ -187,6 +191,16 @@ struct WorkspaceRow: View {
           Text(ConfigStore.shared.config.projectLabel(workspace.name))
             .font(.callout.weight(.semibold))
             .foregroundStyle(.primary)
+
+          if isHiddenInSidebar {
+            Text("已隐藏")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 6.5)
+              .padding(.vertical, 2)
+              .background(Capsule().fill(DS.subtleFill))
+              .help("未在会话页左栏显示，右键可恢复")
+          }
 
           Text(Paths.pretty(workspace.fullPath))
             .font(.system(size: 11, design: .monospaced))
@@ -338,6 +352,12 @@ struct WorkspaceRow: View {
       Button("拷贝路径") {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(workspace.fullPath, forType: .string)
+      }
+      Divider()
+      if isHiddenInSidebar {
+        Button("在左栏显示") { ConfigStore.shared.unhideProject(workspace.name) }
+      } else {
+        Button("在左栏隐藏") { ConfigStore.shared.hideProject(workspace.name) }
       }
       Divider()
       Button("移出工作区列表", role: .destructive) {

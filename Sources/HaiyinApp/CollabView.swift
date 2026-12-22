@@ -304,12 +304,12 @@ struct CollabLiveView: View {
             }
 
             let groups = Dictionary(grouping: recentRows, by: \.project)
-            let hidden = Set(configStore.config.hiddenProjects)
-            let sidebarUnion = Set(collab.projects.filter { groups[$0] != nil })
-              .union(configStore.config.sidebarProjects)
-              .filter { !hidden.contains($0) }
             let projects = Self.projectOrder(
-              Array(sidebarUnion),
+              Self.sidebarVisibleProjects(
+                active: collab.projects.filter { groups[$0] != nil },
+                remembered: configStore.config.sidebarProjects,
+                hidden: configStore.config.hiddenProjects
+              ),
               manual: configStore.config.sidebarOrder,
               displayName: { configStore.config.projectLabel($0) }
             )
@@ -471,7 +471,6 @@ struct CollabLiveView: View {
     let canMoveUp = !focused && index > 0 && index < order.count
     let canMoveDown = !focused && index >= 0 && index + 1 < order.count
     let hasCustomOrder = !configStore.config.sidebarOrder.isEmpty
-    let canRemoveFromSidebar = !focused && ms.isEmpty
     return VStack(alignment: .leading, spacing: 2) {
       ProjectHeaderRow(
         project: project,
@@ -486,7 +485,6 @@ struct CollabLiveView: View {
         canMoveUp: canMoveUp,
         canMoveDown: canMoveDown,
         hasCustomOrder: hasCustomOrder,
-        canRemoveFromSidebar: canRemoveFromSidebar,
         onToggleCollapse: {
           withAnimation(.easeInOut(duration: 0.16)) { collab.toggleCollapse(project) }
         },
@@ -508,8 +506,8 @@ struct CollabLiveView: View {
           next.swapAt(index, index + 1)
           configStore.setSidebarOrder(next)
         },
-        onRemoveFromSidebar: {
-          configStore.removeFromSidebar(project)
+        onHide: {
+          configStore.hideProject(project)
         },
         onResetOrder: {
           configStore.setSidebarOrder([])
@@ -843,13 +841,12 @@ private struct ProjectHeaderRow: View {
   var canMoveUp: Bool = false
   var canMoveDown: Bool = false
   var hasCustomOrder: Bool = false
-  var canRemoveFromSidebar: Bool = false
   var onToggleCollapse: () -> Void
   var onFocus: () -> Void
   var onCleanOffline: () -> Void
   var onMoveUp: () -> Void = {}
   var onMoveDown: () -> Void = {}
-  var onRemoveFromSidebar: () -> Void = {}
+  var onHide: () -> Void = {}
   var onResetOrder: () -> Void = {}
   @State private var hover = false
   @State private var editingNote = false
@@ -1009,10 +1006,8 @@ private struct ProjectHeaderRow: View {
         if hasCustomOrder {
           Button { onResetOrder() } label: { Label("恢复字母顺序", systemImage: "textformat.abc") }
         }
-        if canRemoveFromSidebar {
-          Divider()
-          Button { onRemoveFromSidebar() } label: { Label("从左栏移除", systemImage: "minus.circle") }
-        }
+        Divider()
+        Button { onHide() } label: { Label("在左栏隐藏", systemImage: "eye.slash") }
         Divider()
       }
       Button { Terminal.open(Paths.expand(pathText)) } label: { Label("在访达打开目录", systemImage: "folder") }
@@ -1369,6 +1364,11 @@ private struct AgentListRow: View {
 }
 
 extension CollabLiveView {
+  /// 左栏要列出的工作区：当前有会话的 + 常驻的，去掉已隐藏的（有在线会话也不列）
+  static func sidebarVisibleProjects(active: [String], remembered: [String], hidden: [String]) -> [String] {
+    Array(Set(active).union(remembered).subtracting(hidden))
+  }
+
   /// 工作区排序：manual 里的工作区按其顺序排在前面，其余按显示名（中文按拼音）字母顺序跟在后面
   static func projectOrder(
     _ projects: [String],

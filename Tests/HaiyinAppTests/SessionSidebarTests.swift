@@ -100,6 +100,17 @@ final class SessionSidebarTests: XCTestCase {
     XCTAssertEqual(ordered, ["zhiyue", "haiyin", "wechatkb", "yunpan", "zhiliang"])
   }
 
+  func testHiddenProjectsExcludedEvenWithOnlineSessions() {
+    let rows = [online("A", created: 1, modified: 2, project: "zaiyinwen-audio"),
+                online("B", created: 1, modified: 2, project: "haiyin")]
+    let visible = CollabLiveView.sidebarVisibleProjects(
+      active: rows.map(\.project),
+      remembered: ["zaiyinwen-audio", "zhiliang", "zaiyinwen-wangpan"],
+      hidden: ["zaiyinwen-audio", "zaiyinwen-wangpan"]
+    )
+    XCTAssertEqual(visible.sorted(), ["haiyin", "zhiliang"])
+  }
+
   func testIndependentPages() {
     var pages = SessionPages()
     let group = SessionPages.Group.project("海印")
