@@ -75,6 +75,17 @@ final class PendingSendsTests: XCTestCase {
     XCTAssertEqual(store.list(member).first?.mqSeq, 42)
   }
 
+  func testCanSendNow() {
+    var s = send("排队的", status: .queued)
+    XCTAssertFalse(s.canSendNow(memberState: .working), "没有序号不给按钮")
+    s.mqSeq = 42
+    XCTAssertTrue(s.canSendNow(memberState: .working))
+    XCTAssertTrue(s.canSendNow(memberState: .idle))
+    XCTAssertFalse(s.canSendNow(memberState: .waiting), "等批准时不给按钮")
+    s.status = .sending
+    XCTAssertFalse(s.canSendNow(memberState: .working))
+  }
+
   func testForceArguments() {
     XCTAssertEqual(DirectSendRunner.arguments(memberId: "m1", force: false, dropQueuedSeq: 42), ["send", "m1", "-", "--json"])
     XCTAssertEqual(DirectSendRunner.arguments(memberId: "m1", force: true, dropQueuedSeq: 42),

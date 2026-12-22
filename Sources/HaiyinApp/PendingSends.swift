@@ -20,6 +20,12 @@ struct PendingSend: Identifiable, Equatable {
   var deliveredAt: Date?
   /// 排队时的 MQ 序号，「立即发送」成功后靠它销掉排队事件
   var mqSeq: UInt64?
+
+  /// 能否「立即发送」：没有序号就没法销掉排队事件，会重复送达；
+  /// 对方等批准时投递自带的回车会进批准弹窗，可能误选
+  func canSendNow(memberState: AgentState) -> Bool {
+    status == .queued && mqSeq != nil && memberState != .waiting
+  }
 }
 
 /// 待送达列表：只在内存里，按成员 ID 存，切会话不丢，App 重启丢失

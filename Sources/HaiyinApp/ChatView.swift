@@ -143,7 +143,7 @@ struct ChatView: View {
                   }
                 }
                 ForEach(pendingSends) { send in
-                  PendingUserBubble(send: send, baseDirs: baseDirs, readingWidth: readingWidth, onPreview: onPreview)
+                  PendingUserBubble(send: send, memberState: row.state, baseDirs: baseDirs, readingWidth: readingWidth, onPreview: onPreview)
                 }
                 // 底部留白直接做进底锚点，确保 scrollTo("end", anchor: .bottom) 后精确贴齐内容底边
                 Color.clear.frame(height: 14).id("end")
@@ -256,6 +256,7 @@ struct ChatView: View {
 /// T176：待送达的用户气泡，样式同 `ChatMessage` 的用户气泡，下方带发送状态
 private struct PendingUserBubble: View {
   var send: PendingSend
+  var memberState: AgentState
   var baseDirs: [String]
   var readingWidth: CGFloat
   var onPreview: ((PreviewTarget) -> Void)?
@@ -321,8 +322,7 @@ private struct PendingUserBubble: View {
     case .queued:
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Label("已排队，停下后送达", systemImage: "clock").foregroundStyle(.secondary)
-        // 没有序号就没法销掉排队事件，会重复送达，不给按钮
-        if send.mqSeq != nil {
+        if send.canSendNow(memberState: memberState) {
           Button("立即发送") { PendingSendStore.shared.sendNow(send.id, memberId: send.memberId) }
             .buttonStyle(.plain)
             .font(.caption)
