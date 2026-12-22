@@ -64,6 +64,34 @@ final class PendingSendsTests: XCTestCase {
     XCTAssertEqual(store.reconcile(memberId: member, items: [user(9, "排队的", 3600)], now: t0.addingTimeInterval(3601)), [s.id])
   }
 
+  func testQueuedKeepsMqSeq() throws {
+    let store = PendingSendStore()
+    let s = send("排队的")
+    store.add(s)
+    let json = Data(#"{"target":"m1","name":"m1","status":"queued","state":"working","mqSeq":42}"#.utf8)
+    XCTAssertEqual(DirectSendRunner.parse(status: 0, stdout: json, stderr: Data()), .queued(seq: 42))
+    store.update(s.id, memberId: member, status: .queued, mqSeq: 42)
+    store.update(s.id, memberId: member, status: .sending)
+    XCTAssertEqual(store.list(member).first?.mqSeq, 42)
+  }
+
+  func testCanSendNow() {
+    var s = send("排队的", status: .queued)
+    XCTAssertFalse(s.canSendNow(memberState: .working), "没有序号不给按钮")
+    s.mqSeq = 42
+    XCTAssertTrue(s.canSendNow(memberState: .working))
+    XCTAssertTrue(s.canSendNow(memberState: .idle))
+    XCTAssertFalse(s.canSendNow(memberState: .waiting), "等批准时不给按钮")
+    s.status = .sending
+    XCTAssertFalse(s.canSendNow(memberState: .working))
+  }
+
+  func testForceArguments() {
+    XCTAssertEqual(DirectSendRunner.arguments(memberId: "m1", force: false, dropQueuedSeq: 42), ["send", "m1", "-", "--json"])
+    XCTAssertEqual(DirectSendRunner.arguments(memberId: "m1", force: true, dropQueuedSeq: 42),
+                   ["send", "m1", "-", "--json", "--now", "--drop-queued", "42"])
+  }
+
   func testRepeatedTextNeedsItsOwnMessage() {
     let store = PendingSendStore()
     let a = send("继续")

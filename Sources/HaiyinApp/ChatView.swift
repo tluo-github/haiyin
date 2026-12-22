@@ -143,7 +143,7 @@ struct ChatView: View {
                   }
                 }
                 ForEach(pendingSends) { send in
-                  PendingUserBubble(send: send, baseDirs: baseDirs, readingWidth: readingWidth, onPreview: onPreview)
+                  PendingUserBubble(send: send, memberState: row.state, baseDirs: baseDirs, readingWidth: readingWidth, onPreview: onPreview)
                 }
                 // 底部留白直接做进底锚点，确保 scrollTo("end", anchor: .bottom) 后精确贴齐内容底边
                 Color.clear.frame(height: 14).id("end")
@@ -256,6 +256,7 @@ struct ChatView: View {
 /// T176：待送达的用户气泡，样式同 `ChatMessage` 的用户气泡，下方带发送状态
 private struct PendingUserBubble: View {
   var send: PendingSend
+  var memberState: AgentState
   var baseDirs: [String]
   var readingWidth: CGFloat
   var onPreview: ((PreviewTarget) -> Void)?
@@ -319,7 +320,17 @@ private struct PendingUserBubble: View {
     case .delivered:
       EmptyView()
     case .queued:
-      Label("已排队，停下后送达", systemImage: "clock").foregroundStyle(.secondary).wallpaperPlate()
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Label("已排队，停下后送达", systemImage: "clock").foregroundStyle(.secondary)
+        if send.canSendNow(memberState: memberState) {
+          Button("立即发送") { PendingSendStore.shared.sendNow(send.id, memberId: send.memberId) }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(Color.accentColor)
+            .help("不等对方停下，直接投递到终端")
+        }
+      }
+      .wallpaperPlate()
     case .failed(let msg):
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text("发送失败：\(msg)")

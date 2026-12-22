@@ -18,6 +18,14 @@ struct PendingSend: Identifiable, Equatable {
   var status: Status = .sending
   /// 确认送达的时间，60 秒兜底移除从这里算
   var deliveredAt: Date?
+  /// 排队时的 MQ 序号，「立即发送」成功后靠它销掉排队事件
+  var mqSeq: UInt64?
+
+  /// 能否「立即发送」：没有序号就没法销掉排队事件，会重复送达；
+  /// 对方等批准时投递自带的回车会进批准弹窗，可能误选
+  func canSendNow(memberState: AgentState) -> Bool {
+    status == .queued && mqSeq != nil && memberState != .waiting
+  }
 }
 
 /// 待送达列表：只在内存里，按成员 ID 存，切会话不丢，App 重启丢失
@@ -45,9 +53,10 @@ final class PendingSendStore {
     pending[send.memberId, default: []].append(send)
   }
 
-  func update(_ id: UUID, memberId: String, status: PendingSend.Status, now: Date = Date()) {
+  func update(_ id: UUID, memberId: String, status: PendingSend.Status, mqSeq: UInt64? = nil, now: Date = Date()) {
     guard let i = pending[memberId]?.firstIndex(where: { $0.id == id }) else { return }
     pending[memberId]?[i].status = status
+    if let mqSeq { pending[memberId]?[i].mqSeq = mqSeq }
     guard status == .delivered else { return }
     pending[memberId]?[i].deliveredAt = now
     // 会话没有新内容时不会触发对应，到点自己清
@@ -66,16 +75,29 @@ final class PendingSendStore {
   func submit(memberId: String, text: String, attachments: [String]) {
     let item = PendingSend(memberId: memberId, text: text, attachments: attachments)
     add(item)
+    run(item, force: false)
+  }
+
+  /// 已排队的不等对方停下，直接投递，成功后销掉排队事件
+  func sendNow(_ id: UUID, memberId: String) {
+    guard let item = list(memberId).first(where: { $0.id == id }), item.status == .queued else { return }
+    update(id, memberId: memberId, status: .sending)
+    run(item, force: true)
+  }
+
+  private func run(_ item: PendingSend, force: Bool) {
+    let memberId = item.memberId
     let previous = tails[memberId]
     tails[memberId] = Task {
       await previous?.value
-      let body = ComposerImages.compose(text: text, attachments: attachments)
-      let status: PendingSend.Status = switch await DirectSendRunner.send(memberId: memberId, text: body) {
-      case .delivered: .delivered
-      case .queued: .queued
-      case .failed(let msg): .failed(msg)
+      // 等前一条时排队的已被补推、对上真实消息移除了，就不再重发
+      if force, !list(memberId).contains(where: { $0.id == item.id }) { return }
+      let body = ComposerImages.compose(text: item.text, attachments: item.attachments)
+      switch await DirectSendRunner.send(memberId: memberId, text: body, force: force, dropQueuedSeq: item.mqSeq) {
+      case .delivered: update(item.id, memberId: memberId, status: .delivered)
+      case .queued(let seq): update(item.id, memberId: memberId, status: .queued, mqSeq: seq)
+      case .failed(let msg): update(item.id, memberId: memberId, status: .failed(msg))
       }
-      update(item.id, memberId: memberId, status: status)
     }
   }
 

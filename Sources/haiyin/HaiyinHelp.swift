@@ -131,17 +131,21 @@ enum HaiyinHelp {
         haiyin send <成员> "<内容>" [--json]
         haiyin send <成员> --file <路径> [--json]
         haiyin send <成员> - [--json]
+        haiyin send <成员> "<内容>" --now [--drop-queued <seq>] [--json]
 
       原文直发给某个成员的分屏，效果等同在 iTerm 那个分屏里敲字回车。
 
       选项：
-        --file <路径>  从文件读取正文
-        --json         以 JSON 输出结果（status：delivered / queued）
+        --file <路径>        从文件读取正文
+        --now                不看对方状态，working / waiting 也立即投递
+        --drop-queued <seq>  配合 --now：投递成功后销掉这条已排队的消息（seq 即排队时返回的 mqSeq），免得停下后重复补推
+        --json               以 JSON 输出结果（status：delivered / queued；排队时带 mqSeq）
 
       说明与注意：
         - 正文位置填 - 可从标准输入读取内容；不加「【群·…】」前缀，不写 AI 群与聊天记录。
         - 对方 idle / done：立即投递并确认送达；多行或较长正文走括号粘贴保留换行。
         - 对方 working / waiting：写一条 MQ input 事件排队，对方 Stop 停下时按顺序原文补推，退出码 0。
+        - 在 iTerm 按 Esc 打断不会触发 Stop，排队消息会一直等着，这时用 --now 直接发。
         - 对方离线或没有分屏、投递未确认：报错，退出码非 0。
         - 大脑同样原文投递，不走 watch --inbox；mq wait / watch 默认不输出 input 事件。
       """

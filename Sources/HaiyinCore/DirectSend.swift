@@ -3,6 +3,7 @@ import Foundation
 /// T166：`haiyin send <成员> "<内容>"`——原文直投某一个成员的分屏（不加群前缀、不写 AI 群与 chats）。
 /// - 对方 idle / done / error：立即投递并确认送达；
 /// - 对方 working / waiting：写一条 MQ `input` 事件入队，对方 Stop 时由 `MQHookBridge` 补推；
+///   `force`（`--now`，T179）时不看状态直接投递，成功后可把已排队的那条 ack 掉；
 /// - 对方离线 / 没分屏：报错。
 extension HaiyinCoordinator {
 
@@ -48,9 +49,14 @@ extension HaiyinCoordinator {
   /// 排队正文落盘目录
   static func inputsDir(store: MQStore) -> String { store.baseDir + "/inputs" }
 
-  public static func send(member: String, body: String) throws -> DirectSendOutcome {
+  public static func send(
+    member: String,
+    body: String,
+    force: Bool = false,
+    dropQueuedSeq: UInt64? = nil
+  ) throws -> DirectSendOutcome {
     let presences = try who()
-    return try sendWithPresences(member: member, body: body, presences: presences)
+    return try sendWithPresences(member: member, body: body, presences: presences, force: force, dropQueuedSeq: dropQueuedSeq)
   }
 
   /// 便于单测注入在线快照、MQ 目录与投递钩子（不依赖真实 iTerm2）。
@@ -59,6 +65,8 @@ extension HaiyinCoordinator {
     body: String,
     presences: [AgentPresence],
     from: String = "user",
+    force: Bool = false,
+    dropQueuedSeq: UInt64? = nil,
     store: MQStore = .shared,
     topic: String = MQStore.defaultTopic,
     now: Date = Date(),
@@ -77,17 +85,33 @@ extension HaiyinCoordinator {
     }
 
     switch target.state {
-    case .working, .waiting:
+    case .working where !force, .waiting where !force:
       let event = try enqueueInput(target: target, paneId: pane.sessionId, text: text, from: from, store: store, topic: topic, now: now)
       return DirectSendOutcome(target: target.id, name: target.name, status: .queued, state: target.state, mqSeq: event.seq)
-    case .idle, .done, .error, .off:
+    case .working, .waiting, .idle, .done, .error, .off:
       let deadline = now.addingTimeInterval(sayTimeLimit)
       let report = (deliver ?? deliverDirect)(target, pane.sessionId, text, deadline)
       guard report.delivered else {
         throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
       }
+      if let dropQueuedSeq {
+        dropQueuedInput(seq: dropQueuedSeq, target: target, store: store, topic: topic, now: now)
+      }
       return DirectSendOutcome(target: target.id, name: target.name, status: .delivered, state: target.state, note: report.note)
     }
+  }
+
+  /// 已直接投递的排队消息：对该成员的补推消费组 ack 掉，免得 Stop 时再推一遍。
+  /// 只认发给该成员的 `input` 事件，序号传错时不会误吞别的通知。
+  private static func dropQueuedInput(seq: UInt64, target: AgentPresence, store: MQStore, topic: String, now: Date) {
+    guard store.readEvents(topic: topic).contains(where: {
+      $0.seq == seq && $0.kind == .input && $0.to.contains(target.id)
+    }) else { return }
+    var matchTargets = [target.id]
+    if target.name != target.id {
+      matchTargets.append(target.name)
+    }
+    _ = try? store.ack(topic: topic, consumerId: target.id, seqs: [seq], matchTargets: matchTargets, now: now)
   }
 
   /// 写一条 `input` 事件：短正文直接放 summary，长正文或多行落盘并带 `file`。
@@ -177,7 +201,8 @@ extension HaiyinCoordinator {
       line: text,
       probe: &probe,
       state: target.state,
-      allowEnterRetry: target.stateSource == "hook",
+      // 强制投递到等批准的会话时不补按回车，免得误点批准弹窗
+      allowEnterRetry: target.stateSource == "hook" && target.state != .waiting,
       deadline: deadline
     )
   }
