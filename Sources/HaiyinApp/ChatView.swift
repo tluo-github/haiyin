@@ -1785,6 +1785,51 @@ private extension NSAttributedString.Key {
   static let markdownHeadingRule = NSAttributedString.Key("HaiyinMarkdownHeadingRule")
 }
 
+extension ChatMarkdown {
+  /// 逐行计算行内代码药丸的绘制矩形：按每行片段求 glyph 交集，裁掉行尾空白/换行后只包住有字的那段，
+  /// 避免 `enumerateEnclosingRects` 跨行时延伸到行尾或吃进列表缩进区。
+  static func inlineCodePillRects(
+    layoutManager lm: NSLayoutManager,
+    textContainer tc: NSTextContainer,
+    textStorage ts: NSTextStorage,
+    glyphRange: NSRange,
+    origin: NSPoint,
+    capHeight: CGFloat?
+  ) -> [NSRect] {
+    let visible = lm.glyphRange(for: tc)
+    let clipped = NSIntersectionRange(glyphRange, visible)
+    guard clipped.length > 0 else { return [] }
+    let s = ts.string as NSString
+    var pills: [NSRect] = []
+    lm.enumerateLineFragments(forGlyphRange: clipped) { _, _, lineContainer, lineGlyphRange, _ in
+      guard lineContainer === tc else { return }
+      var seg = NSIntersectionRange(lineGlyphRange, clipped)
+      while seg.length > 0 {
+        let lastGlyph = NSMaxRange(seg) - 1
+        let charIdx = lm.characterIndexForGlyph(at: lastGlyph)
+        guard charIdx < s.length else { break }
+        let ch = s.character(at: charIdx)
+        if let scalar = UnicodeScalar(ch), CharacterSet.whitespacesAndNewlines.contains(scalar) {
+          seg.length -= 1
+        } else {
+          break
+        }
+      }
+      guard seg.length > 0 else { return }
+      let rect = lm.boundingRect(forGlyphRange: seg, in: tc)
+      guard rect.width > 0 else { return }
+      let h = capHeight.map { min(rect.height, $0) } ?? rect.height
+      pills.append(NSRect(
+        x: rect.minX + origin.x - 2.5,
+        y: rect.minY + origin.y + 0.5,
+        width: rect.width + 5,
+        height: max(12, h)
+      ))
+    }
+    return pills
+  }
+}
+
 /// 原生只读 NSTextView 封装：链接悬停精确显示小手指针（NSCursor.pointingHand）、行内代码圆角浅底，普通文字仍可自由划选。
 /// T171 起直接接收拼好的 NSAttributedString：单块（引用、含链接 / 行内代码的段落）和整个文字段共用。
 private struct LinkRichText: NSViewRepresentable {
@@ -1929,18 +1974,14 @@ private final class LinkNSTextView: NSTextView {
       let font = ts.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
       let capHeight = font.map { ceil($0.ascender - $0.descender) + 3 }
       color.setFill()
-      lm.enumerateEnclosingRects(
-        forGlyphRange: glyphRange,
-        withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
-        in: tc
-      ) { rect, _ in
-        let h = capHeight.map { min(rect.height, $0) } ?? rect.height
-        let pill = NSRect(
-          x: rect.minX + origin.x - 2.5,
-          y: rect.minY + origin.y + 0.5,
-          width: rect.width + 5,
-          height: max(12, h)
-        )
+      for pill in ChatMarkdown.inlineCodePillRects(
+        layoutManager: lm,
+        textContainer: tc,
+        textStorage: ts,
+        glyphRange: glyphRange,
+        origin: origin,
+        capHeight: capHeight
+      ) {
         NSBezierPath(roundedRect: pill, xRadius: 4, yRadius: 4).fill()
       }
     }
@@ -2314,6 +2355,37 @@ private struct WorkingNowBar: View {
   }
 }
 
+/// 按会话在内存里保留输入框草稿（文字 + 附件路径），切走会话再切回来不丢，App 重启不保留。
+@MainActor
+final class ComposerDraftStore {
+  struct Draft: Equatable {
+    var text: String
+    var attachments: [String]
+  }
+
+  static let shared = ComposerDraftStore()
+
+  private var drafts: [String: Draft] = [:]
+
+  init() {}
+
+  func load(_ memberId: String) -> Draft {
+    drafts[memberId] ?? Draft(text: "", attachments: [])
+  }
+
+  func save(_ memberId: String, text: String, attachments: [String]) {
+    if text.isEmpty && attachments.isEmpty {
+      drafts.removeValue(forKey: memberId)
+    } else {
+      drafts[memberId] = Draft(text: text, attachments: attachments)
+    }
+  }
+
+  func clear(_ memberId: String) {
+    drafts.removeValue(forKey: memberId)
+  }
+}
+
 /// 底栏：多行输入框（回车经 `haiyin send` 原文投递）+ 框下方单行状态与模型/额度信息。
 private struct StatusFooterBar: View {
   var row: AgentRow
@@ -2321,11 +2393,21 @@ private struct StatusFooterBar: View {
   var quota: QuotaInfo? = nil
   var onResume: (() -> Void)? = nil
 
-  @State private var draft = ""
-  @State private var attachments: [String] = []
+  @State private var draft: String
+  @State private var attachments: [String]
   @State private var composerHeight = ComposerTextView.minHeight
   @State private var resumeHover = false
   @State private var terminalHover = false
+
+  init(row: AgentRow, modelName: String? = nil, quota: QuotaInfo? = nil, onResume: (() -> Void)? = nil) {
+    self.row = row
+    self.modelName = modelName
+    self.quota = quota
+    self.onResume = onResume
+    let saved = ComposerDraftStore.shared.load(row.id)
+    _draft = State(initialValue: saved.text)
+    _attachments = State(initialValue: saved.attachments)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -2347,8 +2429,17 @@ private struct StatusFooterBar: View {
       footerInfoRow
     }
     .onAppear {
+      let saved = ComposerDraftStore.shared.load(row.id)
+      if draft.isEmpty && !saved.text.isEmpty { draft = saved.text }
+      if attachments.isEmpty && !saved.attachments.isEmpty { attachments = saved.attachments }
       if let t = PreviewCompose.text { draft = t }
       if attachments.isEmpty { attachments = PreviewCompose.attachments }
+    }
+    .onChange(of: draft) { _, newValue in
+      ComposerDraftStore.shared.save(row.id, text: newValue, attachments: attachments)
+    }
+    .onChange(of: attachments) { _, newValue in
+      ComposerDraftStore.shared.save(row.id, text: draft, attachments: newValue)
     }
     .onReceive(NotificationCenter.default.publisher(for: PreviewCompose.notification)) { _ in
       if let t = PreviewCompose.text { draft = t }
@@ -2575,6 +2666,7 @@ private struct StatusFooterBar: View {
     PendingSendStore.shared.submit(memberId: row.id, text: draft, attachments: attachments)
     draft = ""
     attachments = []
+    ComposerDraftStore.shared.clear(row.id)
   }
 
   static func detailLine(for row: AgentRow) -> String? {
