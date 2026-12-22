@@ -486,6 +486,14 @@ enum ToolDisplayRow: Hashable, Identifiable {
   }
 }
 
+/// 会话处于 working 时，底栏状态行展示的当前活动摘要
+struct WorkingActivity: Equatable {
+  /// 最新一个未完成工具的说明（优先 note，无则取工具名）
+  var toolLabel: String?
+  /// 本轮开始时间（时间线最后一条用户消息的时间）
+  var roundStartedAt: Date?
+}
+
 /// 单次工具调用的摘要（T135 改版：类别归一、相对路径、diff、结果状态）
 struct ToolStep: Hashable, Identifiable {
   var id: Int
@@ -499,6 +507,43 @@ struct ToolStep: Hashable, Identifiable {
   var diffOverflow: Int = 0
   var status: ToolStatus = .pending
   var callId: String? = nil
+  /// 工具附带的中文/简短说明（如 Claude Bash 的 input.description）
+  var note: String? = nil
+  /// 该次工具调用在会话日志中的开始时间（供运行中工具行计时）
+  var startedAt: Date? = nil
+
+  /// 把已用秒数格式化为 `m:ss`（负数归零）
+  static func formatElapsed(_ interval: TimeInterval) -> String {
+    let total = max(0, Int(interval))
+    return String(format: "%d:%02d", total / 60, total % 60)
+  }
+
+  /// 从时间线里提取当前 working 状态要显示的「正在做什么」和「本轮开始时间」
+  static func workingActivity(from items: [TimelineItem]) -> WorkingActivity {
+    var roundStartedAt: Date?
+    var activeToolLabel: String?
+
+    // 倒序扫到最后一条用户消息为止：只看本轮未完成工具，避免捞到上一轮历史残留
+    for item in items.reversed() {
+      if item.role == .user {
+        roundStartedAt = item.date
+        break
+      }
+      if activeToolLabel == nil && item.role == .tools {
+        if let pending = item.tools.last(where: { $0.status == .pending }) {
+          if let note = pending.note, !note.isEmpty {
+            activeToolLabel = note
+          } else if !pending.name.isEmpty {
+            activeToolLabel = pending.name
+          } else {
+            activeToolLabel = pending.kind.label
+          }
+        }
+      }
+    }
+
+    return WorkingActivity(toolLabel: activeToolLabel, roundStartedAt: roundStartedAt)
+  }
 
   /// 把路径改成相对工作目录的路径；不在工作目录下则用 ~ 缩写
   static func relativePath(_ path: String, base: String) -> String {
@@ -887,7 +932,9 @@ enum SessionReader {
               diffLines: diff?.lines ?? [],
               diffOverflow: diff?.overflow ?? 0,
               status: status,
-              callId: tc.id
+              callId: tc.id,
+              note: extractNote(rawArgs: rawArgs),
+              startedAt: msg.createdAt
             )
           }
           pushTools(steps, date: msg.createdAt)
@@ -1013,6 +1060,7 @@ enum SessionReader {
     func tool(_ name: String, rawArgs: Any?, _ date: Date?, callId: String? = nil, initialStatus: ToolStatus = .pending) -> Int {
       let kind = ToolKind.classify(tool: s.tool, name: name)
       let target = extractTarget(tool: s.tool, name: name, kind: kind, rawArgs: rawArgs)
+      let note = extractNote(rawArgs: rawArgs)
       let shortDetail: String?
       if let target {
         shortDetail = target.count > 120 ? String(target.prefix(120)) + "…" : target
@@ -1035,7 +1083,9 @@ enum SessionReader {
         diffLines: diff?.lines ?? [],
         diffOverflow: diff?.overflow ?? 0,
         status: initialStatus,
-        callId: callId
+        callId: callId,
+        note: note,
+        startedAt: date
       ))
       if let callId, !callId.isEmpty { activeCallIndex[callId] = index }
       if toolDate == nil { toolDate = date }
@@ -1115,7 +1165,7 @@ enum SessionReader {
           default: break
           }
         case "function_call", "custom_tool_call", "local_shell_call":
-          let date = toolDate == nil ? ISO.date(o["timestamp"] as? String) : nil
+          let date = ISO.date(o["timestamp"] as? String)
           let name = (p["name"] as? String) ?? (p["type"] as? String) ?? "工具"
           let rawArgs = p["arguments"] ?? p["action"] ?? p["input"]
           let callId = p["call_id"] as? String
@@ -1126,7 +1176,7 @@ enum SessionReader {
             updateToolStatus(callId: callId, status: st)
           }
         case "web_search_call":
-          let date = toolDate == nil ? ISO.date(o["timestamp"] as? String) : nil
+          let date = ISO.date(o["timestamp"] as? String)
           let rawArgs = p["action"]
           let done = (p["status"] as? String)?.lowercased() == "completed"
           _ = tool("web_search_call", rawArgs: rawArgs, date, callId: p["id"] as? String, initialStatus: done ? .ok : .pending)
@@ -1182,7 +1232,7 @@ enum SessionReader {
             case "tool_use":
               let name = (b["name"] as? String) ?? "工具"
               let callId = b["id"] as? String
-              _ = tool(name, rawArgs: b["input"], toolDate == nil ? lineDate() : nil, callId: callId)
+              _ = tool(name, rawArgs: b["input"], lineDate(), callId: callId)
             default: break
             }
           }
@@ -1198,6 +1248,16 @@ enum SessionReader {
       items[lastTools].isLatestTools = true
     }
     return items
+  }
+
+  /// 从工具参数字典（或 JSON 字符串）提取 `description` 字段作为中文/简短说明（去首尾空白、截断 80 字）
+  private static func extractNote(rawArgs: Any?) -> String? {
+    var dict = rawArgs as? [String: Any]
+    if dict == nil, let str = rawArgs as? String, let data = str.data(using: .utf8) {
+      dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+    guard let d = dict, let raw = d["description"] as? String else { return nil }
+    return cleanSingleLine(raw, limit: 80)
   }
 
   /// 从 Claude tool_result 的 content 里快速提取错误退出码（不保存全文）

@@ -236,7 +236,12 @@ struct ChatView: View {
           .frame(maxWidth: .infinity)
       }
 
-      StatusFooterBar(row: row)
+      let workingActivity = row.state == .working ? ToolStep.workingActivity(from: items) : nil
+      StatusFooterBar(
+        row: row,
+        activeToolLabel: workingActivity?.toolLabel,
+        roundStartedAt: workingActivity?.roundStartedAt
+      )
         .id(row.id)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
         .padding(.horizontal, ChatLayout.readingHorizontalMargin)
@@ -2001,6 +2006,8 @@ private struct ChatCodeBlock: View {
 /// 底栏：状态行 + 多行输入框 + 去 iTerm。回车经 `haiyin send` 原文投给这个会话（App 自己不打字），对方忙时排队、停下后送达。
 private struct StatusFooterBar: View {
   var row: AgentRow
+  var activeToolLabel: String? = nil
+  var roundStartedAt: Date? = nil
 
   @State private var draft = ""
   @State private var attachments: [String] = []
@@ -2046,6 +2053,23 @@ private struct StatusFooterBar: View {
           Text(title)
             .font(.callout.weight(.medium))
             .foregroundStyle(row.state == .idle || row.state == .missing || row.state == .unknown ? .secondary : row.state.color)
+            .fixedSize()
+          if row.state == .working {
+            if let label = activeToolLabel, !label.isEmpty {
+              Text("· 正在：\(label)")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(label)
+            }
+            if let startedAt = roundStartedAt {
+              ElapsedTimerText(since: startedAt, prefix: "· 本轮 ")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            }
+          }
           if row.delivered {
             Text("已交付")
               .font(.caption2.weight(.semibold))
@@ -2053,6 +2077,7 @@ private struct StatusFooterBar: View {
               .padding(.horizontal, 5.5)
               .padding(.vertical, 1)
               .background(Capsule().fill(Color.green.opacity(0.13)))
+              .fixedSize()
           }
         }
         if let l = detailLine, !l.isEmpty {
