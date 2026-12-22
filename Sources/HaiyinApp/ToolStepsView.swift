@@ -67,7 +67,7 @@ private struct ToolPreviewMode {
   }()
 }
 
-/// 会话页工具调用区：分类计数摘要胶囊 + 可展开的三段式操作列表（含同类合并、命令成败、diff 展开）
+/// 会话页工具调用区：一行灰字摘要 + 可展开的三段式操作列表（含同类合并、命令成败、diff 展开）
 struct ToolStepsView: View {
   var item: TimelineItem
   var baseDirs: [String]
@@ -103,7 +103,7 @@ struct ToolStepsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      summaryCapsule
+      summaryLine
 
       if isExpanded && !item.tools.isEmpty {
         expandedPanel
@@ -125,65 +125,50 @@ struct ToolStepsView: View {
     }
   }
 
-  // MARK: - 摘要胶囊
+  // MARK: - 摘要（一行灰字）
 
-  private var summaryCapsule: some View {
+  private var summaryLine: some View {
     Button {
       withAnimation(.easeInOut(duration: 0.16)) {
         userExpanded = !isExpanded
       }
     } label: {
-      HStack(spacing: 6) {
+      HStack(spacing: 5) {
         if hasPending {
           ProgressView()
             .controlSize(.mini)
-            .scaleEffect(0.75)
+            .scaleEffect(0.7)
             .frame(width: 12, height: 12)
-        } else if summary.failed > 0 {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .font(.system(size: 10.5))
-            .foregroundStyle(ToolStepPalette.failure)
-        } else {
-          Image(systemName: "wrench.and.screwdriver")
-            .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
         }
 
-        HStack(spacing: 5) {
-          ForEach(Array(summary.counts.enumerated()), id: \.offset) { idx, entry in
-            if idx > 0 {
-              Text("·")
-                .foregroundStyle(.quaternary)
-            }
-            Text("\(entry.kind.shortLabel) \(entry.count)")
-              .monospacedDigit()
-              .foregroundStyle(.secondary)
-          }
-
-          if summary.failed > 0 {
-            if !summary.counts.isEmpty {
-              Text("·")
-                .foregroundStyle(.quaternary)
-            }
-            Text("失败 \(summary.failed)")
-              .fontWeight(.medium)
-              .monospacedDigit()
-              .foregroundStyle(ToolStepPalette.failure)
-          }
-        }
+        Text(summaryLabel)
+          .monospacedDigit()
+          .lineLimit(1)
+          .truncationMode(.tail)
 
         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-          .font(.system(size: 9.5, weight: .semibold))
-          .foregroundStyle(.tertiary)
+          .font(.system(size: 8.5, weight: .semibold))
+          .foregroundStyle(.secondary)
       }
-      .font(.system(size: 11.5, weight: .medium))
-      .padding(.horizontal, 11)
-      .padding(.vertical, 5)
-      .background(Capsule().fill(DS.surface))
-      .overlay(Capsule().strokeBorder(ToolStepPalette.panelBorder, lineWidth: 0.75))
-      .contentShape(Capsule())
+      .font(.system(size: 12))
+      .padding(.vertical, 2)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .wallpaperPlate()
+  }
+
+  /// 「读了 11 个文件、改 1 个、运行 6 条命令，失败 1 次」；失败数标红
+  private var summaryLabel: AttributedString {
+    let sentence = ToolStep.summarySentence(summary.counts)
+    var out = AttributedString(sentence)
+    out.foregroundColor = .secondary
+    if summary.failed > 0 {
+      var fail = AttributedString(sentence.isEmpty ? "失败 \(summary.failed) 次" : "，失败 \(summary.failed) 次")
+      fail.foregroundColor = ToolStepPalette.failure
+      out += fail
+    }
+    return out
   }
 
   // MARK: - 展开区

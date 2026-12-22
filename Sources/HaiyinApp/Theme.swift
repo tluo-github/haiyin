@@ -77,9 +77,9 @@ enum DS {
   static let markdownBody = adaptiveNSColor(light: rgba(53, 60, 71), dark: rgba(208, 215, 226))
   static let markdownStrong = adaptiveNSColor(light: rgba(26, 33, 45), dark: rgba(239, 243, 250))
   static let markdownSecondary = adaptiveNSColor(light: rgba(89, 101, 119), dark: rgba(157, 171, 190))
-  /// 行内代码：恢复 T136 之前的蓝色文字与淡蓝底
-  static let inlineCodeText = adaptiveNSColor(light: rgba(11, 97, 142), dark: rgba(132, 209, 242))
-  static let inlineCodeBg = adaptiveNSColor(light: rgba(231, 244, 251), dark: rgba(32, 53, 67))
+  /// 行内代码：T186 起文字跟正文同色，只留一层淡蓝底（约原来一半浓度）标出是代码；可点的文件链接另走链接蓝
+  static let inlineCodeText = markdownBody
+  static let inlineCodeBg = adaptiveNSColor(light: rgba(11, 97, 142, 0.065), dark: rgba(132, 209, 242, 0.11))
   /// 常规 1px 细边框
   static let border = adaptive(light: rgba(0, 0, 0, 0.075), dark: rgba(255, 255, 255, 0.09))
   /// 强调边框
@@ -269,13 +269,15 @@ enum WallpaperGlass { case card }
 
 /// 直接落在照片上的小字（发言人名、时间戳、投递状态）：设了图时垫一块半透明胶囊底（不模糊），往外扩、不改布局；没设图原样
 struct WallpaperPlate: ViewModifier {
+  /// 随内容一起显隐（悬停才出现的小字），隐藏时底板也不画
+  var visible = true
   @AppStorage(Wallpaper.pathKey) private var path = ""
   @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
   @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
     content.background {
-      if Wallpaper.isActive(path) {
+      if visible && Wallpaper.isActive(path) {
         Capsule()
           .fill(DS.surface.opacity(Wallpaper.cardOpacity(strength: strength, dark: scheme == .dark)))
           .padding(.horizontal, -7)
@@ -286,7 +288,7 @@ struct WallpaperPlate: ViewModifier {
 }
 
 extension View {
-  func wallpaperPlate() -> some View { modifier(WallpaperPlate()) }
+  func wallpaperPlate(visible: Bool = true) -> some View { modifier(WallpaperPlate(visible: visible)) }
 }
 
 /// 照片上的橙色状态字（working、未投递）：设了图且浅色时压深一档，免得和暖金色玻璃糊在一起；其余情况用原色

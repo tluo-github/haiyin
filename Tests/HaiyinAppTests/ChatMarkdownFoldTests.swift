@@ -45,13 +45,13 @@ final class ChatMarkdownFoldTests: XCTestCase {
   }
 
   func testReadingWidthAdaptiveAndUserBubbleRatio() {
-    XCTAssertEqual(ChatLayout.readingMaxWidthCap, 960)
+    XCTAssertEqual(ChatLayout.readingMaxWidthCap, 680)
     // 可用宽度不足上限时：可用宽度减去左右各 32pt
-    XCTAssertEqual(ChatLayout.readingWidth(for: 800), 736)
-    // 可用宽度超过上限时：受 960 上限约束
-    XCTAssertEqual(ChatLayout.readingWidth(for: 1400), 960)
+    XCTAssertEqual(ChatLayout.readingWidth(for: 700), 636)
+    // 可用宽度超过上限时：受 680 上限约束
+    XCTAssertEqual(ChatLayout.readingWidth(for: 1400), 680)
     // 用户气泡最大宽度为阅读列的 85%
-    XCTAssertEqual(ChatLayout.userBubbleMaxWidth(for: 960), 816, accuracy: 0.01)
+    XCTAssertEqual(ChatLayout.userBubbleMaxWidth(for: 680), 578, accuracy: 0.01)
     XCTAssertEqual(ChatLayout.userBubbleMaxWidth(for: 736), 625.6, accuracy: 0.01)
   }
 }
