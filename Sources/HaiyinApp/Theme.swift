@@ -77,9 +77,9 @@ enum DS {
   static let markdownBody = adaptiveNSColor(light: rgba(53, 60, 71), dark: rgba(208, 215, 226))
   static let markdownStrong = adaptiveNSColor(light: rgba(26, 33, 45), dark: rgba(239, 243, 250))
   static let markdownSecondary = adaptiveNSColor(light: rgba(89, 101, 119), dark: rgba(157, 171, 190))
-  /// 行内代码：T186 起文字跟正文同色，只留一层淡蓝底（约原来一半浓度）标出是代码；可点的文件链接另走链接蓝
-  static let inlineCodeText = markdownBody
-  static let inlineCodeBg = adaptiveNSColor(light: rgba(11, 97, 142, 0.065), dark: rgba(132, 209, 242, 0.11))
+  /// 行内代码：恢复 T136 之前的蓝色文字与淡蓝底
+  static let inlineCodeText = adaptiveNSColor(light: rgba(11, 97, 142), dark: rgba(132, 209, 242))
+  static let inlineCodeBg = adaptiveNSColor(light: rgba(231, 244, 251), dark: rgba(32, 53, 67))
   /// 常规 1px 细边框
   static let border = adaptive(light: rgba(0, 0, 0, 0.075), dark: rgba(255, 255, 255, 0.09))
   /// 强调边框

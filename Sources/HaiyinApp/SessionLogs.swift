@@ -639,27 +639,6 @@ struct ToolStep: Hashable, Identifiable {
     return parts.joined(separator: " · ")
   }
 
-  /// 摘要一句话（不含失败数），例如「读了 11 个文件、改 1 个、新建 1 个、运行 6 条命令」。
-  /// 读 / 改 / 新建里排第一个的带「文件」量词，后面的省掉
-  static func summarySentence(_ counts: [(kind: ToolKind, count: Int)]) -> String {
-    var fileSaid = false
-    let parts = counts.map { entry -> String in
-      let n = entry.count
-      switch entry.kind {
-      case .read, .edit, .create:
-        let verb = entry.kind == .read ? "读了" : (entry.kind == .edit ? (fileSaid ? "改" : "改了") : "新建")
-        defer { fileSaid = true }
-        return fileSaid ? "\(verb) \(n) 个" : "\(verb) \(n) 个文件"
-      case .run: return "运行 \(n) 条命令"
-      case .search: return "搜索 \(n) 次"
-      case .steps: return "更新步骤 \(n) 次"
-      case .web: return "查网页 \(n) 次"
-      case .other: return "其他操作 \(n) 次"
-      }
-    }
-    return parts.joined(separator: "、")
-  }
-
   /// 从输出片段快速解析退出码（只扫描前 600 字符，避免长输出拖慢解析）
   static func parseExitCode(in text: String) -> Int? {
     guard !text.isEmpty else { return nil }
