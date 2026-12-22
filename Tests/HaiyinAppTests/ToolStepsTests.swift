@@ -317,6 +317,17 @@ final class ToolStepsTests: XCTestCase {
     if case .single(let s) = rows[6] { XCTAssertEqual(s.kind, .read) } else { XCTFail("单次读取不合并") }
 
     XCTAssertEqual(ToolStep.summaryText(steps), "读 4 · 改 2 · 运行 2 · 搜索 2 · 失败 1")
+    XCTAssertEqual(ToolStep.summarySentence(ToolStep.summaryCounts(steps).counts),
+                   "读了 4 个文件、改 2 个、运行 2 条命令、搜索 2 次")
+  }
+
+  func testSummarySentenceFileQuantifierOnFirstFileKind() {
+    XCTAssertEqual(ToolStep.summarySentence([(.read, 11), (.edit, 1), (.create, 1), (.run, 6)]),
+                   "读了 11 个文件、改 1 个、新建 1 个、运行 6 条命令")
+    XCTAssertEqual(ToolStep.summarySentence([(.edit, 2), (.create, 1)]), "改了 2 个文件、新建 1 个")
+    XCTAssertEqual(ToolStep.summarySentence([(.create, 3)]), "新建 3 个文件")
+    XCTAssertEqual(ToolStep.summarySentence([(.run, 1), (.web, 2), (.steps, 1)]), "运行 1 条命令、查网页 2 次、更新步骤 1 次")
+    XCTAssertEqual(ToolStep.summarySentence([]), "")
   }
 
   func testExpandedViewDisplaysAllRowsWhenExceedingFive() throws {

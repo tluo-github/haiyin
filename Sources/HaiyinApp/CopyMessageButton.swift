@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 会话消息的「复制」小按钮：点一下复制整条 Markdown 原文，图标变对勾约 1.2 秒后复原。
 /// 显隐由调用方传 `visible` 控制，只改透明度、不改布局。
-/// AI 回复里放在头部行最右端，`plated` 自带底板；用户气泡里由所在那行的 plate 托住（见 `copyButtonPlate`）。
+/// AI 回复里放在正文下方那行（行本身垫 `wallpaperPlate`）；`plated` 让按钮自带底板；用户气泡里由所在那行的 plate 托住（见 `copyButtonPlate`）。
 struct CopyMessageButton: View {
   var text: String
   var visible: Bool

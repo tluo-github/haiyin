@@ -24,7 +24,6 @@ struct ChatView: View {
   @State private var atTop = false
   @State private var settleTask: Task<Void, Never>?
   var onPreview: ((PreviewTarget) -> Void)? = nil
-  @State private var configStore = ConfigStore.shared
 
   /// T176：已回车、真实消息还没进会话文件的待送达消息
   private var pendingSends: [PendingSend] { PendingSendStore.shared.list(row.id) }
@@ -42,14 +41,11 @@ struct ChatView: View {
     return dirs
   }
 
-  private var multiCollab: Bool { configStore.config.multiAgentCollab }
-
-  private var memberVisual: MemberVisual {
-    MemberVisual.forAgentRow(row, multiCollab: multiCollab)
-  }
-
-  private var roleLabel: String? {
-    MemberVisual.roleLabel(MemberVisual.collabRole(for: row, multiCollab: multiCollab))
+  /// 这一轮最后一条 AI 回复：后面紧跟用户消息，或已是时间线最后一条
+  private func isTurnEnd(at index: Int) -> Bool {
+    guard items[index].role == .reply else { return false }
+    let next = index + 1
+    return next >= items.count || items[next].role == .user
   }
 
   private var readingWidth: CGFloat {
@@ -123,10 +119,9 @@ struct ChatView: View {
                     ChatMessage(
                       item: item,
                       row: row,
-                      visual: memberVisual,
-                      roleLabel: roleLabel,
                       baseDirs: baseDirs,
                       readingWidth: readingWidth,
+                      isTurnEnd: isTurnEnd(at: idx),
                       onPreview: onPreview
                     )
                     .onGeometryChange(for: CGRect.self) { geometry in
@@ -355,10 +350,10 @@ private struct PendingUserBubble: View {
 private struct ChatMessage: View {
   var item: TimelineItem
   var row: AgentRow
-  var visual: MemberVisual
-  var roleLabel: String?
   var baseDirs: [String]
   var readingWidth: CGFloat
+  /// 这一轮最后一条 AI 回复（后面紧跟用户消息或已是最后一条）：操作行常显
+  var isTurnEnd = false
   var onPreview: ((PreviewTarget) -> Void)?
   @State private var expanded = false
   @State private var toolsExpanded = false
@@ -429,51 +424,41 @@ private struct ChatMessage: View {
       .frame(maxWidth: .infinity, alignment: .trailing)
 
     case .reply:
-      // AI 回复：左侧 T20 角色头像 + 工具角标，上方名字/身份/时间，下方撑满阅读列的圆角卡片
-      HStack(alignment: .top, spacing: 10) {
-        MemberAvatar(visual: visual, size: 32)
-          .padding(.top, 1)
-
-        VStack(alignment: .leading, spacing: 5) {
-          HStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-              Text(MemberLabel.text(row.title, project: row.project))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-              if let roleLabel {
-                RoleTag(label: roleLabel, tint: visual.tint)
-              }
-              if let d = item.date {
-                Text(ChatTime.clock(d))
-                  .font(.system(size: 10.5).monospacedDigit())
-                  .foregroundStyle(.tertiary)
-              }
-            }
-            .wallpaperPlate()
-            Spacer(minLength: 8)
-            if !item.text.isEmpty {
-              CopyMessageButton(text: item.text, visible: hovering, idleStyle: .secondary, plated: true)
-            }
+      // AI 回复：不要头像、名字和卡片，正文直接落在阅读列里（设了背景图才垫半透明底）；
+      // 复制 + 时间在正文下方，悬停才出现，每轮最后一条常显
+      VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
+          if !item.text.isEmpty {
+            content(item.text, fillWidth: true)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-
-          VStack(alignment: .leading, spacing: 8) {
-            if !item.text.isEmpty {
-              content(item.text, fillWidth: true)
-            }
-            if !item.docs.isEmpty {
-              inlineDocs(item.docs)
-            }
-            if !item.images.isEmpty {
-              inlineImages(item.images)
-            }
+          if !item.docs.isEmpty {
+            inlineDocs(item.docs)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .chatMessageCard()
-          .contextMenu { copyMenu }
+          if !item.images.isEmpty {
+            inlineImages(item.images)
+          }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .chatReplyPlate()
+        .contextMenu { copyMenu }
+
+        if item.date != nil || !item.text.isEmpty {
+          let shown = hovering || isTurnEnd
+          HStack(spacing: 8) {
+            if !item.text.isEmpty {
+              CopyMessageButton(text: item.text, visible: shown, idleStyle: .secondary)
+            }
+            if let d = item.date {
+              Text(ChatTime.clock(d))
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .opacity(shown ? 1 : 0)
+                .animation(.easeInOut(duration: 0.12), value: shown)
+            }
+          }
+          .wallpaperPlate(visible: shown)
+          .padding(.leading, 2)
+        }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .onHoverAlwaysOverlay { hovering = $0 }
@@ -485,7 +470,6 @@ private struct ChatMessage: View {
         onPreview: onPreview,
         isLive: row.state == .working && item.isLatestThinking
       )
-      .padding(.leading, 42)
 
     case .tools:
       ToolStepsView(
@@ -494,7 +478,6 @@ private struct ChatMessage: View {
         onPreview: onPreview,
         isLive: row.state == .working && item.isLatestTools
       )
-      .padding(.leading, 42)
     }
   }
 
