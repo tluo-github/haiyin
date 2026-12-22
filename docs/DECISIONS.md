@@ -10,7 +10,7 @@
 - **轻、少、直接**：零配置、不加依赖、少写 prompt（新会话默认「自由对话」）；只有站长一人用，旧格式直接替换，不做兼容层。
 - **可用 AI 工具**：ChatGPT 订阅已退，Codex 不再用于派活或开会话；Codex 主账号由站长在海印里点「退出登录」并「停用」完成（T160），大脑不替站长在终端执行 logout。
 - **额度分工**：官方额度由海印（`AccountCore` / `haiyin usage`）问，防 429；按任务 / 项目汇总的 token 由海印读会话文件数（全景 → 成果）；实时速率、额度曲线、历史图表归知量。只有知量上网。账号一律用登录邮箱当名字。
-- **目录**：全面收口进 `~/.haiyin/`，不再使用 `~/Documents/海印/`。结构化数据（`roles`、`skills`、`asks`、`groups`、`events` 及本机运行态 `members` / `session_files`）统一存 `~/.haiyin/haiyin.sqlite`；运行产物（`worktrees/`、`shots/`、`cards/`、`hooks/`、`mq/`、`bin/`）留在 `~/.haiyin/`；项目守则 `docs/rules/` 归各自项目仓库；发版记录统一在 `~/.haiyin/projects/<项目>/releases.md`。跨 Mac 迁移统一通过数据库导出 / 导入完成。
+- **目录**：全面收口进 `~/.haiyin/`，不再使用 `~/Documents/海印/`。结构化数据（`roles`、`skills`、`asks`、`groups`、`events` 及本机运行态 `members` / `session_files`）统一存 `~/.haiyin/haiyin.sqlite`；运行产物（`worktrees/`、`shots/`、`cards/`、`hooks/`、`mq/`、`bin/`）留在 `~/.haiyin/`；项目专属文件（守则 `docs/rules/`、发版记录 `docs/releases.md`）归各自项目仓库，海印只用 `haiyin log deploy` 在数据库 events 里记一笔。跨 Mac 迁移统一通过数据库导出 / 导入完成。
 - **全局一个 AI 群**：所有 AI 对话（大脑、工人、投产员，跨项目）都进同一个 AI 群，`say` 不写群名就发这里；每条消息带发言人所在项目的标签，群里可按项目、成员筛选。没有点对点私聊；旧项目群、跨项目群、旧私聊只读归档。「微信流」群独立（外部材料收件，不并入）。群聊不设暂停/结束。
 - **多机边界**：本机绑定的（分屏 ID、会话路径、钥匙串）不迁移；设置、预设、守则、技能、协作记录可带走。同一时间只在一台 Mac 上让 AI 干活。
 
@@ -37,7 +37,7 @@
 ## 发版与协作流程
 
 - **装机与发版**：大脑合并后跑 `./app/build.sh` 装机（零错误零警告）；发给别的 Mac 时再跑 `NOTARY_PROFILE=<notary-profile> ./app/release.sh`，产出 `~/Documents/安装包/海印/<版本>/海印-<版本>.dmg`；每次发版 `app/build.sh` 里小版本与构建号各加 1。
-- **投产**：发版由大脑派「投产员」去做（预设「投产」，用 skill `~/Code/deployment-skill`，每个软件一份发版单），大脑自己不发版；发出去收不回的步骤每次先问站长；不碰别人的仓库；安装包统一放 `~/Documents/安装包/<软件中文名>/[<版本>/]`（海印、微信流、知量、指月）；每发一版在 `~/.haiyin/projects/<项目>/releases.md` 记一行。
+- **投产**：发版由大脑派「投产员」去做（预设「投产」，用 skill `~/Code/deployment-skill`，每个软件一份发版单），大脑自己不发版；发出去收不回的步骤每次先问站长；不碰别人的仓库；安装包统一放 `~/Documents/安装包/<软件中文名>/[<版本>/]`（海印、微信流、知量、指月）；每发一版在项目仓库 `docs/releases.md` 记一行并 `haiyin log deploy`。
 - **直接开发记录**：站长指定大脑直接做的任务，开工用 `haiyin log dispatch` 登记任务原名，完成用 `haiyin log merge` 记录交付，项目、任务号、执行人一致。历史缺失时间不补猜。
 - **任务规格**：每个任务一份 `docs/tasks/<Tx>.md`，工人只读自己那份；合并后规格永久留在原处备查，只把 `TODO.md` 那一行挪进归档。派活开场白用多行 Markdown 分节写（你是谁 + 任务 / 先读 / 完成标准，给站长在会话页看；agy 走括号粘贴保留换行），规格路径写主仓库绝对路径（`~/Code/<仓库>/docs/tasks/<Tx>.md`），合并删副本后仍能显示成文件卡片。
 - **验收**：不用验收员（站长已删「验收」预设，`QA.md` 可在守则页删掉；CLI 的 `--role qa` 暂留）。工人自测后在 `shots/<任务>/` 写 `验收清单.md`；大脑读文字、看 diff 判客观类，口味类交站长。
