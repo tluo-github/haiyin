@@ -874,24 +874,21 @@ public enum HaiyinCoordinator {
     return nil
   }
 
-  /// watch 与 mq wait/watch 均支持成员 ID、显示名及大脑角色目标。一次发言只查一次进程，存档和实际投递共用这份名单。
+  /// 挂着监听、只写 MQ 不打字的收件人：任何成员按 ID / 显示名识别，`role:` 与 `brain:<项目>` 只对大脑生效。一次发言只查一次进程，存档和实际投递共用这份名单。
   static func inboxTargets(
     _ targets: [AgentPresence], typeToBrain: Bool,
     watched: () -> Set<String> = ProcessScanner.watchedInboxes
   ) -> [String] {
     guard !typeToBrain else { return [] }
-    let roles = RoleStore.list()
-    let brains = targets.filter { RoleStore.isBrain($0.role, roles: roles) }
-    guard !brains.isEmpty else { return [] }
+    guard !targets.isEmpty else { return [] }
     let active = watched()
-    return brains.filter { brain in
-      if active.contains(brain.id)
-          || active.contains(brain.name)
-          || active.contains("role:brain")
-          || active.contains("role:\(brain.role.rawValue)") {
-        return true
-      }
-      if let proj = brain.project, !proj.isEmpty, active.contains("brain:\(proj)") {
+    guard !active.isEmpty else { return [] }
+    let roles = RoleStore.list()
+    return targets.filter { target in
+      if active.contains(target.id) || active.contains(target.name) { return true }
+      guard RoleStore.isBrain(target.role, roles: roles) else { return false }
+      if active.contains("role:brain") || active.contains("role:\(target.role.rawValue)") { return true }
+      if let proj = target.project, !proj.isEmpty, active.contains("brain:\(proj)") {
         return true
       }
       return false
@@ -1068,12 +1065,12 @@ public enum HaiyinCoordinator {
     func scriptTimeout(_ cap: TimeInterval) -> TimeInterval { max(1, min(cap, remaining())) }
 
     for target in targets {
-      if RoleStore.isBrain(target.role), message.inbox?.contains(target.name) == true {
+      if message.inbox?.contains(target.name) == true {
         reports.append(DeliveryReport(
           target: target.name,
           delivered: false,
           state: target.state,
-          note: "大脑用 haiyin watch --inbox 收；要强制打字加 --type",
+          note: "对方挂着 MQ 监听，已写入 MQ；要强制打字加 --type",
           inbox: true
         ))
         continue

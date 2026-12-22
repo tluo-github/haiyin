@@ -27,14 +27,27 @@ final class InboxRoutingTests: XCTestCase {
     XCTAssertEqual(HaiyinCoordinator.inboxTargets([brain], typeToBrain: false) { active }, [])
   }
 
-  func testForcedTypingAndWorkersSkipScan() {
+  /// T181：工人挂着监听（ID 或显示名）也只写 MQ；大脑专用的 role: / brain: 目标不带上工人
+  func testWatchingWorkerUsesInbox() {
+    let worker = AgentPresence(id: "claude-t1", name: "工人一", tool: .claude, role: .worker, project: "haiyin", path: "/", state: .idle)
+    XCTAssertEqual(HaiyinCoordinator.inboxTargets([worker], typeToBrain: false) { ["claude-t1"] }, ["工人一"])
+    XCTAssertEqual(HaiyinCoordinator.inboxTargets([worker], typeToBrain: false) { ["工人一"] }, ["工人一"])
+    XCTAssertEqual(HaiyinCoordinator.inboxTargets([brain, worker], typeToBrain: false) { ["claude-t1"] }, ["工人一"])
+    XCTAssertEqual(HaiyinCoordinator.inboxTargets([worker], typeToBrain: false) { [] }, [])
+    XCTAssertEqual(
+      HaiyinCoordinator.inboxTargets([worker], typeToBrain: false) { ["claude-t2", "role:brain", "role:worker", "brain:haiyin"] }, []
+    )
+  }
+
+  func testForcedTypingAndNoTargetsSkipScan() {
     var worker = brain
     worker.role = .worker
     func unexpectedScan() -> Set<String> {
-      XCTFail("强制打字和工人投递都不需要查进程")
+      XCTFail("强制打字和没有收件人时都不需要查进程")
       return ["brain"]
     }
     XCTAssertEqual(HaiyinCoordinator.inboxTargets([brain], typeToBrain: true, watched: unexpectedScan), [])
-    XCTAssertEqual(HaiyinCoordinator.inboxTargets([worker], typeToBrain: false, watched: unexpectedScan), [])
+    XCTAssertEqual(HaiyinCoordinator.inboxTargets([worker], typeToBrain: true, watched: unexpectedScan), [])
+    XCTAssertEqual(HaiyinCoordinator.inboxTargets([], typeToBrain: false, watched: unexpectedScan), [])
   }
 }

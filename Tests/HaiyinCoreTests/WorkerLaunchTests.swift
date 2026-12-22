@@ -20,6 +20,14 @@ final class WorkerLaunchTests: XCTestCase {
     XCTAssertEqual(cmd, "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 '\(cli)' claude 'a@b.com' --permission-mode auto --model 'claude-opus-5-5' '做 T9'")
   }
 
+  /// T181：成员 ID 以环境变量交给 Claude，其他工具不带
+  func testMemberIdOnlyForClaude() {
+    let cmd = WorkerLaunch.startCommand(executable: cli, tool: .claude, account: nil, gitDir: nil, openingTask: "做 T9", memberId: "claude-t9")
+    XCTAssertEqual(cmd, "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 HAIYIN_MEMBER_ID='claude-t9' '\(cli)' claude 'default' --permission-mode auto '做 T9'")
+    let codex = WorkerLaunch.startCommand(executable: cli, tool: .codex, account: nil, gitDir: nil, openingTask: "做 T9", memberId: "codex-t9")
+    XCTAssertFalse(codex.contains("HAIYIN_MEMBER_ID"))
+  }
+
   // MARK: - Codex
 
   func testCodexWithoutModel() {
