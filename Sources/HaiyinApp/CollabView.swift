@@ -1506,12 +1506,42 @@ struct AgentDetail: View {
   @State private var liveStats: SessionStats?
   @State private var liveSteps: AgentStepPlan?
   @State private var lastLoadedMtime: Date?
+  @State private var loadedSessionFile: String?
   /// 切到另一个会话、正在后台读记录时为 true：中间显示大菊花（后台定时刷新不触发）
   @State private var loadingSession = false
+  @State private var extrasScheduler = SessionExtrasScheduler()
   @State private var preview: PreviewTarget?
   @State private var imageViewer: ImageViewerRequest?
   @State private var confirmResume = false
   @State private var moreMenuHover = false
+
+  @MainActor
+  init(row: AgentRow, side: SideActions? = nil) {
+    self.row = row
+    self.side = side
+    if let file = row.session?.file,
+       let cached = SessionDetailCache.shared.peek(file) {
+      _timeline = State(initialValue: cached.timeline)
+      _images = State(initialValue: cached.images)
+      _docs = State(initialValue: cached.docs)
+      _walkthrough = State(initialValue: cached.walkthrough)
+      _liveStats = State(initialValue: cached.stats)
+      _liveSteps = State(initialValue: cached.steps)
+      _lastLoadedMtime = State(initialValue: cached.lastLoadedMtime)
+      _loadedSessionFile = State(initialValue: file)
+      _loadingSession = State(initialValue: false)
+    } else {
+      _timeline = State(initialValue: nil)
+      _images = State(initialValue: [])
+      _docs = State(initialValue: [])
+      _walkthrough = State(initialValue: nil)
+      _liveStats = State(initialValue: nil)
+      _liveSteps = State(initialValue: nil)
+      _lastLoadedMtime = State(initialValue: nil)
+      _loadedSessionFile = State(initialValue: nil)
+      _loadingSession = State(initialValue: row.session != nil)
+    }
+  }
 
   private var stats: SessionStats? { liveStats ?? row.session?.stats }
   private var steps: AgentStepPlan? { liveSteps ?? row.session?.steps }
@@ -1583,23 +1613,69 @@ struct AgentDetail: View {
       }
     }
     .background(DS.canvas)
-    // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台重载
+    // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台增量读聊天内容并补附属信息
     .task(id: row.session?.file ?? row.id) {
-      // 换了会话：先清掉上一个会话的内容，读完前中间显示大菊花
-      timeline = nil; liveStats = nil; liveSteps = nil; images = []; docs = []; walkthrough = nil; lastLoadedMtime = nil
-      loadingSession = row.session != nil
-      await load(force: true)
+      let targetFile = row.session?.file
+
+      extrasScheduler.configure(
+        onPatch: { file, patch in
+          applyExtrasPatch(patch, file: file)
+        },
+        onComplete: { file, mtime in
+          guard file == loadedSessionFile else { return }
+          SessionDetailCache.shared.markExtrasLoaded(mtime: mtime, for: file)
+        }
+      )
+
+      if loadedSessionFile != targetFile {
+        if let targetFile, let cached = SessionDetailCache.shared.get(targetFile) {
+          timeline = cached.timeline
+          images = cached.images
+          docs = cached.docs
+          walkthrough = cached.walkthrough
+          liveStats = cached.stats
+          liveSteps = cached.steps
+          lastLoadedMtime = cached.lastLoadedMtime
+          loadedSessionFile = targetFile
+          loadingSession = false
+        } else {
+          timeline = nil
+          liveStats = nil
+          liveSteps = nil
+          images = []
+          docs = []
+          walkthrough = nil
+          lastLoadedMtime = nil
+          loadedSessionFile = targetFile
+          loadingSession = row.session != nil
+        }
+      } else if let targetFile {
+        // init 已通过 peek 同步恢复首帧，这里刷新一次 LRU 顺序
+        _ = SessionDetailCache.shared.get(targetFile)
+      }
+
+      let activationToken = extrasScheduler.activate(file: targetFile)
+      defer { extrasScheduler.cancel(generation: activationToken) }
+
+      guard let file = targetFile else {
+        loadingSession = false
+        return
+      }
+
+      await loadTimeline(force: timeline == nil, triggerExtrasIfNeeded: true)
       guard !Task.isCancelled else { return }
       loadingSession = false
-      guard let file = row.session?.file else { return }
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(1500))
         if Task.isCancelled { break }
-        let mtime = FileTail.modified(file)
+        let mtime = sessionModifiedDate(file)
         if mtime != lastLoadedMtime {
-          await load(force: false)
+          await loadTimeline(force: false, triggerExtrasIfNeeded: true)
         }
       }
+    }
+    .onDisappear {
+      extrasScheduler.cancel()
     }
     .sheet(item: $imageViewer) { req in
       ImageViewerSheet(paths: req.paths, index: req.index, externalZoomOverride: req.initialZoom) {
@@ -1891,43 +1967,83 @@ struct AgentDetail: View {
     try? await Task.sleep(until: deadline, clock: .continuous)
     guard !Task.isCancelled, let earlier, timeline?.start == start else { return }
     timeline?.prepend(earlier)
+    if let updated = timeline {
+      SessionDetailCache.shared.updateTimeline(updated, mtime: lastLoadedMtime, for: session.file)
+    }
   }
 
-  private func load(force: Bool) async {
+  private func sessionModifiedDate(_ file: String) -> Date? {
+    OpenCodeSessionStore.parseRef(file) != nil
+      ? OpenCodeSessionStore.modifiedDate(ref: file)
+      : FileTail.modified(file)
+  }
+
+  /// 两段加载的第一段：只读聊天内容（首次整页 / 切回与刷新增量续读），读完立刻显示并写回缓存，
+  /// 然后非阻塞地触发附属信息后台计算，聊天内容绝不等附属信息。
+  private func loadTimeline(force: Bool, triggerExtrasIfNeeded: Bool) async {
     guard let s = row.session else { return }
-    let mtime = OpenCodeSessionStore.parseRef(s.file) != nil
-      ? OpenCodeSessionStore.modifiedDate(ref: s.file)
-      : FileTail.modified(s.file)
-    if !force, mtime == lastLoadedMtime { return }
+    let mtime = sessionModifiedDate(s.file)
+    let cached = SessionDetailCache.shared.peek(s.file)
+    if !force, mtime == lastLoadedMtime {
+      if triggerExtrasIfNeeded,
+         let items = timeline?.items,
+         !(cached?.hasLoadedExtras == true && cached?.extrasMtime == mtime) {
+        scheduleExtras(session: s, mtime: mtime, items: items)
+      }
+      return
+    }
     let baseDir = row.path
     let offset = timeline?.end
     let last = timeline?.items.last
     let result = await Task.detached(priority: .userInitiated) {
-      let page: SessionReader.Page
       if let offset {
-        page = try SessionReader.updates(s, baseDir: baseDir, after: offset, last: last)
+        return try SessionReader.updates(s, baseDir: baseDir, after: offset, last: last)
       } else {
-        page = try SessionReader.page(s, baseDir: baseDir)
+        return try SessionReader.page(s, baseDir: baseDir)
       }
-      let imgs = SessionReader.images(s, timeline: page.items)
-      let mdDocs = SessionReader.docs(s, baseDir: baseDir, timeline: page.items)
-      let stepTool = AITool(rawValue: s.tool) ?? .unknown
-      let parsedSteps = SessionStepParser.plan(tool: stepTool, file: s.file)
-      return (page, imgs, mdDocs, SessionReader.walkthrough(s), SessionReader.stats(s), parsedSteps)
     }.result
-    guard !Task.isCancelled, case .success(let r) = result else { return }
-    // 上翻期间仍可能有新消息，两端各自合并，不能覆盖另一端。
-    if let offset, r.0.start == offset {
-      timeline?.append(r.0)
+    guard !Task.isCancelled, loadedSessionFile == s.file, case .success(let page) = result else { return }
+    // 上翻期间仍可能有新消息，两端各自合并，不能覆盖另一端；文件变短（/clear、压缩后换文件）时整页重读。
+    let incremental = (offset != nil && page.start == offset)
+    if incremental {
+      timeline?.append(page)
     } else {
-      timeline = r.0
+      timeline = page
     }
-    images = r.1
-    docs = r.2
-    walkthrough = r.3
-    liveStats = r.4
-    liveSteps = r.5
     lastLoadedMtime = mtime
+    loadingSession = false
+    if let current = timeline {
+      SessionDetailCache.shared.updateTimeline(current, mtime: mtime, for: s.file)
+      if triggerExtrasIfNeeded {
+        scheduleExtras(session: s, mtime: mtime, items: current.items)
+      }
+    }
+  }
+
+  private func scheduleExtras(session: SessionRef, mtime: Date?, items: [TimelineItem]) {
+    extrasScheduler.schedule(.init(
+      session: session,
+      baseDir: row.path,
+      mtime: mtime,
+      timelineItems: items
+    ))
+  }
+
+  private func applyExtrasPatch(_ patch: SessionExtrasPatch, file: String) {
+    guard file == loadedSessionFile else { return }
+    switch patch {
+    case .walkthrough(let value):
+      walkthrough = value
+    case .stats(let value):
+      liveStats = value
+    case .steps(let value):
+      liveSteps = value
+    case .images(let value):
+      images = value
+    case .docs(let value):
+      docs = value
+    }
+    SessionDetailCache.shared.applyExtrasPatch(patch, for: file)
   }
 }
 
