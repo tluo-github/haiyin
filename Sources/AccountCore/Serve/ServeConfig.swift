@@ -76,6 +76,8 @@ public enum ServePaths {
   }
 
   public static var serveDir: URL { baseDir.appendingPathComponent("serve") }
+  /// claude 专用空工作目录：`~/.haiyin/serve/claude/`
+  public static var claudeWorkDir: URL { serveDir.appendingPathComponent("claude") }
   /// agy 专用空工作目录：`~/.haiyin/serve/agy/`
   public static var agyWorkDir: URL { serveDir.appendingPathComponent("agy") }
   public static var logsDir: URL { baseDir.appendingPathComponent("logs") }

@@ -121,13 +121,24 @@ public actor AgyTranslateBackend: TranslateBackend {
   public static let idleTimeoutSeconds: TimeInterval = 600
   public static let modelName = "gemini-4-neon-high"
 
+  private let executablePathOverride: String?
+  private let argumentsOverride: [String]?
+  private let workingDirectoryOverride: URL?
   private var activeProcess: ServeChildProcess?
   private var retiringProcesses: [UUID: ServeChildProcess] = [:]
   private var turnsUsed = 0
   private var idleTask: Task<Void, Never>?
   private var isShutDown = false
 
-  public init() {}
+  public init(
+    executablePathOverride: String? = nil,
+    argumentsOverride: [String]? = nil,
+    workingDirectoryOverride: URL? = nil
+  ) {
+    self.executablePathOverride = executablePathOverride
+    self.argumentsOverride = argumentsOverride
+    self.workingDirectoryOverride = workingDirectoryOverride
+  }
 
   /// 严禁带 `--dangerously-skip-permissions`；始终开启 `--no-server --sandbox`。
   public static func buildArguments() -> [String] {
@@ -210,6 +221,8 @@ public actor AgyTranslateBackend: TranslateBackend {
         rotateIfNeeded()
         return resolved
       case .error(let message, let code, let statusCode):
+        // 中途错误事件之后子进程可能继续吐出旧 result，必须立即丢弃该进程避免串到下一轮
+        discardProcess(proc, immediate: true)
         if ServeQuotaDetector.isQuotaExceeded(statusCode: statusCode, errorCode: code, message: message) {
           throw ServeBackendError.quotaExceeded(.agy)
         }
@@ -275,17 +288,21 @@ public actor AgyTranslateBackend: TranslateBackend {
 
   private func createChildProcess() throws -> ServeChildProcess {
     let binary: String
-    do {
-      binary = try AgyAccounts.binary()
-    } catch {
-      throw ServeBackendError.unavailable("找不到 agy CLI，请先安装并登录 agy")
+    if let override = executablePathOverride {
+      binary = override
+    } else {
+      do {
+        binary = try AgyAccounts.binary()
+      } catch {
+        throw ServeBackendError.unavailable("找不到 agy CLI，请先安装并登录 agy")
+      }
     }
     do {
       return try ServeChildProcess(
         executablePath: binary,
-        arguments: Self.buildArguments(),
+        arguments: argumentsOverride ?? Self.buildArguments(),
         environment: ServeProcessEnvironment.make(removeClaudeConfigDir: false),
-        workingDirectory: ServePaths.agyWorkDir
+        workingDirectory: workingDirectoryOverride ?? ServePaths.agyWorkDir
       )
     } catch {
       throw ServeBackendError.unavailable("无法启动 agy：\(error.localizedDescription)")

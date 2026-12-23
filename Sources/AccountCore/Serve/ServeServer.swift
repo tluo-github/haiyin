@@ -71,6 +71,12 @@ private final class ServeStreamSink: @unchecked Sendable {
     lock.unlock()
   }
 
+  var isDisconnected: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return disconnected
+  }
+
   var hasStartedStreaming: Bool {
     lock.lock()
     defer { lock.unlock() }
@@ -162,6 +168,7 @@ public final class ServeServer: @unchecked Sendable {
   private let queue = ServeTurnQueue()
   private let listenerQueue = DispatchQueue(label: "local.luotao.haiyin.serve.listener", qos: .userInitiated)
   private let logHandler: @Sendable (String) -> Void
+  private let onFatalError: (@Sendable (String) -> Void)?
   private let listenerLock = NSLock()
   private var listener: NWListener?
   private var stopped = false
@@ -173,7 +180,8 @@ public final class ServeServer: @unchecked Sendable {
     agyBackend: (any TranslateBackend)? = nil,
     logHandler: @escaping @Sendable (String) -> Void = { line in
       FileHandle.standardOutput.write(Data((line + "\n").utf8))
-    }
+    },
+    onFatalError: (@Sendable (String) -> Void)? = nil
   ) {
     self.configStore = configStore
     let initial = configStore.current()
@@ -181,6 +189,7 @@ public final class ServeServer: @unchecked Sendable {
     self.claudeBackend = claudeBackend ?? ClaudeTranslateBackend()
     self.agyBackend = agyBackend ?? AgyTranslateBackend()
     self.logHandler = logHandler
+    self.onFatalError = onFatalError
   }
 
   public func start() async throws {
@@ -204,13 +213,18 @@ public final class ServeServer: @unchecked Sendable {
     try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
       let once = ServeOnceFlag()
 
-      nwListener.stateUpdateHandler = { state in
+      nwListener.stateUpdateHandler = { [weak self] state in
+        guard let self else { return }
         switch state {
         case .ready:
           if once.tryFire() { cont.resume() }
         case .failed(let error):
+          let reason = "监听 127.0.0.1:\(self.port) 失败：\(error)"
           if once.tryFire() {
-            cont.resume(throwing: AccountError("监听 127.0.0.1:\(self.port) 失败：\(error)"))
+            cont.resume(throwing: AccountError(reason))
+          } else if !self.isStopped() {
+            self.log("[\(self.timestamp())] serve listener failed: \(error)")
+            self.onFatalError?(reason)
           }
         case .cancelled:
           if once.tryFire() {
@@ -237,6 +251,12 @@ public final class ServeServer: @unchecked Sendable {
         await claudeBackend.warmup()
       }
     }
+  }
+
+  private func isStopped() -> Bool {
+    listenerLock.lock()
+    defer { listenerLock.unlock() }
+    return stopped
   }
 
   private func storeListener(_ nwListener: NWListener) {
@@ -386,7 +406,11 @@ public final class ServeServer: @unchecked Sendable {
 
     // 入队后再读一次配置，保证刚切完后端排队中的请求也能立刻走新后端
     do {
-      let result: (backend: ServeBackendKind, text: String) = try await queue.run {
+      let result: (backend: ServeBackendKind, text: String)? = try await queue.run {
+        // 客户端在排队期间已断开：直接放弃，不调后端、不浪费额度
+        if sink.isDisconnected {
+          return nil
+        }
         let activeConfig = self.configStore.current()
         let backendKind = activeConfig.backend
         let backend = self.backend(for: backendKind)
@@ -402,6 +426,12 @@ public final class ServeServer: @unchecked Sendable {
           }
         )
         return (backendKind, text)
+      }
+
+      guard let result else {
+        connection.cancel()
+        logRequest(method: "POST", path: "/v1/chat/completions", backend: configStore.current().backend, chars: chars, ms: elapsedMs(since: startTime), status: 499)
+        return
       }
 
       if chatReq.stream {

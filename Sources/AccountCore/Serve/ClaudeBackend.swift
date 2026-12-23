@@ -375,12 +375,23 @@ public actor ClaudeTranslateBackend: TranslateBackend {
   public static let systemPrompt = "你是一个准确、简洁的翻译助手。严格按要求只输出最终结果。"
   public static let modelName = "claude-haiku-5-5"
 
+  private let executablePathOverride: String?
+  private let argumentsOverride: [String]?
+  private let workingDirectoryOverride: URL?
   private var activeProcess: ServeChildProcess?
   private var retiringProcesses: [UUID: ServeChildProcess] = [:]
   private var turnsUsed = 0
   private var isShutDown = false
 
-  public init() {}
+  public init(
+    executablePathOverride: String? = nil,
+    argumentsOverride: [String]? = nil,
+    workingDirectoryOverride: URL? = nil
+  ) {
+    self.executablePathOverride = executablePathOverride
+    self.argumentsOverride = argumentsOverride
+    self.workingDirectoryOverride = workingDirectoryOverride
+  }
 
   public static func buildArguments() -> [String] {
     [
@@ -460,6 +471,8 @@ public actor ClaudeTranslateBackend: TranslateBackend {
         rotateIfNeeded()
         return resolved
       case .error(let message, let code, let statusCode):
+        // 中途错误事件之后子进程可能继续吐出旧 result，必须立即丢弃该进程避免串到下一轮
+        discardProcess(proc, immediate: true)
         if ServeQuotaDetector.isQuotaExceeded(statusCode: statusCode, errorCode: code, message: message) {
           throw ServeBackendError.quotaExceeded(.claude)
         }
@@ -518,16 +531,21 @@ public actor ClaudeTranslateBackend: TranslateBackend {
 
   private func createChildProcess() throws -> ServeChildProcess {
     let binary: String
-    do {
-      binary = try ClaudeAccounts.binary()
-    } catch {
-      throw ServeBackendError.unavailable("找不到 claude CLI，请先安装并登录 Claude Code")
+    if let override = executablePathOverride {
+      binary = override
+    } else {
+      do {
+        binary = try ClaudeAccounts.binary()
+      } catch {
+        throw ServeBackendError.unavailable("找不到 claude CLI，请先安装并登录 Claude Code")
+      }
     }
     do {
       return try ServeChildProcess(
         executablePath: binary,
-        arguments: Self.buildArguments(),
-        environment: ServeProcessEnvironment.make(removeClaudeConfigDir: true)
+        arguments: argumentsOverride ?? Self.buildArguments(),
+        environment: ServeProcessEnvironment.make(removeClaudeConfigDir: true),
+        workingDirectory: workingDirectoryOverride ?? ServePaths.claudeWorkDir
       )
     } catch {
       throw ServeBackendError.unavailable("无法启动 claude：\(error.localizedDescription)")

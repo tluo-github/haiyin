@@ -499,4 +499,180 @@ final class ServeTests: XCTestCase {
 
     await server.stop()
   }
+
+  // MARK: - 9. 出错后丢弃子进程，防止残留旧 result 串到下一轮（Claude & agy）
+
+  func testClaudeBackendDiscardsProcessAfterMidStreamError() async throws {
+    let scriptURL = tempDir.appendingPathComponent("fake-claude.sh")
+    let workDir = tempDir.appendingPathComponent("claude-workdir", isDirectory: true)
+    let script = """
+    #!/bin/sh
+    while IFS= read -r line; do
+      case "$line" in
+        *TRIGGER_MID_ERROR*)
+          printf '%s\\n' '{"type":"stream_event","event":{"type":"error","error":{"type":"api_error","message":"mid-stream boom"}}}'
+          printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"STALE_RESULT_FROM_TURN_1"}'
+          ;;
+        *)
+          printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"CLEAN_TURN_2"}}}'
+          printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"CLEAN_TURN_2"}'
+          ;;
+      esac
+    done
+    """
+    try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+    let backend = ClaudeTranslateBackend(
+      executablePathOverride: scriptURL.path,
+      argumentsOverride: [],
+      workingDirectoryOverride: workDir
+    )
+    defer { Task { await backend.shutdown() } }
+
+    // 第 1 轮：中途错误 + 紧跟旧 result，必须抛错并立即丢弃旧进程
+    do {
+      _ = try await backend.translate(prompt: "TRIGGER_MID_ERROR", timeout: 5, onDelta: { _ in })
+      XCTFail("第 1 轮应抛出错误")
+    } catch ServeBackendError.failed(let msg) {
+      XCTAssertTrue(msg.contains("mid-stream boom"))
+    }
+
+    // 第 2 轮：必须拉起新进程并拿到自己的译文，绝不能读到旧进程的 STALE_RESULT_FROM_TURN_1
+    let turn2 = try await backend.translate(prompt: "SECOND_TURN", timeout: 5, onDelta: { _ in })
+    XCTAssertEqual(turn2, "CLEAN_TURN_2")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: workDir.path), "应自动创建 claude 专用空工作目录")
+    XCTAssertTrue(ServePaths.claudeWorkDir.path.hasSuffix("/serve/claude"))
+  }
+
+  func testAgyBackendDiscardsProcessAfterMidStreamError() async throws {
+    let scriptURL = tempDir.appendingPathComponent("fake-agy.sh")
+    let workDir = tempDir.appendingPathComponent("agy-workdir", isDirectory: true)
+    let script = """
+    #!/bin/sh
+    printf '%s\\n' '{"event":"init","init":{"model":"gemini-4-neon-high"}}'
+    while IFS= read -r line; do
+      case "$line" in
+        *TRIGGER_MID_ERROR*)
+          printf '%s\\n' '{"event":"step_update","step_update":{"step_type":"agent_response","error":"agy mid-stream boom"}}'
+          printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"STALE_AGY_TURN_1"}}'
+          ;;
+        *)
+          printf '%s\\n' '{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"CLEAN_AGY_TURN_2"}}'
+          printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"CLEAN_AGY_TURN_2"}}'
+          ;;
+      esac
+    done
+    """
+    try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+    let backend = AgyTranslateBackend(
+      executablePathOverride: scriptURL.path,
+      argumentsOverride: [],
+      workingDirectoryOverride: workDir
+    )
+    defer { Task { await backend.shutdown() } }
+
+    do {
+      _ = try await backend.translate(prompt: "TRIGGER_MID_ERROR", timeout: 5, onDelta: { _ in })
+      XCTFail("第 1 轮应抛出错误")
+    } catch ServeBackendError.failed(let msg) {
+      XCTAssertTrue(msg.contains("agy mid-stream boom"))
+    }
+
+    let turn2 = try await backend.translate(prompt: "SECOND_TURN", timeout: 5, onDelta: { _ in })
+    XCTAssertEqual(turn2, "CLEAN_AGY_TURN_2")
+  }
+
+  // MARK: - 10. 客户端排队期间断开：不调后端、日志记 499
+
+  private actor SlowCountingBackend: TranslateBackend {
+    nonisolated let kind: ServeBackendKind = .claude
+    private(set) var callCount = 0
+
+    func warmup() async {}
+
+    func translate(
+      prompt: String,
+      timeout: TimeInterval,
+      onDelta: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+      callCount += 1
+      try? await Task.sleep(for: .milliseconds(350))
+      onDelta("OK")
+      return "OK"
+    }
+
+    func shutdown() async {}
+  }
+
+  func testQueuedRequestSkippedWhenClientDisconnects() async throws {
+    let port = Int.random(in: 29001...34000)
+    let key = ServeConfig.generateKey()
+    let cfgURL = tempDir.appendingPathComponent("serve-499.json")
+    try ServeConfigStore.save(ServeConfig(backend: .claude, key: key, port: port), to: cfgURL)
+
+    let store = ServeConfigStore(fileURL: cfgURL)
+    let logs = LogBox()
+    let slowBackend = SlowCountingBackend()
+    let server = ServeServer(
+      configStore: store,
+      port: port,
+      claudeBackend: slowBackend,
+      agyBackend: MockTranslateBackend(kind: .agy, replyPrefix: "A:"),
+      logHandler: { logs.append($0) }
+    )
+    try await server.start()
+    defer { Task { await server.stop() } }
+
+    let url = URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!
+    var req = URLRequest(url: url)
+    req.httpMethod = "POST"
+    req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = Data(#"{"messages":[{"role":"user","content":"Hello"}],"stream":false}"#.utf8)
+
+    let session1 = URLSession(configuration: .ephemeral)
+    let firstTask = Task {
+      try await session1.data(for: req)
+    }
+
+    // 等第 1 个请求进入后端占住队列
+    try await Task.sleep(for: .milliseconds(60))
+
+    // 第 2 个请求通过原始 TCP 发出完整请求后立即关闭连接，模拟客户端在排队期间断开
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    XCTAssertGreaterThanOrEqual(fd, 0)
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = in_port_t(port).bigEndian
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let connected = withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+        Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+      }
+    }
+    XCTAssertEqual(connected, 0)
+    let body = #"{"messages":[{"role":"user","content":"Cancel me"}],"stream":false}"#
+    let rawReq = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(key)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+    _ = rawReq.withCString { cstr in
+      Darwin.write(fd, cstr, strlen(cstr))
+    }
+    // 等服务端解析完请求并入队后再断开连接
+    try await Task.sleep(for: .milliseconds(80))
+    close(fd)
+
+    let (_, resp1) = try await firstTask.value
+    XCTAssertEqual((resp1 as? HTTPURLResponse)?.statusCode, 200)
+    // 给服务端一点时间把已断开的排队项消化并写 499 日志
+    try await Task.sleep(for: .milliseconds(100))
+
+    let calls = await slowBackend.callCount
+    XCTAssertEqual(calls, 1, "排队期间已断开的请求绝不能再调后端")
+    XCTAssertTrue(logs.all().contains(where: { $0.contains("status=499") }), "日志应记录 status=499，实际：\(logs.all())")
+
+    await server.stop()
+  }
 }

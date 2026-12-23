@@ -2,6 +2,34 @@ import AccountCore
 import Darwin
 import Foundation
 
+/// 前台运行退出状态（线程安全，供信号源与监听致命失败回调共享）。
+private final class ServeStopLatch: @unchecked Sendable {
+  private let lock = NSLock()
+  private let semaphore = DispatchSemaphore(value: 0)
+  private var triggered = false
+  private var fatalMessage: String?
+
+  func trigger(fatal: String? = nil) {
+    lock.lock()
+    let first = !triggered
+    if first {
+      triggered = true
+      fatalMessage = fatal
+    }
+    lock.unlock()
+    if first {
+      semaphore.signal()
+    }
+  }
+
+  func wait() -> String? {
+    semaphore.wait()
+    lock.lock()
+    defer { lock.unlock() }
+    return fatalMessage
+  }
+}
+
 /// `haiyin serve` 命令入口：本机 OpenAI 兼容翻译服务（常驻 Claude，可切 agy）。
 enum ServeCommand {
 
@@ -61,7 +89,15 @@ enum ServeCommand {
 
     let store = ServeConfigStore()
     store.prime(config)
-    let server = ServeServer(configStore: store, port: config.port)
+    let stopLatch = ServeStopLatch()
+
+    let server = ServeServer(
+      configStore: store,
+      port: config.port,
+      onFatalError: { reason in
+        stopLatch.trigger(fatal: reason)
+      }
+    )
 
     let startDone = DispatchSemaphore(value: 0)
     var startError: Error?
@@ -84,30 +120,17 @@ enum ServeCommand {
     signal(SIGINT, SIG_IGN)
     signal(SIGTERM, SIG_IGN)
 
-    let stopSignal = DispatchSemaphore(value: 0)
     let signalQueue = DispatchQueue(label: "local.luotao.haiyin.serve.signal")
-    let triggerOnce = NSLock()
-    var triggered = false
-
-    let handleSignal: () -> Void = {
-      triggerOnce.lock()
-      let first = !triggered
-      triggered = true
-      triggerOnce.unlock()
-      if first {
-        stopSignal.signal()
-      }
-    }
 
     let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: signalQueue)
-    intSource.setEventHandler(handler: handleSignal)
+    intSource.setEventHandler { stopLatch.trigger() }
     intSource.resume()
 
     let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: signalQueue)
-    termSource.setEventHandler(handler: handleSignal)
+    termSource.setEventHandler { stopLatch.trigger() }
     termSource.resume()
 
-    stopSignal.wait()
+    let exitFatal = stopLatch.wait()
 
     intSource.cancel()
     termSource.cancel()
@@ -118,6 +141,11 @@ enum ServeCommand {
       shutdownDone.signal()
     }
     shutdownDone.wait()
+
+    if let exitFatal {
+      writeErr("haiyin serve：\(exitFatal)")
+      return 1
+    }
     return 0
   }
 

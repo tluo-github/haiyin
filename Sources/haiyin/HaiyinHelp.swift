@@ -1137,12 +1137,12 @@ enum HaiyinHelp {
     CommandEntry(
       "log",
       group: .other,
-      summary: "追加一条协作事件到 ~/.haiyin/events.jsonl",
+      summary: "追加一条协作事件到 ~/.haiyin/haiyin.sqlite",
       detail: """
       用法：
         haiyin log <类型> "<说明>" [--project <项目>] [--task <编号>] [--agent <成员>] [--commit <提交>] [--by <操作者>] [--json]
 
-      追加一条协作事件到 ~/.haiyin/events.jsonl。
+      追加一条协作事件到 ~/.haiyin/haiyin.sqlite。
 
       选项：
         --project <项目>  所属项目
