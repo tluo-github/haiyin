@@ -2855,8 +2855,6 @@ private struct GeneralSettingsPane: View {
         .padding(16)
         .surfaceCard(radius: 12)
 
-        InboxSettingsPane()
-
         DataTransferSection()
 
         VStack(alignment: .leading, spacing: 12) {
@@ -2952,7 +2950,11 @@ private struct GeneralSettingsPane: View {
     }
     .onAppear {
       store.reload()
-      if UserDefaults.standard.bool(forKey: "scrollToVersionCard") {
+      if UserDefaults.standard.bool(forKey: "scrollToServeCard") {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+          scrollProxy.scrollTo("serveSettingsCard", anchor: .center)
+        }
+      } else if UserDefaults.standard.bool(forKey: "scrollToVersionCard") {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
           scrollProxy.scrollTo("versionUpdateCard", anchor: .center)
         }

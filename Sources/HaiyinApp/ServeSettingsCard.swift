@@ -5,19 +5,23 @@ import SwiftUI
 /// 设置 → 通用 中的「本机翻译服务」卡片。
 /// App 只读写 `~/.haiyin/serve.json` 与 LaunchAgent plist，不在 App 进程内运行服务。
 struct ServeSettingsCard: View {
-  @State private var status: ServeStatusInfo = ServeLaunchAgent.status()
-  @State private var backend: ServeBackendKind = (try? ServeConfigStore.load())?.backend ?? .claude
+  @State private var status: ServeStatusInfo?
+  @State private var backend: ServeBackendKind = .claude
   @State private var isBusy = false
   @State private var actionError: String?
   @State private var copiedHint: String?
 
   private var endpointURL: String {
-    "http://127.0.0.1:\(status.port)/v1"
+    let port = status?.port ?? ServeConfig.defaultPort
+    return "http://127.0.0.1:\(port)/v1"
   }
 
   private var statusDisplay: (text: String, color: Color) {
     if let actionError, !actionError.isEmpty {
       return ("起不来：\(actionError)", DS.stateError)
+    }
+    guard let status else {
+      return ("读取中…", .secondary)
     }
     if status.running {
       return ("运行中 · 127.0.0.1:\(status.port)", Color(nsColor: .systemGreen))
@@ -51,12 +55,12 @@ struct ServeSettingsCard: View {
             .controlSize(.small)
         }
         Toggle("", isOn: Binding(
-          get: { status.installed },
+          get: { status?.installed ?? false },
           set: { enable in toggleService(enable) }
         ))
         .labelsHidden()
         .toggleStyle(.switch)
-        .disabled(isBusy)
+        .disabled(isBusy || status == nil)
       }
 
       Rectangle().fill(DS.divider).frame(height: 1)
@@ -81,6 +85,7 @@ struct ServeSettingsCard: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .frame(width: 150)
+        .disabled(isBusy || status == nil)
       }
 
       Rectangle().fill(DS.divider).frame(height: 1)
@@ -88,12 +93,6 @@ struct ServeSettingsCard: View {
       HStack(spacing: 8) {
         Button("复制接口地址") {
           copyToPasteboard(endpointURL, hint: "已复制接口地址")
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-
-        Button("复制 Key") {
-          copyKey()
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -153,24 +152,24 @@ struct ServeSettingsCard: View {
   }
 
   private func switchBackend(_ next: ServeBackendKind) {
+    guard !isBusy else { return }
     backend = next
+    isBusy = true
     actionError = nil
-    do {
-      var cfg = try ServeConfigStore.ensureExists()
-      cfg.backend = next
-      try ServeConfigStore.save(cfg)
-      status = ServeLaunchAgent.status()
-    } catch {
-      actionError = error.localizedDescription
-    }
-  }
-
-  private func copyKey() {
-    do {
-      let cfg = try ServeConfigStore.ensureExists()
-      copyToPasteboard(cfg.key, hint: "已复制 Key")
-    } catch {
-      actionError = error.localizedDescription
+    Task {
+      let err: String? = await Task.detached(priority: .userInitiated) {
+        do {
+          var cfg = try ServeConfigStore.ensureExists()
+          cfg.backend = next
+          try ServeConfigStore.save(cfg)
+          return nil
+        } catch {
+          return error.localizedDescription
+        }
+      }.value
+      actionError = err
+      await refreshStatus()
+      isBusy = false
     }
   }
 

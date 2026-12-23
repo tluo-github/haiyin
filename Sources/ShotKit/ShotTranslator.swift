@@ -3,15 +3,13 @@ import Foundation
 import SwiftUI
 import Translation
 
-/// `~/.haiyin/serve.json` 配置结构（遵循 T200 接口约定）。
+/// `~/.haiyin/serve.json` 配置结构（旧文件里多余的 `key` 字段解码时自动忽略）。
 public struct ShotServeConfig: Codable, Equatable, Sendable {
   public let backend: String
-  public let key: String
   public let port: Int
 
-  public init(backend: String, key: String, port: Int) {
+  public init(backend: String, port: Int) {
     self.backend = backend
-    self.key = key
     self.port = port
   }
 
@@ -30,7 +28,7 @@ public struct ShotServeConfig: Codable, Equatable, Sendable {
   public static func load(from path: String = defaultPath) -> ShotServeConfig? {
     guard let data = FileManager.default.contents(atPath: path) else { return nil }
     guard let cfg = try? JSONDecoder().decode(ShotServeConfig.self, from: data),
-          cfg.port > 0, cfg.port <= 65535, !cfg.key.isEmpty else {
+          cfg.port > 0, cfg.port <= 65535 else {
       return nil
     }
     return cfg
@@ -127,7 +125,6 @@ public enum ShotTranslator {
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 45
-    request.setValue("Bearer \(config.key)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try JSONEncoder().encode(payload)
     return request
