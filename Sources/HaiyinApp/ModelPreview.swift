@@ -1,6 +1,7 @@
 import AppKit
 import HaiyinCore
 import Metal
+import Observation
 import SceneKit
 import SwiftUI
 import simd
@@ -38,6 +39,60 @@ enum BlenderApp {
     } else if fallbackReveal {
       Terminal.reveal(resolved)
     }
+  }
+}
+
+// MARK: - 加载失败重试策略（纯逻辑，可单测）
+
+/// GLB 文件加载失败时的重试判定（缩略图与右侧预览共用）：
+/// - 不支持的压缩扩展（Draco / meshopt / KTX2 等）：同一文件签名下绝不重试；
+/// - 其他失败（例如导出写到一半或损坏）：同一文件签名下最多重试 3 次，之后只在签名变化时才再读。
+struct GLBLoadRetryPolicy: Equatable, Sendable {
+  static let maxRetriesPerSignature = 3
+
+  private(set) var lastSignature: GLBFileSignature?
+  private(set) var failureCount: Int = 0
+  private(set) var blockedUnsupported: Bool = false
+  private(set) var retryPending: Bool = false
+
+  /// 加载成功时清零失败状态并记住当前签名
+  mutating func recordSuccess(signature: GLBFileSignature?) {
+    lastSignature = signature
+    failureCount = 0
+    blockedUnsupported = false
+    retryPending = false
+  }
+
+  /// 记录一次失败，返回在签名不变的情况下是否还应自动重试
+  @discardableResult
+  mutating func recordFailure(signature: GLBFileSignature?, isUnsupportedExtension: Bool) -> Bool {
+    if signature != lastSignature {
+      lastSignature = signature
+      failureCount = 0
+      blockedUnsupported = false
+    }
+    if isUnsupportedExtension {
+      blockedUnsupported = true
+      retryPending = false
+      return false
+    }
+    failureCount += 1
+    // 第 1 次失败是首次加载，允许第 1/2/3 次自动重试；第 4 次失败（即第 3 次重试也失败）后停止
+    let canRetry = failureCount <= Self.maxRetriesPerSignature
+    retryPending = canRetry
+    return canRetry
+  }
+
+  /// 纯函数判定：当前轮询节拍面对 `currentSignature` 时是否应当触发重新读取
+  func shouldAttemptLoad(currentSignature: GLBFileSignature?) -> Bool {
+    guard let currentSignature else { return false }
+    if currentSignature != lastSignature {
+      return true
+    }
+    if blockedUnsupported {
+      return false
+    }
+    return retryPending
   }
 }
 
@@ -189,6 +244,7 @@ struct GLBFileSignature: Equatable, Hashable, Sendable {
 enum GLBThumbnailResult: Sendable {
   case image(NSImage)
   case tooLarge(Int64)
+  case unsupportedExtension(String)
   case failed
 }
 
@@ -231,7 +287,13 @@ enum GLBThumbnailRenderer {
           return
         }
         autoreleasepool {
-          guard let doc = try? GLBModelLoader.load(path: sig.path) else {
+          let doc: GLBDocument
+          do {
+            doc = try GLBModelLoader.load(path: sig.path)
+          } catch GLBLoadError.unsupportedExtension(let ext) {
+            continuation.resume(returning: .unsupportedExtension(ext))
+            return
+          } catch {
             continuation.resume(returning: .failed)
             return
           }
@@ -357,15 +419,14 @@ struct GLBThumbView: View {
   }
 
   private func loadAndWatch() async {
-    var lastSig: GLBFileSignature?
-    var retryPending = false
+    var retryPolicy = GLBLoadRetryPolicy()
 
     func attemptLoad(_ sig: GLBFileSignature) async {
       if let cached = GLBThumbnailRenderer.cachedImage(for: sig, isDark: isDark) {
         image = cached
         tooLargeBytes = nil
         failed = false
-        retryPending = false
+        retryPolicy.recordSuccess(signature: sig)
         return
       }
       let result = await GLBThumbnailRenderer.render(sig: sig, isDark: isDark)
@@ -375,36 +436,40 @@ struct GLBThumbView: View {
         image = img
         tooLargeBytes = nil
         failed = false
-        retryPending = false
+        retryPolicy.recordSuccess(signature: sig)
       case .tooLarge(let bytes):
         tooLargeBytes = bytes
         failed = false
-        retryPending = false
-      case .failed:
-        // 若已有旧图（文件写到一半时），保留旧图稍后重试；无旧图才显示占位
+        retryPolicy.recordSuccess(signature: sig)
+      case .unsupportedExtension:
+        // 不支持的压缩扩展（如 Draco）：签名不变绝不重试
         if image == nil {
           failed = true
         }
-        retryPending = true
+        retryPolicy.recordFailure(signature: sig, isUnsupportedExtension: true)
+      case .failed:
+        // 若已有旧图（文件写到一半时），保留旧图；同一签名最多重试 3 次，之后静默等待签名变化
+        if image == nil {
+          failed = true
+        }
+        retryPolicy.recordFailure(signature: sig, isUnsupportedExtension: false)
       }
     }
 
     if let sig = GLBFileSignature.read(path: path) {
-      lastSig = sig
       await attemptLoad(sig)
     } else {
       failed = true
     }
 
-    // 轻检文件变化以自动刷新缩略图（仅在视图展示期间，间隔 2 秒）
+    // 轻检文件变化以自动刷新缩略图（仅在视图展示期间）
     while !Task.isCancelled {
-      let intervalMs = retryPending ? 700 : 2000
+      let intervalMs = retryPolicy.retryPending ? 700 : 2000
       try? await Task.sleep(for: .milliseconds(intervalMs))
       guard !Task.isCancelled else { break }
-      guard let sig = GLBFileSignature.read(path: path) else { continue }
-      if sig != lastSig || retryPending {
-        lastSig = sig
-        await attemptLoad(sig)
+      let curSig = GLBFileSignature.read(path: path)
+      if let curSig, retryPolicy.shouldAttemptLoad(currentSignature: curSig) {
+        await attemptLoad(curSig)
       }
     }
   }
@@ -451,43 +516,159 @@ struct BlendChip: View {
   }
 }
 
-// MARK: - 右侧 3D 交互预览视图（SceneKit，按需渲染，静止零消耗）
+// MARK: - 右侧 3D 交互预览控制器与视图（按需渲染，静止零消耗）
+
+/// 右侧 3D 预览状态与热刷新控制器（抽离为独立类型，便于单测验证截断保帧与热刷新保视角）
+@MainActor
+@Observable
+final class ModelPreviewController {
+  var document: GLBDocument?
+  var loadError: Error?
+  var isLoading: Bool = true
+  var visiblePartIDs: Set<String> = []
+  var orbitState: OrbitCameraState?
+  var defaultOrbitState: OrbitCameraState?
+  var sceneVersion: Int = 0
+  var visibilityVersion: Int = 0
+  var retryPolicy = GLBLoadRetryPolicy()
+
+  var activeStats: GLBStats? {
+    document?.stats(visiblePartIDs: visiblePartIDs)
+  }
+
+  func togglePart(_ partID: String) {
+    if visiblePartIDs.contains(partID) {
+      visiblePartIDs.remove(partID)
+    } else {
+      visiblePartIDs.insert(partID)
+    }
+    document?.applyVisibility(visiblePartIDs)
+    visibilityVersion &+= 1
+  }
+
+  func releaseScene() {
+    document = nil
+  }
+
+  /// 执行一次加载或热重载（文件变化时保持视角与部件开关，写到一半失败保留上一帧并受 retryPolicy 限流）
+  func performLoad(path: String, signature: GLBFileSignature?, isReload: Bool) async {
+    let resolved = HistoryPaths.resolve(path)
+    let result: Result<GLBDocument, Error> = await Task.detached(priority: .userInitiated) {
+      do {
+        return .success(try GLBModelLoader.load(path: resolved))
+      } catch {
+        return .failure(error)
+      }
+    }.value
+    guard !Task.isCancelled else { return }
+
+    switch result {
+    case .success(let newDoc):
+      let nextDefault = OrbitCameraState.initial(
+        boundsMin: newDoc.defaultBoundsMin,
+        boundsMax: newDoc.defaultBoundsMax
+      )
+      defaultOrbitState = nextDefault
+
+      if isReload, let prevDoc = document {
+        // 文件变了重新加载：保持现有视角不变，按部件名尽量保留用户的部件开关
+        var prevVisibilityByName: [String: Bool] = [:]
+        for p in prevDoc.parts {
+          prevVisibilityByName[p.name] = visiblePartIDs.contains(p.id)
+        }
+        var nextVisible = Set<String>()
+        for p in newDoc.parts {
+          if let kept = prevVisibilityByName[p.name] {
+            if kept { nextVisible.insert(p.id) }
+          } else if p.defaultVisible {
+            nextVisible.insert(p.id)
+          }
+        }
+        visiblePartIDs = nextVisible
+        newDoc.applyVisibility(nextVisible)
+        if orbitState == nil {
+          orbitState = nextDefault
+        }
+      } else {
+        let initialVisible = Set(newDoc.parts.filter(\.defaultVisible).map(\.id))
+        visiblePartIDs = initialVisible
+        newDoc.applyVisibility(initialVisible)
+        orbitState = nextDefault
+      }
+
+      document = newDoc
+      loadError = nil
+      isLoading = false
+      retryPolicy.recordSuccess(signature: signature)
+      sceneVersion &+= 1
+
+    case .failure(let err):
+      let isUnsupported: Bool = {
+        if case GLBLoadError.unsupportedExtension = err { return true }
+        return false
+      }()
+      retryPolicy.recordFailure(signature: signature, isUnsupportedExtension: isUnsupported)
+
+      // 写到一半解析失败时保留上一次画面，绝不覆盖；首次即失败才展示错误页
+      if document == nil {
+        loadError = err
+        isLoading = false
+      }
+    }
+  }
+
+  /// 启动首次加载与文件变化监听循环（静止时只做 stat 几乎零 CPU；失败按 retryPolicy 最多重试 3 次）
+  func runLoop(path: String, pollIntervalMs: Int = 1200, retryIntervalMs: Int = 600) async {
+    let resolved = HistoryPaths.resolve(path)
+    document = nil
+    loadError = nil
+    isLoading = true
+    visiblePartIDs = []
+    orbitState = nil
+    defaultOrbitState = nil
+    retryPolicy = GLBLoadRetryPolicy()
+
+    let initialSig = GLBFileSignature.read(path: resolved)
+    await performLoad(path: resolved, signature: initialSig, isReload: false)
+
+    while !Task.isCancelled {
+      let waitMs = retryPolicy.retryPending ? retryIntervalMs : pollIntervalMs
+      try? await Task.sleep(for: .milliseconds(waitMs))
+      guard !Task.isCancelled else { break }
+      let curSig = GLBFileSignature.read(path: resolved)
+      if let curSig, retryPolicy.shouldAttemptLoad(currentSignature: curSig) {
+        await performLoad(path: resolved, signature: curSig, isReload: document != nil)
+      }
+    }
+  }
+}
 
 struct ModelPreviewView: View {
   var path: String
 
   @Environment(\.colorScheme) private var scheme
-  @State private var document: GLBDocument?
-  @State private var loadError: Error?
-  @State private var isLoading = true
-  @State private var visiblePartIDs: Set<String> = []
-  @State private var orbitState: OrbitCameraState?
-  @State private var defaultOrbitState: OrbitCameraState?
-  @State private var sceneVersion: Int = 0
-  @State private var visibilityVersion: Int = 0
+  @State private var controller = ModelPreviewController()
 
   private var isDark: Bool { scheme == .dark }
-
-  private var activeStats: GLBStats? {
-    document?.stats(visiblePartIDs: visiblePartIDs)
-  }
 
   var body: some View {
     VStack(spacing: 0) {
       ZStack {
-        if let document, let orbitState, let defaultOrbitState {
+        if let document = controller.document,
+           let orbitState = controller.orbitState,
+           let defaultOrbitState = controller.defaultOrbitState {
           GLBSceneCanvas(
             document: document,
             isDark: isDark,
-            sceneVersion: sceneVersion,
-            visibilityVersion: visibilityVersion,
+            sceneVersion: controller.sceneVersion,
+            visibilityVersion: controller.visibilityVersion,
             defaultOrbit: defaultOrbitState,
             orbit: Binding(
-              get: { self.orbitState ?? orbitState },
-              set: { self.orbitState = $0 }
+              get: { controller.orbitState ?? orbitState },
+              set: { controller.orbitState = $0 }
             )
           )
-        } else if isLoading {
+        } else if controller.isLoading {
           VStack(spacing: 10) {
             ProgressView()
             Text("正在加载 3D 模型…")
@@ -496,30 +677,30 @@ struct ModelPreviewView: View {
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(Color(nsColor: GLBSceneStage.backgroundColor(isDark: isDark)))
-        } else if let loadError {
+        } else if let loadError = controller.loadError {
           errorStateView(loadError)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       // 部件开关栏（列出带网格的顶层部件）
-      if let document, !document.parts.isEmpty {
+      if let document = controller.document, !document.parts.isEmpty {
         Rectangle().fill(DS.divider).frame(height: 1)
         partsBar(document.parts)
       }
 
       // 底部统计信息栏：面数、尺寸（米）、文件大小
-      if let stats = activeStats {
+      if let stats = controller.activeStats {
         Rectangle().fill(DS.divider).frame(height: 1)
         footerBar(stats)
       }
     }
     .task(id: path) {
-      await loadAndWatchFile()
+      await controller.runLoop(path: path)
     }
     .onDisappear {
       // 关掉预览时立即释放场景与节点内存
-      document = nil
+      controller.releaseScene()
     }
   }
 
@@ -531,9 +712,9 @@ struct ModelPreviewView: View {
           .font(.system(size: 10.5, weight: .medium))
           .foregroundStyle(.tertiary)
         ForEach(parts) { part in
-          let on = visiblePartIDs.contains(part.id)
+          let on = controller.visiblePartIDs.contains(part.id)
           Button {
-            togglePart(part.id)
+            controller.togglePart(part.id)
           } label: {
             HStack(spacing: 4) {
               Image(systemName: on ? "eye.fill" : "eye.slash")
@@ -622,112 +803,6 @@ struct ModelPreviewView: View {
     .padding(24)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Color(nsColor: GLBSceneStage.backgroundColor(isDark: isDark)))
-  }
-
-  private func togglePart(_ partID: String) {
-    if visiblePartIDs.contains(partID) {
-      visiblePartIDs.remove(partID)
-    } else {
-      visiblePartIDs.insert(partID)
-    }
-    document?.applyVisibility(visiblePartIDs)
-    visibilityVersion &+= 1
-  }
-
-  private func loadAndWatchFile() async {
-    let resolved = HistoryPaths.resolve(path)
-    document = nil
-    loadError = nil
-    isLoading = true
-    visiblePartIDs = []
-    orbitState = nil
-    defaultOrbitState = nil
-
-    var lastSig = GLBFileSignature.read(path: resolved)
-    var retryPending = false
-
-    func performLoad(isReload: Bool) async {
-      let result: Result<GLBDocument, Error> = await Task.detached(priority: .userInitiated) {
-        do {
-          return .success(try GLBModelLoader.load(path: resolved))
-        } catch {
-          return .failure(error)
-        }
-      }.value
-      guard !Task.isCancelled else { return }
-
-      switch result {
-      case .success(let newDoc):
-        let nextDefault = OrbitCameraState.initial(
-          boundsMin: newDoc.defaultBoundsMin,
-          boundsMax: newDoc.defaultBoundsMax
-        )
-        defaultOrbitState = nextDefault
-
-        if isReload, let prevDoc = document {
-          // 文件变了重新加载：保持现有视角不变，按部件名尽量保留用户的部件开关
-          var prevVisibilityByName: [String: Bool] = [:]
-          for p in prevDoc.parts {
-            prevVisibilityByName[p.name] = visiblePartIDs.contains(p.id)
-          }
-          var nextVisible = Set<String>()
-          for p in newDoc.parts {
-            if let kept = prevVisibilityByName[p.name] {
-              if kept { nextVisible.insert(p.id) }
-            } else if p.defaultVisible {
-              nextVisible.insert(p.id)
-            }
-          }
-          visiblePartIDs = nextVisible
-          newDoc.applyVisibility(nextVisible)
-          if orbitState == nil {
-            orbitState = nextDefault
-          }
-        } else {
-          let initialVisible = Set(newDoc.parts.filter(\.defaultVisible).map(\.id))
-          visiblePartIDs = initialVisible
-          newDoc.applyVisibility(initialVisible)
-          orbitState = nextDefault
-        }
-
-        document = newDoc
-        loadError = nil
-        isLoading = false
-        retryPending = false
-        sceneVersion &+= 1
-
-      case .failure(let err):
-        // 写到一半解析失败时保留上一次画面，稍后重试
-        if document != nil {
-          retryPending = true
-        } else {
-          loadError = err
-          isLoading = false
-          // 若不是明确不支持的扩展，稍后也允许自动重试（比如刚打开时文件还没写完）
-          if case GLBLoadError.unsupportedExtension = err {
-            retryPending = false
-          } else {
-            retryPending = true
-          }
-        }
-      }
-    }
-
-    await performLoad(isReload: false)
-
-    // 轻检文件变动并自动刷新，静止时仅做 stat 几乎零 CPU
-    while !Task.isCancelled {
-      let waitMs = retryPending ? 600 : 1200
-      try? await Task.sleep(for: .milliseconds(waitMs))
-      guard !Task.isCancelled else { break }
-      let curSig = GLBFileSignature.read(path: resolved)
-      if curSig != lastSig || retryPending {
-        lastSig = curSig
-        if curSig != nil {
-          await performLoad(isReload: document != nil)
-        }
-      }
-    }
   }
 }
 
@@ -835,8 +910,11 @@ private struct GLBSceneCanvas: NSViewRepresentable {
       let reset = parent.defaultOrbit
       parent.orbit = reset
       if let view = scnView, let cam = cameraNode {
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
         view.orbitState = reset
         reset.apply(to: cam)
+        SCNTransaction.commit()
         view.needsDisplay = true
       }
     }
@@ -844,7 +922,7 @@ private struct GLBSceneCanvas: NSViewRepresentable {
 }
 
 /// 轻量自管轨道交互 SCNView：只在收到拖动/滚轮/捏合/双击时更新相机并重绘，静止时零帧渲染、零 CPU
-private final class GLBInteractiveSCNView: SCNView {
+final class GLBInteractiveSCNView: SCNView {
   var orbitState: OrbitCameraState = OrbitCameraState.initial(boundsMin: .zero, boundsMax: SIMD3<Float>(1, 1, 1))
   var defaultOrbitState: OrbitCameraState = OrbitCameraState.initial(boundsMin: .zero, boundsMax: SIMD3<Float>(1, 1, 1))
   weak var cameraNode: SCNNode?
@@ -902,9 +980,12 @@ private final class GLBInteractiveSCNView: SCNView {
   }
 
   private func applyAndRedraw() {
+    SCNTransaction.begin()
+    SCNTransaction.animationDuration = 0
     if let cam = cameraNode {
       orbitState.apply(to: cam)
     }
+    SCNTransaction.commit()
     needsDisplay = true
     onOrbitChange?(orbitState)
   }

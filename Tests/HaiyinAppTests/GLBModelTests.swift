@@ -77,7 +77,7 @@ private enum MiniGLBBuilder {
     return out
   }
 
-  /// 生成单色 2x2 PNG（用于验证贴图与通道提取）
+  /// 生成单色 2x2 非预乘 RGBA PNG（用于验证贴图与通道提取，保留 alpha=0 时的原始 RGB）
   static func makePNG(r: UInt8, g: UInt8, b: UInt8, a: UInt8 = 255) throws -> Data {
     let w = 2, h = 2
     var pixels = [UInt8]()
@@ -91,6 +91,7 @@ private enum MiniGLBBuilder {
       hasAlpha: true,
       isPlanar: false,
       colorSpaceName: .deviceRGB,
+      bitmapFormat: .alphaNonpremultiplied,
       bytesPerRow: w * 4,
       bitsPerPixel: 32
     )!
@@ -496,6 +497,625 @@ final class GLBModelTests: XCTestCase {
     let normalSrc = try XCTUnwrap(meshNode.geometry?.sources(for: .normal).first)
     let floats: [Float] = normalSrc.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
     XCTAssertEqual(floats[2], 1.0, accuracy: 1e-4)
+  }
+
+  // MARK: - 退回修复单测（第 2、3、4、5、6、7、8 条）
+
+  /// 第 2 条：2^63（9223372036854775808）转 Int 不能崩溃，应安全返回 nil / 报错
+  func testSafeIntRejectsOverflow2Pow63() throws {
+    let twoPow63: Double = 9223372036854775808.0
+    XCTAssertNil(GLBModelLoader.safeInt(NSNumber(value: twoPow63)))
+    XCTAssertNil(GLBModelLoader.safeInt(twoPow63))
+    XCTAssertNil(GLBModelLoader.safeInt(NSNumber(value: true)))
+    XCTAssertEqual(GLBModelLoader.safeInt(NSNumber(value: 42)), 42)
+
+    // 端到端塞入 JSON 的 byteOffset 字段，不能崩溃
+    let bin = MiniGLBBuilder.floatData([0, 0, 0,  1, 0, 0,  0, 1, 0])
+    let jsonStr = """
+    {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+     "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+     "buffers":[{"byteLength":36}],
+     "bufferViews":[{"buffer":0,"byteOffset":9223372036854775808,"byteLength":36}],
+     "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]}
+    """
+    let jsonObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonStr.utf8)) as? [String: Any])
+    let data = try MiniGLBBuilder.pack(json: jsonObj, bin: bin)
+    // byteOffset 解析为 nil 落回 0，再测 byteLength 为 2^63 时必报 invalidData 不崩
+    _ = try GLBModelLoader.parse(data: data)
+
+    let badLenStr = """
+    {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+     "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+     "buffers":[{"byteLength":36}],
+     "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":9223372036854775808}],
+     "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]}
+    """
+    let badLenObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(badLenStr.utf8)) as? [String: Any])
+    XCTAssertThrowsError(try GLBModelLoader.parse(data: try MiniGLBBuilder.pack(json: badLenObj, bin: bin))) { err in
+      guard case GLBLoadError.invalidData = err else {
+        return XCTFail("期望 invalidData，实际 \(err)")
+      }
+    }
+  }
+
+  /// 第 3 条：count == 0 时也必须检查 accessor.byteOffset <= bufferView.byteLength，防止相加溢出崩溃
+  func testZeroCountAccessorOutOfBoundsOffsetFails() throws {
+    let bin = MiniGLBBuilder.floatData([0, 0, 0,  1, 0, 0,  0, 1, 0])
+    let json: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "scene": 0,
+      "scenes": [["nodes": [0]]],
+      "nodes": [["mesh": 0]],
+      "meshes": [["primitives": [["attributes": ["POSITION": 0]]]]],
+      "buffers": [["byteLength": bin.count]],
+      "bufferViews": [["buffer": 0, "byteOffset": 12, "byteLength": 24]],
+      "accessors": [[
+        "bufferView": 0,
+        "byteOffset": Int.max - 4,
+        "componentType": 5126,
+        "count": 0,
+        "type": "VEC3",
+      ]],
+    ]
+    XCTAssertThrowsError(try GLBModelLoader.parse(data: try MiniGLBBuilder.pack(json: json, bin: bin))) { err in
+      guard case GLBLoadError.outOfBounds = err else {
+        return XCTFail("期望 outOfBounds，实际 \(err)")
+      }
+    }
+  }
+
+  /// 第 4 条：同一节点被多个父节点引用（DAG 钻石结构）必须报 invalidData，避免指数级展开卡死
+  func testSharedNodeMultiParentDAGRejected() throws {
+    let bin = MiniGLBBuilder.floatData([0, 0, 0,  1, 0, 0,  0, 1, 0])
+    // root -> [left, right]，且 left 和 right 都引用 sharedLeaf (node 3)
+    let json: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "scene": 0,
+      "scenes": [["nodes": [0]]],
+      "nodes": [
+        ["name": "root", "children": [1, 2]],
+        ["name": "left", "children": [3]],
+        ["name": "right", "children": [3]],
+        ["name": "sharedLeaf", "mesh": 0],
+      ],
+      "meshes": [["primitives": [["attributes": ["POSITION": 0]]]]],
+      "buffers": [["byteLength": bin.count]],
+      "bufferViews": [["buffer": 0, "byteOffset": 0, "byteLength": bin.count]],
+      "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"]],
+    ]
+    XCTAssertThrowsError(try GLBModelLoader.parse(data: try MiniGLBBuilder.pack(json: json, bin: bin))) { err in
+      guard case GLBLoadError.invalidData = err else {
+        return XCTFail("期望 invalidData，实际 \(err)")
+      }
+    }
+  }
+
+  /// 第 5 条：纯逻辑重试策略——不支持扩展不重试；其他失败同签名最多重试 3 次，签名变化才重读
+  func testRetryPolicyUnsupportedAndMaxThreeRetries() {
+    let sig1 = GLBFileSignature(path: "/tmp/a.glb", mtimeMs: 1000, fileSize: 512)
+    let sig2 = GLBFileSignature(path: "/tmp/a.glb", mtimeMs: 2000, fileSize: 1024)
+
+    // 1. 不支持的扩展（如 Draco）：0 次重试，签名不变一直返回 false；签名变化后立刻返回 true
+    var dracoPolicy = GLBLoadRetryPolicy()
+    XCTAssertFalse(dracoPolicy.recordFailure(signature: sig1, isUnsupportedExtension: true))
+    XCTAssertFalse(dracoPolicy.shouldAttemptLoad(currentSignature: sig1))
+    XCTAssertTrue(dracoPolicy.shouldAttemptLoad(currentSignature: sig2))
+
+    // 2. 其他失败：首次失败后允许重试 3 次（第 1/2/3 次失败返回 true，第 4 次失败即第 3 次重试失败后返回 false）
+    var normalPolicy = GLBLoadRetryPolicy()
+    XCTAssertTrue(normalPolicy.recordFailure(signature: sig1, isUnsupportedExtension: false))   // 首次失败 -> 允许重试 1
+    XCTAssertTrue(normalPolicy.shouldAttemptLoad(currentSignature: sig1))
+    XCTAssertTrue(normalPolicy.recordFailure(signature: sig1, isUnsupportedExtension: false))   // 重试 1 失败 -> 允许重试 2
+    XCTAssertTrue(normalPolicy.shouldAttemptLoad(currentSignature: sig1))
+    XCTAssertTrue(normalPolicy.recordFailure(signature: sig1, isUnsupportedExtension: false))   // 重试 2 失败 -> 允许重试 3
+    XCTAssertTrue(normalPolicy.shouldAttemptLoad(currentSignature: sig1))
+    XCTAssertFalse(normalPolicy.recordFailure(signature: sig1, isUnsupportedExtension: false))  // 重试 3 失败 -> 停止
+    XCTAssertFalse(normalPolicy.shouldAttemptLoad(currentSignature: sig1))
+
+    // 文件签名变了才允许重新读
+    XCTAssertTrue(normalPolicy.shouldAttemptLoad(currentSignature: sig2))
+    // 新签名下恢复 3 次配额，成功后归零
+    XCTAssertTrue(normalPolicy.recordFailure(signature: sig2, isUnsupportedExtension: false))
+    normalPolicy.recordSuccess(signature: sig2)
+    XCTAssertFalse(normalPolicy.shouldAttemptLoad(currentSignature: sig2))
+  }
+
+  // MARK: - 离屏像素渲染辅助（供第 6、7、8 条使用）
+
+  private func makeQuadGLB(material: [String: Any], pngData: Data? = nil) throws -> Data {
+    // 覆盖 Z=0 平面 [-1, 1] x [-1, 1] 的双三角形正方形
+    var bin = MiniGLBBuilder.floatData([
+      -1, -1, 0,   1, -1, 0,   1, 1, 0,
+      -1, -1, 0,   1,  1, 0,  -1, 1, 0,
+    ])
+    let uvOff = bin.count
+    bin.append(MiniGLBBuilder.floatData([
+      0, 0,  1, 0,  1, 1,
+      0, 0,  1, 1,  0, 1,
+    ]))
+    var views: [[String: Any]] = [
+      ["buffer": 0, "byteOffset": 0, "byteLength": 72],
+      ["buffer": 0, "byteOffset": uvOff, "byteLength": 48],
+    ]
+    var json: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "extensionsUsed": ["KHR_materials_unlit"],
+      "scene": 0,
+      "scenes": [["nodes": [0]]],
+      "nodes": [["name": "quad", "mesh": 0]],
+      "meshes": [["primitives": [[
+        "attributes": ["POSITION": 0, "TEXCOORD_0": 1],
+        "material": 0,
+      ]]]],
+      "materials": [material],
+      "accessors": [
+        ["bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3"],
+        ["bufferView": 1, "componentType": 5126, "count": 6, "type": "VEC2"],
+      ],
+    ]
+    if let png = pngData {
+      while bin.count % 4 != 0 { bin.append(0) }
+      let imgOff = bin.count
+      bin.append(png)
+      views.append(["buffer": 0, "byteOffset": imgOff, "byteLength": png.count])
+      json["textures"] = [["source": 0]]
+      json["images"] = [["bufferView": 2, "mimeType": "image/png"]]
+    }
+    json["buffers"] = [["byteLength": bin.count]]
+    json["bufferViews"] = views
+    return try MiniGLBBuilder.pack(json: json, bin: bin)
+  }
+
+  private func renderCenterPixel(
+    glbData: Data,
+    background: NSColor,
+    withAmbientLight: Bool = false
+  ) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+    let doc = try GLBModelLoader.parse(data: glbData)
+    let scene = SCNScene()
+    scene.background.contents = background
+    scene.rootNode.addChildNode(doc.rootNode)
+    if withAmbientLight {
+      let l = SCNNode()
+      l.light = SCNLight()
+      l.light?.type = .ambient
+      l.light?.intensity = 1000
+      scene.rootNode.addChildNode(l)
+    }
+    let cam = SCNNode()
+    cam.camera = SCNCamera()
+    cam.camera?.usesOrthographicProjection = true
+    cam.camera?.orthographicScale = 0.5
+    cam.position = SCNVector3(0, 0, 2)
+    cam.look(at: SCNVector3(0, 0, 0))
+    scene.rootNode.addChildNode(cam)
+
+    let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+    renderer.scene = scene
+    renderer.pointOfView = cam
+    let img = renderer.snapshot(atTime: 0, with: CGSize(width: 64, height: 64), antialiasingMode: .none)
+    return try samplePixel(of: img, x: 32, y: 32)
+  }
+
+  private func samplePixel(of image: NSImage, x: Int, y: Int) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+    var rect = CGRect(origin: .zero, size: image.size)
+    let cg = try XCTUnwrap(image.cgImage(forProposedRect: &rect, context: nil, hints: nil))
+    let w = cg.width
+    let h = cg.height
+    var rgba = [UInt8](repeating: 0, count: w * h * 4)
+    let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+    let ctx = try XCTUnwrap(CGContext(
+      data: &rgba,
+      width: w,
+      height: h,
+      bitsPerComponent: 8,
+      bytesPerRow: w * 4,
+      space: cs,
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    ))
+    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let px = min(max(0, x), w - 1)
+    let py = min(max(0, y), h - 1)
+    let idx = (py * w + px) * 4
+    return (rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3])
+  }
+
+  /// 计算两张同尺寸图像的平均每像素 RGB 绝对差（0 = 完全相同）
+  private func meanRGBDiff(_ a: NSImage, _ b: NSImage) throws -> Double {
+    var ra = CGRect(origin: .zero, size: a.size)
+    var rb = CGRect(origin: .zero, size: b.size)
+    let cga = try XCTUnwrap(a.cgImage(forProposedRect: &ra, context: nil, hints: nil))
+    let cgb = try XCTUnwrap(b.cgImage(forProposedRect: &rb, context: nil, hints: nil))
+    let w = min(cga.width, cgb.width)
+    let h = min(cga.height, cgb.height)
+    let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+    func bytes(_ cg: CGImage) throws -> [UInt8] {
+      var buf = [UInt8](repeating: 0, count: w * h * 4)
+      let ctx = try XCTUnwrap(CGContext(
+        data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+      ))
+      ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+      return buf
+    }
+    let ba = try bytes(cga)
+    let bb = try bytes(cgb)
+    var sum = 0.0
+    for i in 0..<(w * h) {
+      let o = i * 4
+      sum += abs(Double(ba[o]) - Double(bb[o]))
+        + abs(Double(ba[o + 1]) - Double(bb[o + 1]))
+        + abs(Double(ba[o + 2]) - Double(bb[o + 2]))
+    }
+    return sum / Double(w * h * 3)
+  }
+
+  /// 第 6 条：alphaMode=BLEND 且无贴图时，透明度只生效一次（0.5 不会平方变成 0.25）
+  func testAlphaModeBlendWithoutTextureAppliesAlphaOnce() throws {
+    let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+    let blend05 = try makeQuadGLB(material: [
+      "alphaMode": "BLEND",
+      "extensions": ["KHR_materials_unlit": [:]],
+      "pbrMetallicRoughness": ["baseColorFactor": [1.0, 0.0, 0.0, 0.5]],
+    ])
+    // 对比：带贴图（纯白 alpha=1）乘 baseColorFactor=[1,0,0,0.5] 的标准单次混合结果
+    let whitePNG = try MiniGLBBuilder.makePNG(r: 255, g: 255, b: 255, a: 255)
+    let blendTex05 = try makeQuadGLB(material: [
+      "alphaMode": "BLEND",
+      "extensions": ["KHR_materials_unlit": [:]],
+      "pbrMetallicRoughness": [
+        "baseColorFactor": [1.0, 0.0, 0.0, 0.5],
+        "baseColorTexture": ["index": 0],
+      ],
+    ], pngData: whitePNG)
+    // 对比：真正的 0.25 透明度
+    let blend025 = try makeQuadGLB(material: [
+      "alphaMode": "BLEND",
+      "extensions": ["KHR_materials_unlit": [:]],
+      "pbrMetallicRoughness": ["baseColorFactor": [1.0, 0.0, 0.0, 0.25]],
+    ])
+
+    let px05 = try renderCenterPixel(glbData: blend05, background: black)
+    let pxTex05 = try renderCenterPixel(glbData: blendTex05, background: black)
+    let px025 = try renderCenterPixel(glbData: blend025, background: black)
+
+    // 无贴图 0.5 与标准贴图 0.5 的红色分量应几乎一致，且显著高于 0.25
+    XCTAssertEqual(Int(px05.r), Int(pxTex05.r), accuracy: 6)
+    XCTAssertGreaterThan(Int(px05.r) - Int(px025.r), 35, "0.5 透明度不应退化成 0.25：px05=\(px05) px025=\(px025)")
+  }
+
+  /// 第 7 条：OPAQUE 材质的贴图带透明通道（alpha=0）时，必须忽略透明度，不能透出背景
+  func testAlphaModeOpaqueIgnoresTextureAlpha() throws {
+    let blue = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+    let transparentRedPNG = try MiniGLBBuilder.makePNG(r: 255, g: 0, b: 0, a: 0)
+    let opaqueQuad = try makeQuadGLB(material: [
+      "alphaMode": "OPAQUE",
+      "extensions": ["KHR_materials_unlit": [:]],
+      "pbrMetallicRoughness": [
+        "baseColorTexture": ["index": 0],
+      ],
+    ], pngData: transparentRedPNG)
+
+    let px = try renderCenterPixel(glbData: opaqueQuad, background: blue)
+    XCTAssertGreaterThan(px.r, 220, "OPAQUE 材质应显示红色贴图，实际像素 \(px)")
+    XCTAssertLessThan(px.b, 30, "OPAQUE 材质不应透出蓝色背景，实际像素 \(px)")
+  }
+
+  /// 第 8 条：有 emissiveTexture 但未写 emissiveFactor 时不发光；系数三通道不同时按通道分别相乘
+  func testEmissiveTextureDefaultZeroAndPerChannelFactor() throws {
+    let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+    let whitePNG = try MiniGLBBuilder.makePNG(r: 255, g: 255, b: 255, a: 255)
+
+    // 1. 有 emissiveTexture 但缺省 emissiveFactor（默认 [0,0,0]）：黑底无光下应全黑不发光
+    let zeroEmissive = try makeQuadGLB(material: [
+      "pbrMetallicRoughness": ["baseColorFactor": [0.0, 0.0, 0.0, 1.0]],
+      "emissiveTexture": ["index": 0],
+    ], pngData: whitePNG)
+    let pxZero = try renderCenterPixel(glbData: zeroEmissive, background: black, withAmbientLight: false)
+    XCTAssertLessThan(pxZero.r, 8, "未写 emissiveFactor 时不应发光：\(pxZero)")
+    XCTAssertLessThan(pxZero.g, 8, "未写 emissiveFactor 时不应发光：\(pxZero)")
+    XCTAssertLessThan(pxZero.b, 8, "未写 emissiveFactor 时不应发光：\(pxZero)")
+
+    // 2. 有 emissiveTexture 且三通道系数不同 [1.0, 0.25, 0.0]：R 亮、G 居中、B 为 0
+    let coloredEmissive = try makeQuadGLB(material: [
+      "pbrMetallicRoughness": ["baseColorFactor": [0.0, 0.0, 0.0, 1.0]],
+      "emissiveFactor": [1.0, 0.25, 0.0],
+      "emissiveTexture": ["index": 0],
+    ], pngData: whitePNG)
+    let pxColor = try renderCenterPixel(glbData: coloredEmissive, background: black, withAmbientLight: false)
+    XCTAssertGreaterThan(pxColor.r, 220, "R 通道系数 1.0 应全亮：\(pxColor)")
+    XCTAssertGreaterThan(pxColor.g, 60, "G 通道系数 0.25 应有中等亮度：\(pxColor)")
+    XCTAssertLessThan(pxColor.g, 195, "G 通道不应被 R 最大值拉成全亮：\(pxColor)")
+    XCTAssertLessThan(pxColor.b, 10, "B 通道系数 0.0 应为 0：\(pxColor)")
+  }
+
+  // MARK: - 进程内交互、部件开关与热刷新核实（不碰站长鼠标）
+
+  /// 构造一个四面异色的三维棱锥，方便旋转/缩放后肉眼和像素级明显区分
+  private func makeColoredPyramidGLB() throws -> Data {
+    // 4 个三角形（12 顶点无共享，每个面不同纯色）
+    let positions: [Float] = [
+      // 前面 (+Z 侧): 红
+       0,  1,  0,  -1, -1,  1,   1, -1,  1,
+      // 右面 (+X 侧): 绿
+       0,  1,  0,   1, -1,  1,   1, -1, -1,
+      // 后面 (-Z 侧): 蓝
+       0,  1,  0,   1, -1, -1,  -1, -1, -1,
+      // 左面 (-X 侧): 黄
+       0,  1,  0,  -1, -1, -1,  -1, -1,  1,
+    ]
+    let colors: [Float] = [
+      1, 0, 0,  1, 0, 0,  1, 0, 0,
+      0, 1, 0,  0, 1, 0,  0, 1, 0,
+      0, 0, 1,  0, 0, 1,  0, 0, 1,
+      1, 1, 0,  1, 1, 0,  1, 1, 0,
+    ]
+    var bin = MiniGLBBuilder.floatData(positions)
+    let colOff = bin.count
+    bin.append(MiniGLBBuilder.floatData(colors))
+    let json: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "scene": 0,
+      "scenes": [["nodes": [0]]],
+      "nodes": [["name": "pyramid", "mesh": 0]],
+      "meshes": [["primitives": [[
+        "attributes": ["POSITION": 0, "COLOR_0": 1],
+        "material": 0,
+      ]]]],
+      "materials": [["doubleSided": true, "pbrMetallicRoughness": ["metallicFactor": 0, "roughnessFactor": 0.9]]],
+      "buffers": [["byteLength": bin.count]],
+      "bufferViews": [
+        ["buffer": 0, "byteOffset": 0, "byteLength": positions.count * 4],
+        ["buffer": 0, "byteOffset": colOff, "byteLength": colors.count * 4],
+      ],
+      "accessors": [
+        ["bufferView": 0, "componentType": 5126, "count": 12, "type": "VEC3"],
+        ["bufferView": 1, "componentType": 5126, "count": 12, "type": "VEC3"],
+      ],
+    ]
+    return try MiniGLBBuilder.pack(json: json, bin: bin)
+  }
+
+  /// 核实 1：进程内派发拖动、滚轮、双击复位 NSEvent -> 相机参数改变且画面真实重绘
+  @MainActor
+  func testInteractiveEventsUpdateCameraAndRedrawPixels() throws {
+    let doc = try GLBModelLoader.parse(data: try makeColoredPyramidGLB())
+    let (scene, camNode) = GLBSceneStage.makeScene(modelRoot: doc.rootNode, isDark: false)
+    let defaultOrbit = OrbitCameraState.initial(boundsMin: doc.defaultBoundsMin, boundsMax: doc.defaultBoundsMax)
+    defaultOrbit.apply(to: camNode)
+
+    let win = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 240, height: 240),
+      styleMask: [.borderless],
+      backing: .buffered,
+      defer: false
+    )
+    let view = GLBInteractiveSCNView(frame: NSRect(x: 0, y: 0, width: 240, height: 240), options: nil)
+    view.rendersContinuously = false
+    view.isPlaying = false
+    view.allowsCameraControl = false
+    view.scene = scene
+    view.pointOfView = camNode
+    view.cameraNode = camNode
+    view.orbitState = defaultOrbit
+    view.defaultOrbitState = defaultOrbit
+    view.onResetOrbit = {
+      SCNTransaction.begin()
+      SCNTransaction.animationDuration = 0
+      view.orbitState = defaultOrbit
+      defaultOrbit.apply(to: camNode)
+      SCNTransaction.commit()
+      view.needsDisplay = true
+    }
+    win.contentView = view
+    win.layoutIfNeeded()
+
+    let imgInitial = view.snapshot()
+
+    // 1. 拖动旋转（在进程内构造 NSEvent，不动系统鼠标）
+    let down = try XCTUnwrap(NSEvent.mouseEvent(
+      with: .leftMouseDown, location: NSPoint(x: 100, y: 100), modifierFlags: [],
+      timestamp: 1, windowNumber: win.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+    ))
+    let drag = try XCTUnwrap(NSEvent.mouseEvent(
+      with: .leftMouseDragged, location: NSPoint(x: 220, y: 150), modifierFlags: [],
+      timestamp: 1.1, windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1
+    ))
+    let up = try XCTUnwrap(NSEvent.mouseEvent(
+      with: .leftMouseUp, location: NSPoint(x: 220, y: 150), modifierFlags: [],
+      timestamp: 1.2, windowNumber: win.windowNumber, context: nil, eventNumber: 3, clickCount: 1, pressure: 0
+    ))
+    view.needsDisplay = false
+    view.mouseDown(with: down)
+    view.mouseDragged(with: drag)
+    view.mouseUp(with: up)
+
+    XCTAssertTrue(view.needsDisplay, "拖动后视图应标记重绘")
+    XCTAssertNotEqual(view.orbitState.yaw, defaultOrbit.yaw)
+    XCTAssertNotEqual(view.orbitState.pitch, defaultOrbit.pitch)
+    let imgAfterDrag = view.snapshot()
+    XCTAssertGreaterThan(try meanRGBDiff(imgInitial, imgAfterDrag), 3.0, "拖动旋转后画面像素应真实变化")
+
+    // 2. 滚轮缩放
+    let distBeforeScroll = view.orbitState.distance
+    let cgScroll = try XCTUnwrap(CGEvent(
+      scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 180, wheel2: 0, wheel3: 0
+    ))
+    let scrollEvent = try XCTUnwrap(NSEvent(cgEvent: cgScroll))
+    view.needsDisplay = false
+    view.scrollWheel(with: scrollEvent)
+
+    XCTAssertTrue(view.needsDisplay, "滚轮缩放后视图应标记重绘")
+    XCTAssertLessThan(view.orbitState.distance, distBeforeScroll)
+    let imgAfterZoom = view.snapshot()
+    XCTAssertGreaterThan(try meanRGBDiff(imgAfterDrag, imgAfterZoom), 2.0, "滚轮缩放后画面像素应真实变化")
+
+    // 3. 双击复位
+    let dblClick = try XCTUnwrap(NSEvent.mouseEvent(
+      with: .leftMouseDown, location: NSPoint(x: 120, y: 120), modifierFlags: [],
+      timestamp: 2.0, windowNumber: win.windowNumber, context: nil, eventNumber: 4, clickCount: 2, pressure: 1
+    ))
+    view.needsDisplay = false
+    view.mouseDown(with: dblClick)
+
+    XCTAssertTrue(view.needsDisplay, "双击复位后视图应标记重绘")
+    XCTAssertEqual(view.orbitState, defaultOrbit)
+    let imgAfterReset = view.snapshot()
+    XCTAssertLessThan(try meanRGBDiff(imgInitial, imgAfterReset), 1.5, "双击复位后画面应恢复初始视角")
+
+    view.scene = nil
+    view.pointOfView = nil
+  }
+
+  /// 核实 2：点部件开关后画面真实变化
+  @MainActor
+  func testPartToggleChangesRenderedPixels() async throws {
+    let p1 = MiniGLBBuilder.floatData([-1, -1, 0,  0, -1, 0,  -0.5, 1, 0])
+    let p2 = MiniGLBBuilder.floatData([ 0, -1, 0,  1, -1, 0,   0.5, 1, 0])
+    var bin = p1
+    let off2 = bin.count
+    bin.append(p2)
+    let json: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "scene": 0,
+      "scenes": [["nodes": [0, 1]]],
+      "nodes": [
+        ["name": "left_part", "mesh": 0],
+        ["name": "right_part", "mesh": 1],
+      ],
+      "meshes": [
+        ["primitives": [["attributes": ["POSITION": 0], "material": 0]]],
+        ["primitives": [["attributes": ["POSITION": 1], "material": 1]]],
+      ],
+      "materials": [
+        ["doubleSided": true, "extensions": ["KHR_materials_unlit": [:]], "pbrMetallicRoughness": ["baseColorFactor": [1, 0, 0, 1]]],
+        ["doubleSided": true, "extensions": ["KHR_materials_unlit": [:]], "pbrMetallicRoughness": ["baseColorFactor": [0, 0, 1, 1]]],
+      ],
+      "buffers": [["byteLength": bin.count]],
+      "bufferViews": [
+        ["buffer": 0, "byteOffset": 0, "byteLength": p1.count],
+        ["buffer": 0, "byteOffset": off2, "byteLength": p2.count],
+      ],
+      "accessors": [
+        ["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"],
+        ["bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"],
+      ],
+    ]
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("haiyin-part-toggle-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let path = tmpDir.appendingPathComponent("two_parts.glb").path
+    try MiniGLBBuilder.pack(json: json, bin: bin).write(to: URL(fileURLWithPath: path))
+
+    let controller = ModelPreviewController()
+    await controller.performLoad(path: path, signature: GLBFileSignature.read(path: path), isReload: false)
+    let doc = try XCTUnwrap(controller.document)
+    let orbit = try XCTUnwrap(controller.orbitState)
+
+    let (scene, camNode) = GLBSceneStage.makeScene(modelRoot: doc.rootNode, isDark: false)
+    orbit.apply(to: camNode)
+    let view = GLBInteractiveSCNView(frame: NSRect(x: 0, y: 0, width: 200, height: 200), options: nil)
+    view.rendersContinuously = false
+    view.scene = scene
+    view.pointOfView = camNode
+
+    let imgBothVisible = view.snapshot()
+    controller.togglePart(doc.parts[0].id) // 隐藏红色左部件
+    let imgAfterToggle = view.snapshot()
+
+    XCTAssertGreaterThan(try meanRGBDiff(imgBothVisible, imgAfterToggle), 3.0, "切换部件开关后渲染画面应真实变化")
+    view.scene = nil
+    view.pointOfView = nil
+  }
+
+  /// 核实 3：复制 novice.glb 到临时目录 -> 截断写一半保帧不崩 -> 写回完整另一模型自动刷新且视角不变
+  @MainActor
+  func testHotReloadTruncationPreservesFrameAndOrbit() async throws {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("haiyin-hotreload-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let liveURL = tmpDir.appendingPathComponent("live.glb")
+    let refNovice = "/Users/luotao/.haiyin/projects/haiyin/refs/T209/novice.glb"
+    let usingRealNovice = FileManager.default.fileExists(atPath: refNovice)
+    let initialData: Data = usingRealNovice
+      ? try Data(contentsOf: URL(fileURLWithPath: refNovice))
+      : try makeColoredPyramidGLB()
+    try initialData.write(to: liveURL)
+
+    let controller = ModelPreviewController()
+    let loopTask = Task {
+      await controller.runLoop(path: liveURL.path, pollIntervalMs: 80, retryIntervalMs: 80)
+    }
+    defer { loopTask.cancel() }
+
+    // 1. 等待首次加载成功
+    for _ in 0..<50 {
+      if controller.document != nil { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let firstDoc = try XCTUnwrap(controller.document, "首次加载模型失败")
+    let firstVersion = controller.sceneVersion
+    if usingRealNovice {
+      XCTAssertEqual(firstDoc.parts.map(\.name), ["novice_far", "novice_near"])
+    }
+
+    // 2. 调整用户视角（模拟拖动+缩放后的自定义相机）
+    var customOrbit = try XCTUnwrap(controller.orbitState)
+    customOrbit.yaw += 1.05
+    customOrbit.pitch -= 0.25
+    customOrbit.distance *= 0.72
+    controller.orbitState = customOrbit
+
+    // 拍下初始模型在自定义视角下的画面
+    let view = GLBInteractiveSCNView(frame: NSRect(x: 0, y: 0, width: 200, height: 200), options: nil)
+    view.rendersContinuously = false
+    let (scene1, cam1) = GLBSceneStage.makeScene(modelRoot: firstDoc.rootNode, isDark: false)
+    customOrbit.apply(to: cam1)
+    view.scene = scene1
+    view.pointOfView = cam1
+    let imgBeforeReload = view.snapshot()
+
+    // 3. 截断写一半：写入前 512 字节并推进修改时间
+    try initialData.prefix(512).write(to: liveURL)
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(2)], ofItemAtPath: liveURL.path)
+
+    // 等待超过 3 次重试周期，验证不崩溃、仍保留上一次模型且不覆盖成错误页、视角未变
+    try await Task.sleep(for: .milliseconds(450))
+    XCTAssertNotNil(controller.document, "文件写一半时必须保留上一次画面")
+    XCTAssertEqual(controller.sceneVersion, firstVersion, "坏文件不应替换场景")
+    XCTAssertEqual(controller.orbitState, customOrbit, "坏文件不应重置相机视角")
+    XCTAssertFalse(controller.retryPolicy.retryPending, "同一坏签名超过 3 次重试后应停止空转")
+
+    // 4. 写回完整的另一个模型（鲜绿无光照大正方形），推进修改时间
+    let replacementData = try makeQuadGLB(material: [
+      "doubleSided": true,
+      "extensions": ["KHR_materials_unlit": [:]],
+      "pbrMetallicRoughness": ["baseColorFactor": [0.0, 1.0, 0.0, 1.0]],
+    ])
+    try replacementData.write(to: liveURL)
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(4)], ofItemAtPath: liveURL.path)
+
+    // 等待自动刷新完成
+    for _ in 0..<50 {
+      if controller.sceneVersion > firstVersion { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertGreaterThan(controller.sceneVersion, firstVersion, "写回完整新模型后应自动刷新")
+    let reloadedDoc = try XCTUnwrap(controller.document)
+    XCTAssertEqual(reloadedDoc.parts.map(\.name), ["quad"])
+    XCTAssertEqual(controller.orbitState, customOrbit, "热刷新后必须保持用户当前视角不变")
+
+    // 用保持不变的 customOrbit 渲染新模型，确认画面已实际切换
+    let (scene2, cam2) = GLBSceneStage.makeScene(modelRoot: reloadedDoc.rootNode, isDark: false)
+    customOrbit.apply(to: cam2)
+    view.scene = scene2
+    view.pointOfView = cam2
+    let imgAfterReload = view.snapshot()
+    XCTAssertGreaterThan(try meanRGBDiff(imgBeforeReload, imgAfterReload), 2.0, "热刷新后渲染画面应更新为新模型")
+
+    view.scene = nil
+    view.pointOfView = nil
   }
 }
 

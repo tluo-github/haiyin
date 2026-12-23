@@ -151,10 +151,10 @@ enum GLBModelLoader {
     "KHR_mesh_quantization",
   ]
 
-  /// 从文件路径解析 .glb
+  /// 从文件路径解析 .glb（普通读入内存，避免 mmap 在导出工具原地截断重写时触发 SIGBUS）
   static func load(path: String) throws -> GLBDocument {
     let url = URL(fileURLWithPath: path)
-    let data = try Data(contentsOf: url, options: .mappedIfSafe)
+    let data = try Data(contentsOf: url)
     return try parse(data: data, fileSizeBytes: Int64(data.count))
   }
 
@@ -305,6 +305,157 @@ enum GLBModelLoader {
     )
   }
 
+  /// 去除图像透明通道（用于 OPAQUE 材质，按 glTF 规范忽略 baseColorTexture 的 alpha）
+  static func stripAlpha(from cgImage: CGImage) -> CGImage? {
+    let width = cgImage.width
+    let height = cgImage.height
+    guard width > 0, height > 0 else { return nil }
+
+    // 标准 PNG/JPEG 解码后的非预乘 RGBA（.last / .first）可直接替换 bitmapInfo 忽略 alpha，保留原始 RGB（即使 alpha=0）
+    let alphaInfo = cgImage.alphaInfo
+    if (alphaInfo == .last || alphaInfo == .first),
+       let space = cgImage.colorSpace,
+       let provider = cgImage.dataProvider {
+      let nonAlphaMask = cgImage.bitmapInfo.rawValue & ~CGBitmapInfo.alphaInfoMask.rawValue
+      let newAlpha: CGImageAlphaInfo = (alphaInfo == .last) ? .noneSkipLast : .noneSkipFirst
+      let newInfo = CGBitmapInfo(rawValue: nonAlphaMask | newAlpha.rawValue)
+      if let stripped = CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: cgImage.bitsPerComponent,
+        bitsPerPixel: cgImage.bitsPerPixel,
+        bytesPerRow: cgImage.bytesPerRow,
+        space: space,
+        bitmapInfo: newInfo,
+        provider: provider,
+        decode: cgImage.decode,
+        shouldInterpolate: cgImage.shouldInterpolate,
+        intent: cgImage.renderingIntent
+      ) {
+        return stripped
+      }
+    }
+
+    // 兜底：其它位图格式（如预乘/调色板/灰度+Alpha）用 copy 模式绘制到无 alpha 位图并反预乘
+    let bytesPerRow = width * 4
+    var rgba = [UInt8](repeating: 0, count: bytesPerRow * height)
+    guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+          let ctx = CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+          ) else { return nil }
+    ctx.setBlendMode(.copy)
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    for i in 0..<(width * height) {
+      let base = i * 4
+      let a = rgba[base + 3]
+      if a > 0 && a < 255 {
+        let inv = 255.0 / Double(a)
+        rgba[base + 0] = UInt8(min(255, Int((Double(rgba[base + 0]) * inv).rounded())))
+        rgba[base + 1] = UInt8(min(255, Int((Double(rgba[base + 1]) * inv).rounded())))
+        rgba[base + 2] = UInt8(min(255, Int((Double(rgba[base + 2]) * inv).rounded())))
+      }
+      rgba[base + 3] = 255
+    }
+
+    guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
+    return CGImage(
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: bytesPerRow,
+      space: srgb,
+      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    )
+  }
+
+  /// 按线性 RGB 系数调制 sRGB 贴图（用于 emissiveTexture * emissiveFactor）
+  static func tintSRGBImage(_ cgImage: CGImage, linearFactor: SIMD3<Double>) -> CGImage? {
+    let width = cgImage.width
+    let height = cgImage.height
+    guard width > 0, height > 0 else { return nil }
+    let bytesPerRow = width * 4
+    var rgba = [UInt8](repeating: 0, count: bytesPerRow * height)
+    guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+          let ctx = CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+          ) else { return nil }
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    func srgbToLinear(_ u: UInt8) -> Double {
+      let c = Double(u) / 255.0
+      return c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+    }
+    func linearToSRGB(_ v: Double) -> UInt8 {
+      let c = max(0.0, min(1.0, v))
+      let s = c <= 0.0031308 ? (c * 12.92) : (1.055 * pow(c, 1.0 / 2.4) - 0.055)
+      return UInt8(max(0, min(255, Int((s * 255.0).rounded()))))
+    }
+
+    let fr = max(0.0, linearFactor.x)
+    let fg = max(0.0, linearFactor.y)
+    let fb = max(0.0, linearFactor.z)
+
+    for i in 0..<(width * height) {
+      let base = i * 4
+      rgba[base + 0] = linearToSRGB(srgbToLinear(rgba[base + 0]) * fr)
+      rgba[base + 1] = linearToSRGB(srgbToLinear(rgba[base + 1]) * fg)
+      rgba[base + 2] = linearToSRGB(srgbToLinear(rgba[base + 2]) * fb)
+      rgba[base + 3] = 255
+    }
+
+    guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
+    return CGImage(
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: bytesPerRow,
+      space: srgb,
+      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    )
+  }
+
+  /// JSON 数值安全转 Int：拒绝布尔值、小数、非有限值与超 Int 范围的大数（如 2^63）
+  static func safeInt(_ raw: Any?) -> Int? {
+    if let n = raw as? NSNumber {
+      if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+      if CFNumberIsFloatType(n) {
+        return Int(exactly: n.doubleValue)
+      }
+      let objCType = String(cString: n.objCType)
+      if objCType == "Q" {
+        let u = n.uint64Value
+        return u <= UInt64(Int.max) ? Int(u) : nil
+      }
+      return Int(exactly: n.int64Value)
+    }
+    if let i = raw as? Int { return i }
+    if let d = raw as? Double { return Int(exactly: d) }
+    return nil
+  }
+
   private static func readUInt32(_ data: Data, at offset: Int) throws -> UInt32 {
     guard offset >= 0, data.count - offset >= 4 else {
       throw GLBLoadError.outOfBounds("读取 UInt32 越界（offset=\(offset)）")
@@ -337,6 +488,7 @@ enum GLBModelLoader {
     let scenes: [[String: Any]]
 
     private var imageCache: [Int: CGImage] = [:]
+    private var opaqueImageCache: [Int: CGImage] = [:]
     private var channelCache: [String: CGImage] = [:]
     private var materialCache: [Int: SCNMaterial] = [:]
 
@@ -384,17 +536,17 @@ enum GLBModelLoader {
         let children: [BuiltNode]
       }
 
-      func buildNode(_ idx: Int, parentWorld: simd_float4x4, visiting: inout Set<Int>, depth: Int) throws -> BuiltNode {
+      func buildNode(_ idx: Int, parentWorld: simd_float4x4, visited: inout Set<Int>, depth: Int) throws -> BuiltNode {
         guard depth <= GLBModelLoader.maxNodeDepth else {
           throw GLBLoadError.invalidData("节点层级过深")
         }
         guard idx >= 0, idx < nodes.count else {
           throw GLBLoadError.outOfBounds("node 下标 \(idx) 越界")
         }
-        guard visiting.insert(idx).inserted else {
-          throw GLBLoadError.invalidData("节点 \(idx) 存在循环引用")
+        // glTF 规范要求节点树严格为森林（每个节点最多一个父节点），防止循环引用或 DAG 重复引用导致指数级展开
+        guard visited.insert(idx).inserted else {
+          throw GLBLoadError.invalidData("节点 \(idx) 被重复引用或存在循环")
         }
-        defer { visiting.remove(idx) }
 
         let g = nodes[idx]
         let node = SCNNode()
@@ -428,7 +580,7 @@ enum GLBModelLoader {
         var builtChildren: [BuiltNode] = []
         if let childIndices = g["children"] as? [Int] {
           for ci in childIndices {
-            let child = try buildNode(ci, parentWorld: world, visiting: &visiting, depth: depth + 1)
+            let child = try buildNode(ci, parentWorld: world, visited: &visited, depth: depth + 1)
             node.addChildNode(child.scnNode)
             builtChildren.append(child)
             tris += child.triangles
@@ -455,10 +607,10 @@ enum GLBModelLoader {
         )
       }
 
-      var visiting = Set<Int>()
+      var visited = Set<Int>()
       var topBuilt: [BuiltNode] = []
       for ni in rootIndices {
-        let bn = try buildNode(ni, parentWorld: matrix_identity_float4x4, visiting: &visiting, depth: 0)
+        let bn = try buildNode(ni, parentWorld: matrix_identity_float4x4, visited: &visited, depth: 0)
         container.addChildNode(bn.scnNode)
         topBuilt.append(bn)
       }
@@ -908,6 +1060,9 @@ enum GLBModelLoader {
       }
 
       let bv = try resolveBufferView(bvIdx)
+      guard accOffset <= bv.byteLength else {
+        throw GLBLoadError.outOfBounds("accessor[\(accIdx)] byteOffset 超出 bufferView 边界")
+      }
       let elemSize = compCount * compBytes
       let stride = bv.byteStride ?? elemSize
       guard stride >= elemSize else {
@@ -1131,14 +1286,17 @@ enum GLBModelLoader {
       let pbr = g["pbrMetallicRoughness"] as? [String: Any] ?? [:]
       let baseFactor = doubleArray(pbr["baseColorFactor"], count: 4) ?? [1, 1, 1, 1]
       let alpha = alphaMode == "OPAQUE" ? 1.0 : max(0.0, min(1.0, baseFactor[3]))
-      let linearColor = CGColor(
-        colorSpace: Self.linearSRGB,
-        components: [CGFloat(baseFactor[0]), CGFloat(baseFactor[1]), CGFloat(baseFactor[2]), CGFloat(alpha)]
-      )
 
       if let texInfo = pbr["baseColorTexture"] as? [String: Any],
          let resolved = try loadTexture(texInfo) {
-        m.diffuse.contents = NSImage(cgImage: resolved.image, size: NSSize(width: resolved.image.width, height: resolved.image.height))
+        // OPAQUE 材质按 glTF 规范忽略贴图透明通道
+        let cgForDiffuse: CGImage = {
+          if alphaMode == "OPAQUE", let stripped = cachedOpaqueImage(imageIndex: resolved.imageIndex, cg: resolved.image) {
+            return stripped
+          }
+          return resolved.image
+        }()
+        m.diffuse.contents = NSImage(cgImage: cgForDiffuse, size: NSSize(width: cgForDiffuse.width, height: cgForDiffuse.height))
         applyTextureConfig(resolved, to: m.diffuse)
         if baseFactor[0] != 1 || baseFactor[1] != 1 || baseFactor[2] != 1 {
           m.multiply.contents = CGColor(
@@ -1150,9 +1308,19 @@ enum GLBModelLoader {
           m.transparency = CGFloat(alpha)
         }
       } else {
-        m.diffuse.contents = linearColor
+        // 无贴图时：diffuse 保持 alpha=1，BLEND 透明度只经 m.transparency 生效一次（避免平方）
+        let opaqueLinearColor = CGColor(
+          colorSpace: Self.linearSRGB,
+          components: [CGFloat(baseFactor[0]), CGFloat(baseFactor[1]), CGFloat(baseFactor[2]), 1.0]
+        )
+        m.diffuse.contents = opaqueLinearColor
         if alphaMode == "BLEND", alpha < 1.0 {
           m.transparency = CGFloat(alpha)
+        } else if alphaMode == "MASK", alpha < alphaCutoff {
+          m.diffuse.contents = CGColor(
+            colorSpace: Self.linearSRGB,
+            components: [CGFloat(baseFactor[0]), CGFloat(baseFactor[1]), CGFloat(baseFactor[2]), CGFloat(alpha)]
+          )
         }
       }
 
@@ -1216,21 +1384,31 @@ enum GLBModelLoader {
           }
         }
 
-        // 自发光贴图与因子
+        // 自发光贴图与因子：glTF 规范 emissiveFactor 默认为 [0, 0, 0]；为 0 时即使有贴图也不发光，非零时按三通道分别相乘
         let emissiveFactor = doubleArray(g["emissiveFactor"], count: 3) ?? [0, 0, 0]
-        if let emInfo = g["emissiveTexture"] as? [String: Any],
-           let resolved = try loadTexture(emInfo) {
-          m.emission.contents = NSImage(cgImage: resolved.image, size: NSSize(width: resolved.image.width, height: resolved.image.height))
-          applyTextureConfig(resolved, to: m.emission)
-          let peak = max(emissiveFactor[0], max(emissiveFactor[1], emissiveFactor[2]))
-          if peak > 0 {
-            m.emission.intensity = CGFloat(peak)
+        let hasEmissive = emissiveFactor[0] > 0 || emissiveFactor[1] > 0 || emissiveFactor[2] > 0
+        if hasEmissive {
+          if let emInfo = g["emissiveTexture"] as? [String: Any],
+             let resolved = try loadTexture(emInfo) {
+            let finalCG: CGImage
+            if emissiveFactor[0] == 1 && emissiveFactor[1] == 1 && emissiveFactor[2] == 1 {
+              finalCG = resolved.image
+            } else if let tinted = GLBModelLoader.tintSRGBImage(
+              resolved.image,
+              linearFactor: SIMD3<Double>(emissiveFactor[0], emissiveFactor[1], emissiveFactor[2])
+            ) {
+              finalCG = tinted
+            } else {
+              finalCG = resolved.image
+            }
+            m.emission.contents = NSImage(cgImage: finalCG, size: NSSize(width: finalCG.width, height: finalCG.height))
+            applyTextureConfig(resolved, to: m.emission)
+          } else {
+            m.emission.contents = CGColor(
+              colorSpace: Self.linearSRGB,
+              components: [CGFloat(emissiveFactor[0]), CGFloat(emissiveFactor[1]), CGFloat(emissiveFactor[2]), 1.0]
+            )
           }
-        } else if emissiveFactor[0] > 0 || emissiveFactor[1] > 0 || emissiveFactor[2] > 0 {
-          m.emission.contents = CGColor(
-            colorSpace: Self.linearSRGB,
-            components: [CGFloat(emissiveFactor[0]), CGFloat(emissiveFactor[1]), CGFloat(emissiveFactor[2]), 1.0]
-          )
         }
       }
 
@@ -1332,6 +1510,13 @@ enum GLBModelLoader {
       return cg
     }
 
+    private func cachedOpaqueImage(imageIndex: Int, cg: CGImage) -> CGImage? {
+      if let hit = opaqueImageCache[imageIndex] { return hit }
+      guard let stripped = GLBModelLoader.stripAlpha(from: cg) else { return nil }
+      opaqueImageCache[imageIndex] = stripped
+      return stripped
+    }
+
     private func cachedChannel(imageIndex: Int, cg: CGImage, channel: Int, factor: Double) -> CGImage? {
       let key = "\(imageIndex):\(channel):\(Int((factor * 1000).rounded()))"
       if let hit = channelCache[key] { return hit }
@@ -1345,14 +1530,7 @@ enum GLBModelLoader {
     // MARK: - JSON 数值工具
 
     private func intValue(_ raw: Any?) -> Int? {
-      if let i = raw as? Int { return i }
-      if let n = raw as? NSNumber {
-        let d = n.doubleValue
-        if d.isFinite, d == floor(d), d >= Double(Int.min), d <= Double(Int.max) {
-          return Int(d)
-        }
-      }
-      return nil
+      GLBModelLoader.safeInt(raw)
     }
 
     private func doubleValue(_ raw: Any?) -> Double? {
