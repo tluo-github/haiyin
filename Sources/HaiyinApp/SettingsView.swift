@@ -2909,6 +2909,8 @@ private struct GeneralSettingsPane: View {
         .surfaceCard(radius: 12)
         .id("versionUpdateCard")
 
+        ServeSettingsCard()
+
         VStack(alignment: .leading, spacing: 12) {
           HStack {
             VStack(alignment: .leading, spacing: 2) {

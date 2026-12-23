@@ -15,14 +15,19 @@ enum HookCommand {
     }
 
     // 高频静默入口：AI CLI 每次事件都会调用，必须零输出、零报错、极速退出
+    // 本机翻译常驻进程带 HAIYIN_SERVE=1，直接忽略，避免被当成普通会话写入 ~/.haiyin/hooks/
     switch sub.lowercased() {
     case "claude":
+      if ProcessInfo.processInfo.environment["HAIYIN_SERVE"] == "1" { return 0 }
       return ingestQuietly(.claude)
     case "codex":
+      if ProcessInfo.processInfo.environment["HAIYIN_SERVE"] == "1" { return 0 }
       return ingestQuietly(.codex)
     case "agy":
+      if ProcessInfo.processInfo.environment["HAIYIN_SERVE"] == "1" { return 0 }
       return ingestQuietly(.agy)
     case "opencode":
+      if ProcessInfo.processInfo.environment["HAIYIN_SERVE"] == "1" { return 0 }
       return ingestQuietly(.opencode)
     default:
       break

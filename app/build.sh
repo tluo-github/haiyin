@@ -119,4 +119,14 @@ if [ -f "$SHOT_PLIST" ]; then
     echo "截图常驻进程重启失败，手动运行 haiyin shot install 再装一次" >&2
   fi
 fi
+# 本机翻译服务：装过开机自启（haiyin serve install）就重启到新版本；没装就跳过，不自动装
+SERVE_LABEL="local.luotao.haiyin.serve"
+SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
+if [ -f "$SERVE_PLIST" ]; then
+  if launchctl kickstart -k "gui/$UID/$SERVE_LABEL" 2>/dev/null || launchctl bootstrap "gui/$UID" "$SERVE_PLIST"; then
+    echo "本机翻译服务已重启到新版本（haiyin serve status 查看）"
+  else
+    echo "本机翻译服务重启失败，手动运行 haiyin serve install 再装一次" >&2
+  fi
+fi
 open "$APP"

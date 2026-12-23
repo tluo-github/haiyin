@@ -881,6 +881,71 @@ enum HaiyinHelp {
     ),
 
     CommandEntry(
+      "serve",
+      group: .account,
+      summary: "本机 OpenAI 兼容翻译服务（常驻 Claude，可切 agy）",
+      detail: """
+      用法：
+        haiyin serve [子命令] [参数]
+
+      在本机 127.0.0.1 提供 OpenAI 兼容翻译接口（默认常驻 Claude，可切 agy）。
+
+      子命令：
+        install    安装开机自启 LaunchAgent 并拉起服务
+        uninstall  停止服务并删除开机自启
+        status     查看安装与运行状态、端口与当前后端（支持 --json，不打印完整 Key）
+        backend    切换后端（claude 或 agy，无需重启）
+        key        打印或重新生成 API Key（--reset）
+
+      说明与注意：
+        不带子命令时在前台运行服务，供 launchd 与本机调试使用。
+        配置文件位于 ~/.haiyin/serve.json（权限 0600），服务仅监听 127.0.0.1。
+        运行 haiyin serve <子命令> -h 查看详细用法。
+      """,
+      subcommands: [
+        SubcommandEntry("install", detail: """
+        用法：
+          haiyin serve install
+
+        安装本机翻译服务开机自启并立即拉起。
+
+        说明与注意：
+          若 ~/.haiyin/serve.json 不存在会自动生成默认配置与随机 Key。
+        """),
+        SubcommandEntry("uninstall", detail: """
+        用法：
+          haiyin serve uninstall
+
+        停止本机翻译服务并删除 LaunchAgent 开机自启。
+        """),
+        SubcommandEntry("status", detail: """
+        用法：
+          haiyin serve status [--json]
+
+        查看本机翻译服务是否安装、是否在跑、端口与当前后端。
+
+        选项：
+          --json  以 JSON 格式输出状态信息（不含完整 Key）
+        """),
+        SubcommandEntry("backend", detail: """
+        用法：
+          haiyin serve backend <claude|agy>
+
+        切换本机翻译服务后端，无需重启服务。
+        """),
+        SubcommandEntry("key", detail: """
+        用法：
+          haiyin serve key [--reset]
+
+        打印或重新生成本机翻译服务的 API Key。
+
+        选项：
+          --reset  重新生成随机 Key 并写入 ~/.haiyin/serve.json
+        """),
+      ]
+    ),
+
+    CommandEntry(
       "proxy",
       group: .account,
       summary: "管理 agy / Codex 与额度查询代理（status / set / off）",
