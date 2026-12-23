@@ -76,6 +76,8 @@ enum HaiyinCLI {
         try handleUsage(rest)
       case "quota":
         return QuotaCommand.run(rest)
+      case "serve":
+        return ServeCommand.run(rest)
       case "proxy":
         try handleProxy(rest)
       // 海印截图：常驻进程 / 开机自启走 ShotCommand，--app / --screen / --sim 转给 ShotAICommand

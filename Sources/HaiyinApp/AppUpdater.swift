@@ -990,6 +990,8 @@ final class AppUpdater {
     LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
     SHOT_LABEL="local.luotao.haiyin.shot"
     SHOT_PLIST="$HOME/Library/LaunchAgents/$SHOT_LABEL.plist"
+    SERVE_LABEL="local.luotao.haiyin.serve"
+    SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
 
     # 1. 等待旧 App 退出（最多 60 秒；若用户取消退出则清理临时目录并中止）
     WAITED=0
@@ -1026,6 +1028,12 @@ final class AppUpdater {
         UID_NUM="$(id -u)"
         /bin/launchctl kickstart -k "gui/$UID_NUM/$SHOT_LABEL" >/dev/null 2>&1 || \
           /bin/launchctl bootstrap "gui/$UID_NUM" "$SHOT_PLIST" >/dev/null 2>&1 || true
+      fi
+      # 若本机装过本机翻译服务，一并重启到新版本
+      if [ -f "$SERVE_PLIST" ]; then
+        UID_NUM="$(id -u)"
+        /bin/launchctl kickstart -k "gui/$UID_NUM/$SERVE_LABEL" >/dev/null 2>&1 || \
+          /bin/launchctl bootstrap "gui/$UID_NUM" "$SERVE_PLIST" >/dev/null 2>&1 || true
       fi
       /usr/bin/open "$TARGET_APP" >/dev/null 2>&1 || true
       rm -rf "$WORK_DIR"

@@ -82,6 +82,10 @@ enum HookCommand {
 
   /// 铁律：不联网、stdout/stderr 一字不吐、任何异常静默 exit 0
   private static func ingestQuietly(_ tool: AITool) -> Int32 {
+    // 本机翻译常驻进程带 HAIYIN_SERVE=1，直接忽略，避免被当成普通会话写入 ~/.haiyin/hooks/
+    if ProcessInfo.processInfo.environment["HAIYIN_SERVE"] == "1" {
+      return 0
+    }
     let data = FileHandle.standardInput.readDataToEndOfFile()
     let env = ProcessInfo.processInfo.environment
     let now = Date()
