@@ -1435,24 +1435,30 @@ struct StateDot: View {
   }
 }
 
-/// 右侧内嵌预览目标：本地 Markdown 文档（MarkRead 渲染）或本地图片（高清大图）
+/// 右侧内嵌预览目标：本地 Markdown 文档、本地 3D 模型（.glb）或本地图片（高清大图）
 enum PreviewTarget: Hashable, Identifiable {
   case markdown(String)
   case image(String)
+  case model(String)
 
   var id: String { path }
   var path: String {
     switch self {
-    case .markdown(let p), .image(let p): p
+    case .markdown(let p), .image(let p), .model(let p): p
     }
   }
   var isMarkdown: Bool {
     if case .markdown = self { return true }
     return false
   }
+  var isModel: Bool {
+    if case .model = self { return true }
+    return false
+  }
 
   private static let mdExts: Set<String> = ["md", "markdown", "mdx"]
   private static let imgExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic"]
+  private static let modelExts: Set<String> = ["glb"]
 
   static func from(path raw: String, baseDirs: [String] = []) -> PreviewTarget? {
     let fm = FileManager.default
@@ -1470,6 +1476,7 @@ enum PreviewTarget: Hashable, Identifiable {
       let ext = (std as NSString).pathExtension.lowercased()
       if mdExts.contains(ext) { return .markdown(std) }
       if imgExts.contains(ext) { return .image(std) }
+      if modelExts.contains(ext) { return .model(std) }
     }
     return nil
   }
@@ -1512,6 +1519,7 @@ struct AgentDetail: View {
   @State private var extrasScheduler = SessionExtrasScheduler()
   @State private var preview: PreviewTarget?
   @State private var imageViewer: ImageViewerRequest?
+  @State private var modelViewer: ModelViewerRequest?
   @State private var confirmResume = false
   @State private var moreMenuHover = false
 
@@ -1556,6 +1564,17 @@ struct AgentDetail: View {
   private var walkthroughPath: String? {
     guard walkthrough != nil, let folder = row.session?.folder else { return nil }
     return folder + "/walkthrough.md"
+  }
+
+  /// 当前会话时间线中出现的所有去重 .glb 模型路径（供弹窗 ← / → 切换）
+  private var sessionGLBs: [String] {
+    var seen: [String] = []
+    for item in timeline?.items ?? [] {
+      for p in item.models where (p as NSString).pathExtension.lowercased() == "glb" {
+        if !seen.contains(p) { seen.append(p) }
+      }
+    }
+    return seen
   }
 
   var body: some View {
@@ -1682,6 +1701,11 @@ struct AgentDetail: View {
         imageViewer = nil
       }
     }
+    .sheet(item: $modelViewer) { req in
+      ModelViewerSheet(paths: req.paths, index: req.index, externalYawOverride: req.initialYaw) {
+        modelViewer = nil
+      }
+    }
     .task { await previewImageHookLoop() }
     .confirmationDialog("这个会话的 iTerm 分屏还开着", isPresented: $confirmResume) {
       Button(row.isCodexWorker ? "仍然新开一个标签启动" : "仍然新开一个标签恢复") {
@@ -1700,6 +1724,8 @@ struct AgentDetail: View {
       preview = target
     case .image(let path):
       imageViewer = ImageViewerRequest.open(path, in: images)
+    case .model(let path):
+      modelViewer = ModelViewerRequest.open(path, in: sessionGLBs)
     }
   }
 
@@ -1713,7 +1739,11 @@ struct AgentDetail: View {
       let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !cmd.isEmpty, cmd != last else { continue }
       last = cmd
-      for opt in cmd.split(separator: ":").map(String.init) {
+      let opts = cmd.split(separator: ":").map(String.init)
+      let yawOpt: Float? = opts
+        .first(where: { $0.hasPrefix("s-model-yaw=") })
+        .flatMap { Float($0.dropFirst(12)) }
+      for opt in opts {
         if opt == "s-img=off" {
           imageViewer = nil
         } else if opt == "s-img=first" {
@@ -1727,6 +1757,27 @@ struct AgentDetail: View {
             .filter { !$0.isEmpty }
           if !list.isEmpty && imageViewer?.paths != list {
             imageViewer = ImageViewerRequest(paths: list, index: 0)
+          }
+        } else if opt == "s-model=off" {
+          modelViewer = nil
+        } else if opt.hasPrefix("s-model=") {
+          let list = String(opt.dropFirst(8))
+            .split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+          if !list.isEmpty {
+            if modelViewer?.paths == list {
+              modelViewer?.initialYaw = yawOpt
+            } else {
+              modelViewer = ModelViewerRequest(paths: list, index: 0, initialYaw: yawOpt)
+            }
+          }
+        } else if opt == "s-preview=off" {
+          preview = nil
+        } else if opt.hasPrefix("s-preview=") {
+          let rawPath = String(opt.dropFirst(10)).trimmingCharacters(in: .whitespaces)
+          if let target = PreviewTarget.from(path: rawPath, baseDirs: docBaseDirs) {
+            openPreview(target)
           }
         }
       }
