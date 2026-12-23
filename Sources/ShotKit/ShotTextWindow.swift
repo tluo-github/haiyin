@@ -14,6 +14,26 @@ enum ShotOCR {
       .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  static func readBlocks(_ image: CGImage) throws -> [ShotTextBlock] {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLanguages = ["zh-Hans", "en-US"]
+    request.recognitionLevel = .accurate
+    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    let imageSize = CGSize(width: image.width, height: image.height)
+    let inkMap = ShotInPlace.InkMap(image: image)
+    var blocks: [ShotTextBlock] = []
+    for observation in request.results ?? [] {
+      guard let candidate = observation.topCandidates(1).first else { continue }
+      let raw = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !raw.isEmpty else { continue }
+      blocks.append(contentsOf: ShotInPlace.extractBlocks(from: candidate,
+                                                          observationBox: observation.boundingBox,
+                                                          imageSize: imageSize,
+                                                          inkMap: inkMap))
+    }
+    return ShotInPlace.sortBlocks(blocks)
+  }
+
   static func languages(_ text: String) -> (source: Locale.Language, target: Locale.Language) {
     let language = NLLanguageRecognizer.dominantLanguage(for: text) ?? .english
     let source = Locale.Language(identifier: language.rawValue)
@@ -49,8 +69,8 @@ private final class ShotResultWindow: NSWindow {
 final class ShotTextWindow: NSWindowController, NSWindowDelegate {
   var onClose: (() -> Void)?
 
-  init(image: CGImage, translate: Bool) {
-    let content = ShotTextView(image: image, autoTranslate: translate)
+  init(image: CGImage) {
+    let content = ShotTextView(image: image)
     let window = ShotResultWindow(contentViewController: NSHostingController(rootView: content))
     window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     window.title = "海印截图"
@@ -72,7 +92,6 @@ final class ShotTextWindow: NSWindowController, NSWindowDelegate {
 
 struct ShotTextView: View {
   let image: CGImage
-  let autoTranslate: Bool
   @State private var source = ""
   @State private var translated = ""
   private enum Phase: Equatable {
@@ -153,7 +172,6 @@ struct ShotTextView: View {
         guard !Task.isCancelled else { return }
         source = result
         phase = result.isEmpty ? .empty : .ready
-        if autoTranslate && !result.isEmpty { translate() }
       } catch {
         phase = .failed("识别失败，" + error.localizedDescription)
       }
