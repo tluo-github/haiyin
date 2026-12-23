@@ -6,6 +6,4 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T200 | `haiyin serve`：本机翻译 API，常驻 Claude、可切 agy（`docs/tasks/T200.md`） | agy | 进行中 |
-| T201 | 截图原地翻译（`docs/tasks/T201.md`） | agy | 进行中 |
-| T202 | 了义加「海印」预设（liaoyi 仓库） | agy | 等 T200 合并 |
+| T202 | 了义加「海印」预设（liaoyi 仓库，`docs/tasks/T202.md`） | agy | 进行中 |
