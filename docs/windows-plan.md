@@ -1,7 +1,7 @@
 # 海印 Windows 原生版（haiyin-win）架构与实施规划
 
-- 日期：2026-12-18
-- 状态：**草案（待下周启动验证）**
+- 日期：2026-12-18（2026-12-23 定案更新）
+- 状态：**已定案（准备在 Windows 11 开仓实施）**
 - 定位：与 macOS 版 `haiyin` 并列的**独立原生项目**，走 Windows 11 原生架构，不走跨端折中方案，追求原生性能与体验。
 
 ---
@@ -12,7 +12,7 @@
 
 1. **各平台原生，代码零共享，协议 100% 共享**
    - macOS（SwiftUI + Swift）与 Windows（WinUI 3 + C#）分仓独立演进，互不迁就。
-   - 严格对齐数据契约：`~/.haiyin/haiyin.sqlite`（表结构与 `schema_version` 一致）、跨机导出/导入数据包格式、`haiyin` CLI 子命令与 JSON 输出格式、hooks 事件协议。
+   - 严格对齐数据契约：`~/.haiyin/haiyin.sqlite`（表结构与 `schema_version = 6` 一致）、跨机导出/导入数据包格式、`haiyin` CLI 子命令与 JSON 输出格式、hooks 事件协议与本地 MQ（`haiyin mq wait/watch`、`haiyin send`）。
    - 两端导出的数据包可直接互导，无需转换。
 2. **数据只在本地、按需通电**
    - 系统数据统一放 `%USERPROFILE%\.haiyin\`（与 macOS 的 `~/.haiyin/` 对等）。
@@ -77,8 +77,9 @@ Windows Terminal 没有类似 iTerm2 AppleScript 的外部自动化接口（无�
 
 1. **AI CLI 运行环境（原生 Windows + WSL2）**
    - **Claude Code**：原生跑在 PowerShell/WT，底层工具依赖 Git Bash（`CLAUDE_CODE_GIT_BASH_PATH`）；会话文件位于 `%USERPROFILE%\.claude\projects\`，hooks 位于 `%USERPROFILE%\.claude\settings.json`。
-   - **Codex / agy / OpenCode**：逐家验证 Windows 原生路径（`%USERPROFILE%` / `%APPDATA%` / `%LOCALAPPDATA%`）及 JSONL 换行符（CRLF/LF）差异。
-   - **WSL2 兼容（二期）**：识别 `\\wsl.localhost\<distro>\...` 路径与 WSL 进程，首版先以 Windows 原生 CLI 为主。
+   - **agy**：验证 Windows 原生路径（`%USERPROFILE%` / `%APPDATA%` / `%LOCALAPPDATA%`）、JSONL 换行符（CRLF/LF）差异，以及 Windows 版是否存在 `-i` 首轮剥离 hooks 问题（若有，复用「等日志就绪后经 Named Pipe 投递」）。
+   - **Codex / OpenCode**：Codex 已退订停用，首版不投入适配；OpenCode 按需后续补齐。
+   - **WSL2 兼容（二期）**：首版纯 Windows 原生；二期再识别 `\\wsl.localhost\<distro>\...` 路径与 WSL 进程。
 2. **命令行转义与 Hooks**
    - Mac 版用 POSIX `shq` 单引号转义；Windows 需区分 PowerShell、CMD 与 Git Bash 三种转义规则。
    - Hooks 命令统一调用 `haiyin.exe hook ...`（确保 `haiyin.exe` 所在目录加入用户 `PATH`）。
@@ -94,29 +95,28 @@ Windows Terminal 没有类似 iTerm2 AppleScript 的外部自动化接口（无�
 
 ### M1：ConPTY 代理 + Core 底座 + CLI（1.5 ~ 2 周）
 - 跑通 `haiyin.exe wrap`（Win32 ConPTY 透传 + Named Pipe 注入 + 窗口 resize 同步）。
-- 移植 `Haiyin.Core` 核心：SQLite（与 Mac 版 schema v5 100% 兼容）、`config.json`、`members`、`chat`、`asks`、`roles`、`skills`、`events`、worktree 管理。
-- 跑通 `haiyin start`（拉起 `wt.exe` + `wrap`）、`haiyin who`、`haiyin say`、`haiyin hook`、`haiyin watch`。
-- **里程碑验收**：纯命令行下能在 Windows Terminal 里开 2 个 Claude/Codex 分屏，互发消息、进群聊、拍板、事件入库。
+- 移植 `Haiyin.Core` 核心：SQLite（与 Mac 版 `schema_version = 6` 100% 兼容）、`config.json`、`members`、`chat`、`asks`、`roles`、`skills`、`events`、worktree 管理、hooks、本地 MQ。
+- 跑通 `haiyin start`（拉起 `wt.exe` + `wrap`）、`haiyin who`、`haiyin say`、`haiyin send`（忙时入队 Stop 补推）、`haiyin hook`、`haiyin mq wait/watch`。
+- **里程碑验收**：纯命令行下能在 Windows Terminal 里开 2 个 Claude Code / agy 分屏，互发消息、进群聊、拍板、MQ 唤醒、事件入库。
 
 ### M2：WinUI 3 原生主界面 MVP（2 ~ 3 周）
 - 搭好 WinUI 3 壳：Mica 背景、浅色/暗夜双主题、左侧导航（会话、全景、技能、工作区、设置）。
-- 完成「会话」页（左栏工作区 + 描述展示 + 会话状态实时刷新 + 群聊与拍板面板）和「工作区」页（git 状态、worktree、一键开会话、描述编辑）。
+- 完成「会话」页（左栏工作区 + 描述展示 + 会话状态实时刷新 + 正在做什么条 + 单会话输入框走 `haiyin send` + 群聊与拍板面板）和「工作区」页（git 状态、worktree、一键开会话、描述编辑）。
 - **里程碑验收**：日常单机/多 AI 协作全流程可在 Win11 上替代 Mac 版使用，且导出的数据包能在 Mac 版海印直接导入。
 
 ### M3：功能拉齐（1.5 ~ 2 周）
-- 补全「全景」（成果统计、token 汇总、时间线）、「技能」页、「设置」页（动态角色、工作区、权限/hooks 一键安装与检测）。
+- 补全「全景」（任务、成果统计、token 汇总、完成/协作时间线、脑图、消息队列）、「技能」页、「设置」页（动态角色、工作区、权限/hooks 一键安装与检测）。
 - 补齐 `haiyin` 导出/导入双向兼容测试（Mac ↔ Windows）。
 
 ### M4：可选扩展（1 ~ 1.5 周，按需）
 - `Haiyin.Account`：多账号、额度与代理（接入 Windows Credential Manager / DPAPI）。
-- `Haiyin.Shot`：全局快捷键截图（Win11 自带截图和 Snipaste 已较成熟，优先级最低，可按需决定做不做）。
-- WSL2 混合会话支持与安装包打磨。
+- `Haiyin.Shot`：全局快捷键截图（Win11 自带截图和 Snipaste 已较成熟，优先级最低，按需决定做不做）。
+- 外围能力按需补齐：本机翻译服务 `haiyin serve`、在线更新、`.glb` 预览、背景图、WSL2 混合会话与安装包打磨。
 
 ---
 
-## 6. 启动前待拍板项
+## 6. 已定案事项（2026-12-23 站长拍板）
 
-下周正式开仓前只需确认 3 件事：
-1. **首版是否先跳过 `Haiyin.Shot`（截图）与 `Haiyin.Account`（多账号额度）**，专注把 M1 + M2（核心协作与工作台）跑通？
-2. **首版 AI CLI 优先级**：先打通哪几家（建议按使用频率：`Claude Code` → `Codex` → `agy`）？
-3. **是否需要支持 WSL2 里的 AI CLI**，还是先纯 Windows 原生？
+1. **首版跳过 `Haiyin.Shot`（截图）与 `Haiyin.Account`（多账号额度）**，专注把 M1 + M2（核心协作与工作台）跑通。
+2. **首版 AI CLI 优先级**：先打通 **Claude Code + agy**（跳过已停用的 Codex）。
+3. **运行环境**：首版纯 Windows 原生，WSL2 留二期。
