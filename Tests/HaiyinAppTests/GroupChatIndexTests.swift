@@ -506,4 +506,80 @@ final class GroupChatIndexTests: XCTestCase {
     XCTAssertEqual(r6.entry.confirmedMod, mod3)
     XCTAssertEqual(r6.lastDeepScanAt, 30)
   }
+
+  /// 验证 Claude 已有增量状态（preferIncremental == true）时：
+  /// 每次文件更新直接走增量，不再受 30 秒节流限制，即使结果变为 nil（例如 /clear）也立即确认并推进 confirmedMod。
+  func testStepScanPreferIncrementalSkipsThrottle() {
+    let plan1 = AgentStepPlan(steps: [
+      AgentStep(title: "第一步", status: .inProgress),
+      AgentStep(title: "第二步", status: .pending),
+    ])
+    let plan2 = AgentStepPlan(steps: [
+      AgentStep(title: "第一步", status: .done),
+      AgentStep(title: "第二步", status: .inProgress),
+    ])
+    let mod1 = Date(timeIntervalSince1970: 2000)
+    let mod2 = Date(timeIntervalSince1970: 2005)
+    let mod3 = Date(timeIntervalSince1970: 2010)
+
+    var fastCalls = 0
+    var deepCalls = 0
+
+    // 1. t=0 首次深扫建立增量状态
+    let r1 = CollabLoader.resolveStepScan(
+      currentMod: mod1,
+      cached: nil,
+      lastDeepScanAt: nil,
+      now: 0,
+      preferIncremental: false,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return plan1 }
+    )
+    XCTAssertEqual(deepCalls, 1)
+    XCTAssertEqual(r1.entry.plan, plan1)
+
+    // 2. t=5（未满 30s）已有增量状态：直接走增量（deepScan），不走 fastScan，立刻拿到 plan2 并推进 confirmedMod
+    let r2 = CollabLoader.resolveStepScan(
+      currentMod: mod2,
+      cached: r1.entry,
+      lastDeepScanAt: r1.lastDeepScanAt,
+      now: 5,
+      preferIncremental: true,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return plan2 }
+    )
+    XCTAssertEqual(fastCalls, 0)
+    XCTAssertEqual(deepCalls, 2)
+    XCTAssertEqual(r2.entry.plan, plan2)
+    XCTAssertEqual(r2.entry.confirmedMod, mod2)
+
+    // 3. t=10 收到 /clear 增量返回 nil：立即清空并推进 confirmedMod，不残留旧步骤 30 秒
+    let r3 = CollabLoader.resolveStepScan(
+      currentMod: mod3,
+      cached: r2.entry,
+      lastDeepScanAt: r2.lastDeepScanAt,
+      now: 10,
+      preferIncremental: true,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return nil }
+    )
+    XCTAssertEqual(fastCalls, 0)
+    XCTAssertEqual(deepCalls, 3)
+    XCTAssertNil(r3.entry.plan)
+    XCTAssertEqual(r3.entry.confirmedMod, mod3)
+
+    // 4. t=12 文件未再变化：命中 confirmedMod 缓存，零扫描
+    let r4 = CollabLoader.resolveStepScan(
+      currentMod: mod3,
+      cached: r3.entry,
+      lastDeepScanAt: r3.lastDeepScanAt,
+      now: 12,
+      preferIncremental: true,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return plan1 }
+    )
+    XCTAssertEqual(fastCalls, 0)
+    XCTAssertEqual(deepCalls, 3)
+    XCTAssertNil(r4.entry.plan)
+  }
 }
