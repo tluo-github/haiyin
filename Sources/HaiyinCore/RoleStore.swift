@@ -96,11 +96,13 @@ public enum RoleStore {
 
   private static let cacheLock = NSLock()
   nonisolated(unsafe) private static var cacheByPath: [String: CacheEntry] = [:]
+  nonisolated(unsafe) private static var initializedPaths: Set<String> = []
 
   /// 清空内存缓存（仅单测隔离清理用）
   public static func resetCache() {
     cacheLock.lock()
     cacheByPath.removeAll()
+    initializedPaths.removeAll()
     cacheLock.unlock()
   }
 
@@ -212,7 +214,16 @@ public enum RoleStore {
     presetsFile: String = HaiyinPaths.presetsFile
   ) {
     guard let database = resolveDB(db) else { return }
-    if database.roleCount() > 0 { return }
+    cacheLock.lock()
+    let alreadyInit = initializedPaths.contains(database.path)
+    cacheLock.unlock()
+    if alreadyInit { return }
+    if database.roleCount() > 0 {
+      cacheLock.lock()
+      initializedPaths.insert(database.path)
+      cacheLock.unlock()
+      return
+    }
 
     let now = HaiyinTime.nowISO()
     var seeded = builtinDefaults(now: now)
@@ -285,6 +296,9 @@ public enum RoleStore {
       if inserted {
         invalidateCache(for: database.path)
       }
+      cacheLock.lock()
+      initializedPaths.insert(database.path)
+      cacheLock.unlock()
     } catch {
       // 首次初始化失败时静默兜底，由后续读取走内置默认列表
     }

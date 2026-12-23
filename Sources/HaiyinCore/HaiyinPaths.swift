@@ -4,15 +4,21 @@ import Foundation
 /// 配置、记录、项目数据与运行目录统一在 `~/.haiyin/`，全部只留本机。
 public enum HaiyinPaths {
   public static var home: String {
-    if let envHome = ProcessInfo.processInfo.environment["HOME"], !envHome.isEmpty {
-      return (envHome as NSString).standardizingPath
+    if let ptr = getenv("HOME") {
+      let envHome = String(cString: ptr)
+      if !envHome.isEmpty {
+        return (envHome as NSString).standardizingPath
+      }
     }
     return FileManager.default.homeDirectoryForCurrentUser.path
   }
   /// 系统数据目录。环境变量 `HAIYIN_BASE_DIR` 可覆写（只给隔离自测用，平时不设）
   public static var base: String {
-    if let override = ProcessInfo.processInfo.environment["HAIYIN_BASE_DIR"], !override.isEmpty {
-      return (expand(override) as NSString).standardizingPath
+    if let ptr = getenv("HAIYIN_BASE_DIR") {
+      let override = String(cString: ptr)
+      if !override.isEmpty {
+        return (expand(override) as NSString).standardizingPath
+      }
     }
     return home + "/.haiyin"
   }

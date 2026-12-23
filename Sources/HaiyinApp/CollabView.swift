@@ -135,29 +135,28 @@ struct CollabLiveView: View {
     return chats.archivedThreads
   }
 
+  /// 已按 sidebarOrder 排好序的当前可见成员（Collab.sortedRows 在数据变化时只排一次，这里不重排）
   private var recentRows: [AgentRow] {
-    visibleRows.sorted(by: AgentRow.sidebarOrder)
+    if let p = collab.focusedProject {
+      return collab.sortedRows.filter { $0.project == p }
+    }
+    return collab.sortedRows
   }
 
   /// 跨项目全局大脑（仅多 AI 协作模式且不归属任何具体工作区时才单列在顶部）
-  private var globalBrains: [AgentRow] {
+  private func globalBrains(in ordered: [AgentRow]) -> [AgentRow] {
     guard configStore.config.multiAgentCollab else { return [] }
-    return recentRows.filter { $0.isBrain && $0.project.isEmpty }
+    return ordered.filter { $0.isBrain && $0.project.isEmpty }
   }
   /// 不在已配置工作区下且不是全局大脑的其他 iTerm 分屏
-  private var others: [AgentRow] {
+  private func otherSessions(in ordered: [AgentRow]) -> [AgentRow] {
     if configStore.config.multiAgentCollab {
-      return recentRows.filter { !$0.isBrain && $0.conf == nil && $0.project.isEmpty }
+      return ordered.filter { !$0.isBrain && $0.conf == nil && $0.project.isEmpty }
     }
-    return recentRows.filter { $0.project.isEmpty }
+    return ordered.filter { $0.project.isEmpty }
   }
   /// 当前视图范围内的所有成员（聚焦单项目时只统计该项目）
-  private var visibleRows: [AgentRow] {
-    if let p = collab.focusedProject {
-      return collab.rows.filter { $0.project == p }
-    }
-    return collab.rows
-  }
+  private var visibleRows: [AgentRow] { recentRows }
 
   /// 当前有会话行且属于已配置（若配置了工作区）、未被隐藏的工作区，用于持久化常驻左栏
   private var projectsToRemember: [String] {
@@ -168,11 +167,6 @@ struct CollabLiveView: View {
       active.contains(p) && !hidden.contains(p) && (configured.isEmpty || configured.contains(p))
     }
   }
-
-  private var errorCount: Int { visibleRows.filter { $0.state == .error }.count }
-  private var workingCount: Int { visibleRows.filter { $0.state == .working }.count }
-  private var waitingCount: Int { visibleRows.filter { $0.state == .waiting }.count }
-  private var doneCount: Int { visibleRows.filter { $0.state == .done }.count }
 
   var body: some View {
     HSplitView {
@@ -229,15 +223,26 @@ struct CollabLiveView: View {
     }
   }
 
+  private static let isPreviewMode: Bool = {
+    guard let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"] else { return false }
+    return !env.isEmpty
+  }()
+
   /// 截图预览专用：在设置 HAIYIN_PREVIEW_CMD_FILE 时同步折叠展开状态
   private func syncPreviewState() {
-    guard let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !env.isEmpty else { return }
-    archivedChatsExpanded = UserDefaults.standard.bool(forKey: "previewArchivedExpanded")
+    guard Self.isPreviewMode else { return }
+    let next = UserDefaults.standard.bool(forKey: "previewArchivedExpanded")
+    if archivedChatsExpanded != next {
+      archivedChatsExpanded = next
+    }
   }
 
   private var leftList: some View {
-    VStack(spacing: 0) {
-      summaryHeader
+    let orderedRows = recentRows
+    let brains = globalBrains(in: orderedRows)
+    let miscRows = otherSessions(in: orderedRows)
+    return VStack(spacing: 0) {
+      summaryHeader(orderedRows)
         .zIndex(30)
 
       // 顶部极简「新建 AI 会话」入口（对齐 Codex / ChatGPT 桌面端左侧「新聊天」）
@@ -309,22 +314,21 @@ struct CollabLiveView: View {
               chatGroupSection
               Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
             }
-            let ms = recentRows
-            projectSection(fp, members: ms, focused: true)
+            projectSection(fp, members: orderedRows, focused: true)
           } else {
-            if !globalBrains.isEmpty {
-              flatGroup(title: "全局调度", subtitle: nil, icon: "brain.head.profile", iconColor: .orange, members: globalBrains)
+            if !brains.isEmpty {
+              flatGroup(title: "全局调度", subtitle: nil, icon: "brain.head.profile", iconColor: .orange, members: brains)
             }
 
             if showChatSection {
-              if !globalBrains.isEmpty {
+              if !brains.isEmpty {
                 Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
               }
               chatGroupSection
               Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
             }
 
-            let groups = Dictionary(grouping: recentRows, by: \.project)
+            let groups = Dictionary(grouping: orderedRows, by: \.project)
             let projects = Self.projectOrder(
               Self.sidebarVisibleProjects(
                 active: collab.projects.filter { groups[$0] != nil },
@@ -369,11 +373,11 @@ struct CollabLiveView: View {
               }
             }
 
-            if !others.isEmpty {
-              if !projects.isEmpty || !globalBrains.isEmpty {
+            if !miscRows.isEmpty {
+              if !projects.isEmpty || !brains.isEmpty {
                 Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
               }
-              flatGroup(title: "其他会话", subtitle: nil, icon: "terminal", iconColor: .secondary, members: others)
+              flatGroup(title: "其他会话", subtitle: nil, icon: "terminal", iconColor: .secondary, members: miscRows)
             }
 
             if !archivedChatList.isEmpty {
@@ -389,8 +393,21 @@ struct CollabLiveView: View {
     .background(DS.listBg)
   }
 
-  private var summaryHeader: some View {
-    HStack(spacing: 8) {
+  private func summaryHeader(_ rows: [AgentRow]) -> some View {
+    var errorCount = 0
+    var workingCount = 0
+    var waitingCount = 0
+    var doneCount = 0
+    for r in rows {
+      switch r.state {
+      case .error: errorCount += 1
+      case .working: workingCount += 1
+      case .waiting: waitingCount += 1
+      case .done: doneCount += 1
+      default: break
+      }
+    }
+    return HStack(spacing: 8) {
       if collab.focusedProject != nil {
         Button {
           withAnimation(.easeInOut(duration: 0.16)) { collab.focusProject(nil) }
@@ -435,7 +452,7 @@ struct CollabLiveView: View {
         }
       }
       if errorCount == 0 && workingCount == 0 && waitingCount == 0 && doneCount == 0 {
-        Text(visibleRows.isEmpty ? "无活动标签" : "idle")
+        Text(rows.isEmpty ? "无活动标签" : "idle")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -770,15 +787,15 @@ struct CollabLiveView: View {
 
   private func threadRow(_ t: ChatStore.ChatThread, title: String? = nil, archived: Bool = false) -> some View {
     let showing = desk.chatThread == t.id
-    let rows = chats.memberRows(of: t, in: collab.rows)
+    let flags = archived ? (hasError: false, hasWaiting: false) : chats.threadAlertFlags(of: t, in: collab)
     return ThreadListRow(
       thread: t,
       preview: chats.previews[t.id] ?? "暂无发言",
       visual: MemberVisual.forThread(t),
       selected: showing,
       unread: showing ? 0 : (archived ? 0 : (chats.unread[t.id] ?? 0)),
-      hasError: archived ? false : rows.contains { $0.state == .error },
-      hasWaiting: archived ? false : rows.contains { $0.state == .waiting },
+      hasError: flags.hasError,
+      hasWaiting: flags.hasWaiting,
       titleOverride: title,
       archived: archived,
       iconSize: 26
