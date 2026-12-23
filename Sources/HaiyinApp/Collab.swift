@@ -580,7 +580,8 @@ actor CollabLoader {
 
   /// 在线会话步骤扫描策略（纯函数，便于单测）：
   /// - 首次：深扫并记录 confirmedMod 与 lastDeepScanAt；
-  /// - 非首次：先尾部快扫（deepScan: false），命中则立即推进 confirmedMod；
+  /// - 已有增量状态（preferIncremental == true，当前仅 Claude）：直接走增量（deepScan 内部只读新增完整行），立即更新并推进 confirmedMod，不再等 30 秒；
+  /// - 其余非首次（agy / Codex 或尚未建立增量状态）：先尾部快扫（deepScan: false），命中则立即推进 confirmedMod；
   /// - 快扫未命中：满 deepScanInterval（默认 30s）才补深扫并推进 confirmedMod；
   ///   未满间隔时沿用旧步骤展示，但**不**推进 confirmedMod，让后续轮询在满间隔后补一次深扫。
   static func resolveStepScan(
@@ -589,11 +590,16 @@ actor CollabLoader {
     lastDeepScanAt: TimeInterval?,
     now: TimeInterval,
     deepScanInterval: TimeInterval = 30,
+    preferIncremental: Bool = false,
     fastScan: () -> AgentStepPlan?,
     deepScan: () -> AgentStepPlan?
   ) -> (entry: StepScanCacheEntry, lastDeepScanAt: TimeInterval?) {
     if let cached, cached.confirmedMod == currentMod {
       return (cached, lastDeepScanAt)
+    }
+    if preferIncremental {
+      let plan = deepScan()
+      return (StepScanCacheEntry(confirmedMod: currentMod, plan: plan), lastDeepScanAt ?? now)
     }
     guard let lastDeep = lastDeepScanAt else {
       let plan = deepScan()
@@ -818,11 +824,13 @@ actor CollabLoader {
         computedStats = SessionReader.stats(ref)
         statsCache[file] = (mod, computedStats)
       }
+      let hasIncremental = SessionStepParser.hasIncrementalState(tool: p.tool, file: file)
       let stepResult = Self.resolveStepScan(
         currentMod: mod,
         cached: stepsCache[file],
         lastDeepScanAt: stepsDeepScanAt[file],
         now: ProcessInfo.processInfo.systemUptime,
+        preferIncremental: hasIncremental,
         fastScan: { SessionStepParser.plan(tool: p.tool, file: file, deepScan: false) },
         deepScan: { SessionStepParser.plan(tool: p.tool, file: file, deepScan: true) }
       )
