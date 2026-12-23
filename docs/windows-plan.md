@@ -1,122 +1,107 @@
-# 海印 Windows 原生版（haiyin-win）架构与实施规划
+# 海印 Windows 版（haiyin-win）架构与实施规划
 
-- 日期：2026-12-18（2026-12-23 定案更新）
-- 状态：**已定案（准备在 Windows 11 开仓实施）**
-- 定位：与 macOS 版 `haiyin` 并列的**独立原生项目**，走 Windows 11 原生架构，不走跨端折中方案，追求原生性能与体验。
-
----
-
-## 1. 设计原则
-
-沿用海印核心红线，按平台特性落地：
-
-1. **各平台原生，代码零共享，协议 100% 共享**
-   - macOS（SwiftUI + Swift）与 Windows（WinUI 3 + C#）分仓独立演进，互不迁就。
-   - 严格对齐数据契约：`~/.haiyin/haiyin.sqlite`（表结构与 `schema_version = 6` 一致）、跨机导出/导入数据包格式、`haiyin` CLI 子命令与 JSON 输出格式、hooks 事件协议与本地 MQ（`haiyin mq wait/watch`、`haiyin send`）。
-   - 两端导出的数据包可直接互导，无需转换。
-2. **数据只在本地、按需通电**
-   - 系统数据统一放 `%USERPROFILE%\.haiyin\`（与 macOS 的 `~/.haiyin/` 对等）。
-   - 主程序与 `HaiyinCore` 绝不联网；多账号与额度模块未启用时不碰 Windows 凭据管理器、不联网、不挂代理。
-3. **只读文件、不读屏幕、不内置终端 UI**
-   - 状态与对话内容来自 hooks、各家 AI CLI 会话文件与进程扫描。
-   - 不在 App 内重造终端模拟器；用户在默认 Windows Terminal 中保留 100% 原生交互体验。
-4. **AI CLI 零配置**
-   - 不写 MCP、不破坏各家设置；仅合并写入带 `# haiyin-hook` 标记的 hooks 条目、技能链接与免信任启动参数。
+- 日期：2026-12-23（定案重写：从开发者 CLI 调度版转为面向普通用户的纯 API 桌面版）
+- 状态：**已定案（待在 Windows 11 开仓实施）**
+- 定位：面向**不懂命令行的 Windows 11 普通用户**的原生桌面 AI 工作台。**零黑框、零 AI CLI、零代理配置**，登录**总持（zongchi）**账号即可使用「对话 + 技能/卡片 + 拖入本地文档/文件夹处理 + 微信流」。
 
 ---
 
-## 2. 技术栈选型
+## 1. 产品定位与边界
 
-- **仓库**：独立仓库 `~/Code/haiyin-win`（或 Windows 11 机上同等路径）
-- **语言与运行时**：C# / .NET 9（NativeAOT 或 Self-Contained 单目录发布）
-- **桌面 UI**：**WinUI 3 + Windows App SDK**（Win11 原生 Fluent Design、Mica 材质、原生浅色/暗夜、高 DPI、系统托盘）
-- **数据库**：`Microsoft.Data.Sqlite`（SQLite WAL 模式，与 Mac 版 `haiyin.sqlite` 完全一致）
-- **系统调用**：Win32 P/Invoke（`CsWin32` 生成强类型绑定）：ConPTY、Named Pipe、Toolhelp32 / Job Object、Credential Manager / DPAPI、Windows.Graphics.Capture（可选）
-- **开发环境**：Windows 11 x64（支持 ARM64 交叉或本机编译），Visual Studio / `dotnet` CLI
-
-### 工程结构（对标 Mac 版）
-
-| 项目 | 职责 | 对标 Mac 模块 |
-|---|---|---|
-| `Haiyin.Core` | SQLite、会话文件解析、进程扫描、群聊、拍板、角色、技能、token、MQ、worktree、hooks、ConPTY 代理协议 | `HaiyinCore` |
-| `Haiyin.Cli` (`haiyin.exe`) | CLI 全套子命令 + `haiyin wrap` 透明 ConPTY 包装器 | `haiyin` |
-| `Haiyin.App` | WinUI 3 原生桌面端（会话、全景、技能、工作区、设置） | `HaiyinApp` |
-| `Haiyin.Account`（后期） | 多账号、额度、代理（Windows Credential Manager / DPAPI） | `AccountCore` |
-| `Haiyin.Shot`（可选） | 全局热键 `RegisterHotKey` + WGC 截屏 | `ShotKit` |
+1. **彻底去掉 AI CLI 与终端依赖**
+   - 普通用户不需要装 Git Bash、Node、Claude Code / agy CLI，也不需要配代理、懂终端或管理 git worktree。
+   - **不做**：Windows Terminal 驱动、`haiyin wrap` ConPTY、hooks、进程扫描、多工 MQ、脑图、多账号切换。
+2. **总持统一鉴权与模型供给**
+   - 不跨设备搬运个人 AI CLI 订阅 token（会互踢且违背订阅条款）。
+   - 客户端接入海印家族统一后端 **总持（`~/Code/zongchi`，`app.quotlet.com`）**：用户只登录总持账号，由总持持有官方上游 API Key 做鉴权、额度管理与流式转发；换台电脑登录同一账号即用。
+3. **本地文件隐私边界**
+   - 会话记录、技能、微信流材料一律存于本机（`%USERPROFILE%\.haiyin\` 与用户授权目录）。
+   - AI 仅能访问用户**主动拖入或明确授权**的文件与文件夹，绝不私自扫描全盘；写文件前弹出清晰确认卡片。
+4. **与 Mac 版海印的分工与互通**
+   - Mac 版 `haiyin` 仍是面向开发者的本地多 AI CLI 调度台（绝不联网）。
+   - Windows 版 `haiyin-win` 面向普通用户，与 Mac 版共享**技能包规范（`SKILL.md`）**、**快捷卡片 JSON** 以及 **微信流文件目录约定**。
 
 ---
 
-## 3. 核心破局：终端驱动方案（默认 Windows Terminal + `haiyin wrap`）
+## 2. 总体架构与技术栈
 
-Windows Terminal 没有类似 iTerm2 AppleScript 的外部自动化接口（无法列举 pane 或向后台 pane 写输入）。为避免强绑第三方终端（WezTerm）或在 App 内重造终端，采用 **透明 ConPTY 代理层**：
+### 客户端（独立仓库 `~/Code/haiyin-win`）
+- **语言与框架**：C# / .NET 9 + **WinUI 3（Windows App SDK）**（原生 Mica 材质、浅色/暗夜双主题、高 DPI、系统托盘）。
+- **本地存储**：`Microsoft.Data.Sqlite`（SQLite WAL，存会话、消息、工作区授权、技能登记、微信流聊天记忆与增量偏移）。
+- **凭据安全**：Windows Credential Manager / DPAPI 存储总持登录令牌。
+- **文档本地解析**：纯本地提取文本/图片后再按需发给模型（`.pdf` 用 `PdfPig`，`.docx`/`.xlsx`/`.pptx` 用 `DocumentFormat.OpenXml`，文本/Markdown/CSV/JSON 直读，图片多模态直传）。
+- **分发**：Self-Contained + Inno Setup 安装包（按需评估代码签名与 GitHub Releases 更新检查）。
 
-```
-┌────────────────── Windows Terminal（原生标签 / 分屏） ──────────────────┐
-│  wt.exe new-tab / split-pane -d <目录> -- haiyin.exe wrap -- claude ... │
-│                                                                        │
-│   ┌────────────────────────────────────────────────────────────────┐   │
-│   │  haiyin.exe wrap（轻量 ConPTY 透明代理）                         │   │
-│   │   ├── 透传 stdin/stdout/resize（WT 配色、快捷键、复制全原生）      │   │
-│   │   ├── 托管子进程（claude / codex / agy / opencode），精准拿 PID   │   │
-│   │   └── 监听本地 Named Pipe：\\.\pipe\haiyin-pane-<id>             │   │
-│   └──────────────────────────────▲─────────────────────────────────┘   │
-└──────────────────────────────────┼─────────────────────────────────────┘
-                                   │ 写入消息 + 回车（不抢焦点、后台直达）
-                      haiyin.exe say / 海印 App
-```
+### 工程结构
 
-### 特性与边界
-- **零第三方终端依赖**：直接跑在 Win11 默认 Windows Terminal + PowerShell（或 Git Bash）里，支持 `wt.exe -w 0 new-tab` / `split-pane` 唤起。
-- **投递比 iTerm2 更稳**：通过 Named Pipe 直接注入 ConPTY stdin，不抢当前窗口焦点，后台标签页也能精准唤醒。
-- **权限与进程管理更干净**：天然拿到真实子进程 PID、工作目录与退出码，进程退出时自动清理成员在线态。
-- **手动启动会话的兼容**：用户在终端手动直接敲 `claude` 起的会话，海印照样能通过 hooks + 会话文件只读监控状态；只有通过 `haiyin start` 或 App 启动的会话支持 `haiyin say --type` 精准打字唤醒。
+| 模块 | 职责 |
+|---|---|
+| `Haiyin.Core` | SQLite 存储、总持客户端（登录/刷新/额度）、SSE 流式对话与 Tool Calling 引擎、技能/卡片加载器、微信流增量收件、授权目录安全文件工具 |
+| `Haiyin.DocParser` | PDF / Word / Excel / PPT / Markdown / 图片的本地解析与分块摘要预处理 |
+| `Haiyin.App` | WinUI 3 原生桌面端（对话工作台、技能与卡片、微信流收件、设置与总持账号） |
+| `Haiyin.Cli`（轻量） | 可选小入口 `haiyin-win.exe inbox ...`（或注册 `haiyin://inbox` 协议），供 Windows 版微信流一键唤起收件 |
 
----
-
-## 4. Windows 专属适配清单
-
-1. **AI CLI 运行环境（原生 Windows + WSL2）**
-   - **Claude Code**：原生跑在 PowerShell/WT，底层工具依赖 Git Bash（`CLAUDE_CODE_GIT_BASH_PATH`）；会话文件位于 `%USERPROFILE%\.claude\projects\`，hooks 位于 `%USERPROFILE%\.claude\settings.json`。
-   - **agy**：验证 Windows 原生路径（`%USERPROFILE%` / `%APPDATA%` / `%LOCALAPPDATA%`）、JSONL 换行符（CRLF/LF）差异，以及 Windows 版是否存在 `-i` 首轮剥离 hooks 问题（若有，复用「等日志就绪后经 Named Pipe 投递」）。
-   - **Codex / OpenCode**：Codex 已退订停用，首版不投入适配；OpenCode 按需后续补齐。
-   - **WSL2 兼容（二期）**：首版纯 Windows 原生；二期再识别 `\\wsl.localhost\<distro>\...` 路径与 WSL 进程。
-2. **命令行转义与 Hooks**
-   - Mac 版用 POSIX `shq` 单引号转义；Windows 需区分 PowerShell、CMD 与 Git Bash 三种转义规则。
-   - Hooks 命令统一调用 `haiyin.exe hook ...`（确保 `haiyin.exe` 所在目录加入用户 `PATH`）。
-3. **软链与技能分发**
-   - Windows 创建符号链接在未开启「开发者模式」时需要管理员权限；技能安装策略优先用目录联接（Junction，`mklink /J`，无需管理员权限）或提示开启开发者模式。
-4. **打包与分发**
-   - 产物：Inno Setup 安装包或 MSIX（带 `haiyin.exe` 自动加入 `PATH`）。
-   - 若对外分发免 SmartScreen 蓝屏警告，需后续评估 OV/EV 代码签名证书；自用阶段可先自签或跳过。
+### 后端扩展（`~/Code/zongchi/cloud`，Cloudflare Workers + Hono + D1）
+复用总持现有的 `/api/auth/*`、设备管理、D1 数据库与 Admin 后台，新增 AI 网关路由：
+- `GET /api/ai/models`：返回面向普通用户的模型档位（如「快速 / 均衡 / 深度」，隐藏底层复杂模型 ID）与当前账号剩余额度/套餐。
+- `POST /api/ai/v1/chat/completions`：OpenAI 兼容 SSE 流式转发接口（支持多模态图片与 Tool Calling）；校验总持 Bearer Token → 检查套餐/额度 → 用服务端官方 API Key 转发上游模型 → 流结束后将输入/输出 token 与费用计入 D1。
+- **管理后台（`admin`）**：配置上游供应商与 Key、模型档位映射、用户额度配额与用量看板。
+- **可选进阶项**：设置里可保留 BYOK（用户自带兼容 API Key 或连本机 Ollama/LM Studio）折叠开关，默认隐藏不打扰普通用户。
 
 ---
 
-## 5. 分阶段实施路线（预估 6 ~ 8 周）
+## 3. 四大核心能力
 
-### M1：ConPTY 代理 + Core 底座 + CLI（1.5 ~ 2 周）
-- 跑通 `haiyin.exe wrap`（Win32 ConPTY 透传 + Named Pipe 注入 + 窗口 resize 同步）。
-- 移植 `Haiyin.Core` 核心：SQLite（与 Mac 版 `schema_version = 6` 100% 兼容）、`config.json`、`members`、`chat`、`asks`、`roles`、`skills`、`events`、worktree 管理、hooks、本地 MQ。
-- 跑通 `haiyin start`（拉起 `wt.exe` + `wrap`）、`haiyin who`、`haiyin say`、`haiyin send`（忙时入队 Stop 补推）、`haiyin hook`、`haiyin mq wait/watch`。
-- **里程碑验收**：纯命令行下能在 Windows Terminal 里开 2 个 Claude Code / agy 分屏，互发消息、进群聊、拍板、MQ 唤醒、事件入库。
+### 1. 原生对话工作台
+- **左栏**：微信流会话 + 普通对话/文件夹任务 + 技能与卡片入口 + 底部总持账号与额度条 + 设置。
+- **中栏**：Markdown 富文本（表格、代码块、复制）、图片粘贴/拖入预览、流式输出与随时停止、可折叠的「正在读取/处理文件」工具调用胶囊（过程透明但不见命令行）。
+- **模型选择**：简洁档位切换（由总持下发，自动适配免费/付费额度）。
 
-### M2：WinUI 3 原生主界面 MVP（2 ~ 3 周）
-- 搭好 WinUI 3 壳：Mica 背景、浅色/暗夜双主题、左侧导航（会话、全景、技能、工作区、设置）。
-- 完成「会话」页（左栏工作区 + 描述展示 + 会话状态实时刷新 + 正在做什么条 + 单会话输入框走 `haiyin send` + 群聊与拍板面板）和「工作区」页（git 状态、worktree、一键开会话、描述编辑）。
-- **里程碑验收**：日常单机/多 AI 协作全流程可在 Win11 上替代 Mac 版使用，且导出的数据包能在 Mac 版海印直接导入。
+### 2. 技能（`SKILL.md`）与快捷卡片
+- 兼容海印的 `SKILL.md`（frontmatter + 提示词说明）与快捷卡片 JSON；由 App 直接读取注入系统提示词，**不需要符号链接或开发者模式**。
+- 开箱自带普通用户高频卡片（文档总结、会议纪要、表格整理、改写润色、双语翻译、微信群聊整理等），支持一键导入技能文件夹。
 
-### M3：功能拉齐（1.5 ~ 2 周）
-- 补全「全景」（任务、成果统计、token 汇总、完成/协作时间线、脑图、消息队列）、「技能」页、「设置」页（动态角色、工作区、权限/hooks 一键安装与检测）。
-- 补齐 `haiyin` 导出/导入双向兼容测试（Mac ↔ Windows）。
+### 3. 拖入本地文档 / 文件夹处理（安全 Agent 工具层）
+- 支持直接往输入框或工作区拖入单个文件、多文件或整个文件夹。
+- 内置受控 Tool Calling（**严格限制在用户本次授权的目录白名单内，且不开放任意 Shell 命令执行**）：
+  - 只读工具：`list_files`、`read_document`（自动调用 `Haiyin.DocParser`）、`search_text`、`inspect_image`。
+  - 写入工具：`write_file` / `export_document`（先在对话里展示变更摘要与目标路径，用户点「确认保存」才落盘，并支持一键打开文件所在文件夹）。
 
-### M4：可选扩展（1 ~ 1.5 周，按需）
-- `Haiyin.Account`：多账号、额度与代理（接入 Windows Credential Manager / DPAPI）。
-- `Haiyin.Shot`：全局快捷键截图（Win11 自带截图和 Snipaste 已较成熟，优先级最低，按需决定做不做）。
-- 外围能力按需补齐：本机翻译服务 `haiyin serve`、在线更新、`.glb` 预览、背景图、WSL2 混合会话与安装包打磨。
+### 4. 微信流联动
+- 沿用「材料留在原处不复制」原则，默认识别 `%USERPROFILE%\Documents\微信流\<聊天名>\` 目录（支持直接拖入微信流导出的文件夹或 `.md` + 附件）。
+- 若 Windows 端安装了微信流，提供 `haiyin-win.exe inbox --source wechatflow --chat "<群名>" [--skill <id>] -- <文件...>` 或 `haiyin://inbox` 协议一键转入海印并自动弹出选技能/续聊。
+- **同聊天增量续聊**：按聊天名记住上次使用的技能与对应的海印会话；再次转入同一聊天时，自动对比上次已处理的文本偏移与附件清单，只把新增消息段与新附件送入原会话续办，避免重复消耗额度。
 
 ---
 
-## 6. 已定案事项（2026-12-23 站长拍板）
+## 4. 分阶段实施路线（预估 4 ~ 6 周）
 
-1. **首版跳过 `Haiyin.Shot`（截图）与 `Haiyin.Account`（多账号额度）**，专注把 M1 + M2（核心协作与工作台）跑通。
-2. **首版 AI CLI 优先级**：先打通 **Claude Code + agy**（跳过已停用的 Codex）。
-3. **运行环境**：首版纯 Windows 原生，WSL2 留二期。
+### M1：总持 AI 网关 + WinUI 3 对话骨架（1.5 周）
+- `zongchi/cloud` 实现 `/api/ai/models`、`/api/ai/v1/chat/completions`（SSE + Tool Calling + 多模态 + D1 额度计费）及 Admin 配置页。
+- `haiyin-win` 搭好 WinUI 3 主框架（Mica、浅色/暗夜、总持登录与 DPAPI 存 token）、SQLite 会话库、流式对话与 Markdown 渲染。
+- **里程碑验收**：安装打开 → 登录总持账号 → 选档位直接流式对话，总持后台准确记录用量与剩余额度。
+
+### M2：拖入文档/文件夹 + 安全文件工具（1.5 周）
+- 完成 `Haiyin.DocParser`（PDF / DOCX / XLSX / PPTX / Markdown / TXT / 图片）。
+- 跑通授权目录白名单 + Tool Calling 循环（读/搜/列目录自动执行，写文件弹窗确认）。
+- **里程碑验收**：拖入一个混合 PDF + Excel + Word 的文件夹，AI 自动读完并按要求输出汇总文档保存到本地。
+
+### M3：技能/卡片 + 微信流联动（1 ~ 1.5 周）
+- 接入 `SKILL.md` 与卡片 JSON，做出「技能与卡片」页及对话内一键选用。
+- 打通 `%USERPROFILE%\Documents\微信流\` 识别、拖入导入、`inbox` 唤起、群名技能记忆与增量续聊。
+- **里程碑验收**：转入微信流某群聊天 `.md` + 截图，按技能生成整理稿；次日追加新聊天后自动增量续办。
+
+### M4：打包分发与体验打磨（0.5 ~ 1 周）
+- Inno Setup 安装包、首次启动新手引导、异常中文提示（断网、额度不足、超大文件分片提示）、GitHub Releases 检查更新。
+
+---
+
+## 5. 已定案事项（2026-12-23 站长拍板）
+
+1. **产品定位**：面向不懂命令行的 Windows 普通用户，采用**纯图形化 + 标准 API 驱动**，放弃 Windows Terminal / ConPTY / AI CLI 路线。
+2. **账号与模型供给**：接入 **总持（`zongchi`）** 统一账号、鉴权与官方模型 API 流式代理。
+3. **首版核心场景**：**对话 + 技能/卡片 + 拖入本地文档/文件夹处理 + 微信流联动**。
+
+### 下一步开工前待确认（2 项）
+1. **总持首批接入的上游模型**：先接哪 1~2 家官方 API（例如 Gemini + DeepSeek，或 Anthropic + DeepSeek）作为「快速 / 深度」档位？
+2. **总持计费/额度口径**：首版是按「每日/每月 token 或点数配额」放行（面向内测/固定套餐用户），还是先只对站长指定白名单账号开放？
