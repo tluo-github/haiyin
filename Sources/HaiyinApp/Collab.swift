@@ -1357,32 +1357,14 @@ enum CollabTab: String, CaseIterable, Identifiable {
                  overrideDocs: [RuleDoc]? = nil, overrideCodexYolo: Bool? = nil) {
     let expanded = Paths.expand(path)
     let resolvedPreset = preset ?? (useDefaultPreset ? PresetStore.shared.defaultPreset(for: role, tool: tool, project: project) : nil)
-    if register {
-      let roleName = resolvedPreset?.name ?? (useDefaultPreset ? role.label : "自由对话")
-      AgentStore.upsert(tool: tool, role: role, path: expanded, project: project, task: task, label: label ?? roleName, account: account, model: model, port: port)
-    } else if let aiTool = AITool(rawValue: tool.lowercased()), aiTool != .unknown,
-              (account?.isEmpty == false || model?.isEmpty == false) {
-      // 自由对话也把本次选中的账号/模型写入临时待绑槽位，防止新分屏丢账号或串到同目录其他旧成员
-      try? MemberStore.update { list in
-        let name = MemberStore.autoName(tool: aiTool, path: expanded, existing: list)
-        let proj = (project?.isEmpty == false) ? project : MemberStore.inferProjectName(path: expanded)
-        var rec = MemberRecord(
-          id: name,
-          name: name,
-          tool: aiTool,
-          sessionId: nil,
-          path: expanded,
-          project: proj,
-          role: .none,
-          account: account?.isEmpty == false ? account : nil,
-          model: model?.isEmpty == false ? model : nil,
-          autoNamed: true
-        )
-        rec.updatedAt = HaiyinTime.nowISO()
-        list.append(rec)
-      }
-    }
-    let cmd = Clix.launchCommand(
+    let roleName = resolvedPreset?.name ?? (useDefaultPreset ? role.label : "自由对话")
+    let resolvedLabel = register ? (label ?? roleName) : label
+    let explicitTitle: String? = {
+      let raw = resolvedLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return raw.isEmpty ? nil : raw
+    }()
+
+    let plan = Clix.launchPlan(
       tool: tool,
       account: account,
       role: role,
@@ -1395,11 +1377,57 @@ enum CollabTab: String, CaseIterable, Identifiable {
       model: model, lmContext: lmContext
     )
     Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: account, directory: expanded)
-    Terminal.run(cmd, in: expanded)
+
+    let normalizedTool = tool.lowercased()
     Task {
+      // 拿到新分屏 ID 后再原子绑定成员，避免打开标签失败时留下残留空槽位
+      guard let sessionId = try? await Terminal.openTab(plan.command, in: expanded, title: explicitTitle) else {
+        return
+      }
+      let bound = await Task.detached(priority: .userInitiated) {
+        AgentStore.bindLaunchedSession(
+          sessionId: sessionId,
+          tool: tool,
+          role: role,
+          path: expanded,
+          project: project,
+          task: task,
+          label: resolvedLabel,
+          account: account,
+          model: model,
+          port: port,
+          register: register
+        )
+      }.value
       await refresh()
-      try? await Task.sleep(for: .milliseconds(1500))
-      await refresh()
+
+      if normalizedTool == "agy" {
+        let memberId = bound?.id ?? ""
+        if let deferredPrompt = plan.deferredAgyPrompt, !deferredPrompt.isEmpty {
+          let outcome = await Task.detached(priority: .userInitiated) {
+            AgyStartupDelivery.deliverOpeningTask(
+              paneId: sessionId,
+              memberId: memberId,
+              sessionTitle: explicitTitle,
+              openingTask: deferredPrompt,
+              deadline: Date().addingTimeInterval(60)
+            )
+          }.value
+          await refresh()
+          Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
+        } else if let explicitTitle {
+          await Task.detached(priority: .userInitiated) {
+            AgyStartupDelivery.applyTitleAfterStartup(
+              paneId: sessionId,
+              sessionTitle: explicitTitle,
+              deadline: Date().addingTimeInterval(6)
+            )
+          }.value
+        }
+      } else {
+        try? await Task.sleep(for: .milliseconds(1500))
+        await refresh()
+      }
     }
   }
 
@@ -1568,42 +1596,268 @@ enum AgentStore {
   }
 
   static func upsert(tool: String, role: AgentRole, path: String, project: String?, task: String? = nil, label: String?, account: String?, model: String? = nil, port: Int?) {
-    guard var list = try? MemberStore.loadChecked() else { return }
-    let aiTool = AITool(rawValue: tool) ?? .unknown
-    let expanded = HaiyinPaths.expand(path)
-    let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanAcc = account?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanProj = project?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanTask = task?.trimmingCharacters(in: .whitespacesAndNewlines)
+    try? MemberStore.update { list in
+      _ = upsertRecord(
+        tool: tool,
+        role: role,
+        path: path,
+        project: project,
+        task: task,
+        label: label,
+        account: account,
+        model: model,
+        port: port,
+        in: &list
+      )
+    }
+  }
 
-    // 允许同一目录存在不同角色/分屏的成员：只更新尚未在线占用的同工具同目录同角色记录，否则新增
+  /// 纯函数：登记或更新全新空槽位（绝不覆写 `sessionId != nil` 或 `hasRecordedSession == true` 的已有历史/在线成员）。
+  @discardableResult
+  static func upsertRecord(
+    tool: String,
+    role: AgentRole,
+    path: String,
+    project: String?,
+    task: String? = nil,
+    label: String?,
+    account: String?,
+    model: String? = nil,
+    port: Int?,
+    in list: inout [MemberRecord]
+  ) -> MemberRecord {
+    let normalizedTool = tool.lowercased()
+    let aiTool = AITool(rawValue: normalizedTool) ?? .unknown
+    let expanded = HaiyinPaths.expand(path)
+    let cleanLabel = normalizedNonEmpty(label)
+    let cleanAcc = normalizedNonEmpty(account)
+    let cleanModel = normalizedNonEmpty(model)
+    let cleanProj = normalizedNonEmpty(project)
+    let cleanTask = normalizedNonEmpty(task)
+    let resolvedProj = resolvedProjectName(explicit: cleanProj, expandedPath: expanded)
+    let now = HaiyinTime.nowISO()
+
+    // 只允许复用尚未绑定分屏且无历史对话的全新正式空槽位；绝不覆写已有在线或离线历史成员
     if let idx = list.firstIndex(where: {
-      HaiyinPaths.expand($0.path) == expanded && $0.tool == aiTool && $0.role == role
+      $0.autoNamed != true
+        && HaiyinPaths.expand($0.path) == expanded
+        && $0.tool == aiTool
+        && $0.role == role
+        && $0.sessionId == nil
+        && !$0.hasRecordedSession
     }) {
-      if let l = cleanLabel, !l.isEmpty { list[idx].name = l }
-      list[idx].account = (cleanAcc?.isEmpty == false) ? cleanAcc : nil
-      list[idx].model = model
-      if let p = cleanProj, !p.isEmpty { list[idx].project = p }
-      if let t = cleanTask, !t.isEmpty { list[idx].task = t }
+      if let l = cleanLabel { list[idx].name = l }
+      list[idx].account = cleanAcc
+      list[idx].model = cleanModel
+      if let p = cleanProj { list[idx].project = p }
+      if let t = cleanTask { list[idx].task = t }
       if let port { list[idx].port = port }
-      list[idx].updatedAt = HaiyinTime.nowISO()
-    } else {
-      let id = uniqueID(base: tool, existing: list)
-      let name = (cleanLabel?.isEmpty == false) ? cleanLabel! : role.label
-      list.append(MemberRecord(
+      list[idx].autoNamed = nil
+      list[idx].updatedAt = now
+      return list[idx]
+    }
+
+    let id = uniqueID(base: normalizedTool, existing: list)
+    let name = cleanLabel ?? role.label
+    let record = MemberRecord(
+      id: id,
+      name: name,
+      tool: aiTool,
+      path: expanded,
+      project: resolvedProj,
+      task: cleanTask,
+      role: role,
+      account: cleanAcc,
+      model: cleanModel,
+      port: port,
+      updatedAt: now,
+      autoNamed: nil
+    )
+    list.append(record)
+    return record
+  }
+
+  /// 打开新 iTerm 标签拿到 `sessionId` 后，在 SQLite IMMEDIATE 事务里直接绑定到新成员槽位。
+  @discardableResult
+  static func bindLaunchedSession(
+    sessionId: String,
+    tool: String,
+    role: AgentRole,
+    path: String,
+    project: String? = nil,
+    task: String? = nil,
+    label: String? = nil,
+    account: String? = nil,
+    model: String? = nil,
+    port: Int? = nil,
+    register: Bool
+  ) -> MemberRecord? {
+    var result: MemberRecord?
+    try? MemberStore.update { list in
+      result = bindLaunchedSessionRecord(
+        sessionId: sessionId,
+        tool: tool,
+        role: role,
+        path: path,
+        project: project,
+        task: task,
+        label: label,
+        account: account,
+        model: model,
+        port: port,
+        register: register,
+        in: &list
+      )
+    }
+    return result
+  }
+
+  /// 纯函数：把新开的 `sessionId` 精准绑定到本次启动的成员记录。
+  /// - 绝不覆写已有 `sessionId != nil` 或 `hasRecordedSession == true` 的历史/在线成员；
+  /// - 若定时刷新已抢先为该 `sessionId` 生成 `autoNamed == true` 临时记录，先合并其已探到的会话信息并清理重复条目；
+  /// - `register == true`：写入正式成员（`autoNamed = nil`）；
+  /// - `register == false`：仅在选了账号或模型时写入 `autoNamed = true` 自由对话记录并保留 `account / model`。
+  @discardableResult
+  static func bindLaunchedSessionRecord(
+    sessionId: String,
+    tool: String,
+    role: AgentRole,
+    path: String,
+    project: String? = nil,
+    task: String? = nil,
+    label: String? = nil,
+    account: String? = nil,
+    model: String? = nil,
+    port: Int? = nil,
+    register: Bool,
+    in list: inout [MemberRecord]
+  ) -> MemberRecord? {
+    guard let cleanSessionId = normalizedNonEmpty(sessionId) else { return nil }
+    let normalizedTool = tool.lowercased()
+    let aiTool = AITool(rawValue: normalizedTool) ?? .unknown
+    let expanded = HaiyinPaths.expand(path)
+    let cleanLabel = normalizedNonEmpty(label)
+    let cleanAcc = normalizedNonEmpty(account)
+    let cleanModel = normalizedNonEmpty(model)
+    let cleanProj = normalizedNonEmpty(project)
+    let cleanTask = normalizedNonEmpty(task)
+
+    if !register {
+      guard aiTool != .unknown, (cleanAcc != nil || cleanModel != nil) else { return nil }
+    }
+
+    // 清理可能被定时刷新抢先创建的同 sessionId 自动临时记录，同时保留它可能已探到的会话文件/对话 ID
+    var preservedSessionFile: String?
+    var preservedConversationId: String?
+    list.removeAll { rec in
+      guard rec.sessionId == cleanSessionId, rec.autoNamed == true else { return false }
+      if preservedSessionFile == nil, let sf = normalizedNonEmpty(rec.sessionFile) {
+        preservedSessionFile = sf
+      }
+      if preservedConversationId == nil, let cid = normalizedNonEmpty(rec.conversationId) {
+        preservedConversationId = cid
+      }
+      return true
+    }
+
+    let resolvedProj = resolvedProjectName(explicit: cleanProj, expandedPath: expanded)
+    let now = HaiyinTime.nowISO()
+
+    if register {
+      if let idx = list.firstIndex(where: {
+        $0.autoNamed != true
+          && HaiyinPaths.expand($0.path) == expanded
+          && $0.tool == aiTool
+          && $0.role == role
+          && $0.sessionId == nil
+          && !$0.hasRecordedSession
+      }) {
+        list[idx].sessionId = cleanSessionId
+        list[idx].sessionFile = preservedSessionFile
+        list[idx].conversationId = preservedConversationId
+        if let l = cleanLabel { list[idx].name = l }
+        list[idx].account = cleanAcc
+        list[idx].model = cleanModel
+        if let p = resolvedProj { list[idx].project = p }
+        if let t = cleanTask { list[idx].task = t }
+        if let port { list[idx].port = port }
+        list[idx].autoNamed = nil
+        list[idx].updatedAt = now
+        return list[idx]
+      }
+
+      let id = uniqueID(base: normalizedTool, existing: list)
+      let name = cleanLabel ?? role.label
+      let record = MemberRecord(
         id: id,
         name: name,
         tool: aiTool,
+        sessionId: cleanSessionId,
+        sessionFile: preservedSessionFile,
+        conversationId: preservedConversationId,
         path: expanded,
-        project: (cleanProj?.isEmpty == false) ? cleanProj : MemberStore.inferProjectName(path: expanded),
-        task: (cleanTask?.isEmpty == false) ? cleanTask : nil,
+        project: resolvedProj,
+        task: cleanTask,
         role: role,
-        account: (cleanAcc?.isEmpty == false) ? cleanAcc : nil,
-        model: model,
-        port: port
-      ))
+        account: cleanAcc,
+        model: cleanModel,
+        port: port,
+        updatedAt: now,
+        autoNamed: nil
+      )
+      list.append(record)
+      return record
     }
-    try? MemberStore.save(list)
+
+    if let idx = list.firstIndex(where: {
+      $0.autoNamed == true
+        && HaiyinPaths.expand($0.path) == expanded
+        && $0.tool == aiTool
+        && $0.role == .none
+        && $0.sessionId == nil
+        && !$0.hasRecordedSession
+    }) {
+      list[idx].sessionId = cleanSessionId
+      list[idx].sessionFile = preservedSessionFile
+      list[idx].conversationId = preservedConversationId
+      list[idx].account = cleanAcc
+      list[idx].model = cleanModel
+      if let p = resolvedProj { list[idx].project = p }
+      list[idx].updatedAt = now
+      return list[idx]
+    }
+
+    let name = MemberStore.autoName(tool: aiTool, path: expanded, existing: list)
+    let record = MemberRecord(
+      id: name,
+      name: name,
+      tool: aiTool,
+      sessionId: cleanSessionId,
+      sessionFile: preservedSessionFile,
+      conversationId: preservedConversationId,
+      path: expanded,
+      project: resolvedProj,
+      role: .none,
+      account: cleanAcc,
+      model: cleanModel,
+      updatedAt: now,
+      autoNamed: true
+    )
+    list.append(record)
+    return record
+  }
+
+  private static func normalizedNonEmpty(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    return trimmed
+  }
+
+  private static func resolvedProjectName(explicit: String?, expandedPath: String) -> String? {
+    if let explicit { return explicit }
+    let inferred = MemberStore.inferProjectName(path: expandedPath)
+    return inferred.isEmpty ? nil : inferred
   }
 
   static func remove(id: String) {

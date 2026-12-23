@@ -416,10 +416,10 @@ struct RunRequest: Identifiable {
 
     for g in groups {
       let fullPrompt = a.renderPrompt(userPrompt: prompt, files: g, contextOverride: contextPrompt)
-      let cmd = Clix.promptLaunchCommand(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd,
-                                         model: model, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
+      let plan = Clix.promptLaunchPlan(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd,
+                                       model: model, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
       Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: account, directory: cwd)
-      openAISession(.card(cmd, cwd))
+      openAISession(.card(plan.command, cwd, deferredAgyPrompt: plan.deferredAgyPrompt))
       let snippet = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         .replacingOccurrences(of: "\n", with: " ")
       let baseTitle = title(a, g)
@@ -429,7 +429,7 @@ struct RunRequest: Identifiable {
         return "\(baseTitle) · \(clipped)"
       }()
       var t = TaskRecord(actionID: a.id, title: taskTitle, icon: a.symbol, color: a.color,
-                         command: cmd, cwd: cwd, queue: a.queue ?? "default", terminal: true, files: g)
+                         command: plan.command, cwd: cwd, queue: a.queue ?? "default", terminal: true, files: g)
       t.status = .opened
       t.started = now
       t.finished = now

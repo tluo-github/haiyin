@@ -4,7 +4,7 @@ import SwiftUI
 
 extension Haiyin {
   enum AISession {
-    case card(String, String)
+    case card(String, String, deferredAgyPrompt: String? = nil)
     /// 收件续办：收件编号、技能（空串 = AI 自选）、工具、账号档案名、模型（T158：本地模型 `lmstudio:<id>` / API 模型 id，CLI 为 nil）、
     /// 接续已有成员 ID（nil = 开新会话）、预期会话 ID（可选）
     case inbox(UUID, String, String, String?, model: String? = nil, continueMember: String? = nil, continueConversationId: String? = nil,
@@ -13,8 +13,24 @@ extension Haiyin {
 
   func openAISession(_ session: AISession) {
     switch session {
-    case let .card(command, directory):
-      Terminal.run(command, in: directory)
+    case let .card(command, directory, deferredAgyPrompt):
+      let prompt = deferredAgyPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if !prompt.isEmpty {
+        Task {
+          guard let sessionId = try? await Terminal.openTab(command, in: directory) else { return }
+          let outcome = await Task.detached(priority: .userInitiated) {
+            AgyStartupDelivery.deliverOpeningTask(
+              paneId: sessionId,
+              openingTask: prompt,
+              deadline: Date().addingTimeInterval(60)
+            )
+          }.value
+          await Collab.shared.refresh()
+          Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
+        }
+      } else {
+        Terminal.run(command, in: directory)
+      }
     case let .inbox(id, skill, agent, account, model, continueMember, continueConversationId, completion):
       // 续办参数随面板一起改（T59 加了 --agent / --account，T71 加了 --continue / --conversation，T158 加了 --model），优先用同一个 App 里的 haiyin
       let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/haiyin").path

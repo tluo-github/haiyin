@@ -5,9 +5,23 @@ import HaiyinCore
 /// 通过临时脚本 + `create tab ... command` 直接启动，避免 `write text` 在 zsh 尚未初始化完时
 /// 出现开头重复回显、多行长 prompt 被 PTY 1024 字节截断乱码的问题；命令结束后自动 `exec /bin/zsh -l` 留在当前目录。
 enum Terminal {
+  enum LaunchError: LocalizedError {
+    case osascriptFailed(String)
+    case missingSessionId
+
+    var errorDescription: String? {
+      switch self {
+      case let .osascriptFailed(msg):
+        return msg.isEmpty ? "没能在 iTerm 里打开" : msg
+      case .missingSessionId:
+        return "新标签已开，但没拿到分屏 ID"
+      }
+    }
+  }
+
   static func run(_ command: String, in dir: String) {
     let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let launchCmd = makeLaunchScript(command: cmd, dir: dir) else {
+    guard let created = makeLaunchScript(command: cmd, dir: dir) else {
       runViaWriteText(command: cmd, dir: dir)
       return
     }
@@ -17,15 +31,15 @@ enum Terminal {
       activate
       if wasRunning and (count of windows) > 0 then
         tell current window
-          create tab with default profile command \(appleString(launchCmd))
+          create tab with default profile command \(appleString(created.launchCmd))
         end tell
       else
         if not wasRunning then delay 1
         if (count of windows) = 0 then
-          create window with default profile command \(appleString(launchCmd))
+          create window with default profile command \(appleString(created.launchCmd))
         else
           tell current window
-            create tab with default profile command \(appleString(launchCmd))
+            create tab with default profile command \(appleString(created.launchCmd))
           end tell
         end if
       end if
@@ -34,14 +48,137 @@ enum Terminal {
     osascript(script, failure: "没能在 iTerm 里打开")
   }
 
-  /// 生成一次性启动脚本（执行时自删），返回交给 iTerm `command` 的启动行
-  private static func makeLaunchScript(command: String, dir: String) -> String? {
+  /// 在 iTerm 里新开一个标签页（未运行 iTerm 时自动拉起），可选设置会话名，并在后台队列跑完 AppleScript 后返回新分屏的 `unique ID`。
+  /// 失败时默认沿用原有弹窗提示用户检查 iTerm 自动化权限，并把错误抛给调用方。
+  static func openTab(
+    _ command: String,
+    in dir: String,
+    title: String? = nil,
+    showAlertOnFailure: Bool = true
+  ) async throws -> String {
+    let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTitle = ITermBridge.normalizeTitle(title)
+    let created = makeLaunchScript(command: cmd, dir: dir, title: cleanTitle.isEmpty ? nil : cleanTitle)
+    let script: String
+    if let created {
+      script = openTabAppleScript(launchCommand: created.launchCmd, title: cleanTitle.isEmpty ? nil : cleanTitle)
+    } else {
+      let text = cmd.isEmpty ? "cd \(shq(dir))" : "cd \(shq(dir)) && \(cmd)"
+      script = openTabWriteTextAppleScript(text: text, title: cleanTitle.isEmpty ? nil : cleanTitle)
+    }
+
+    do {
+      let raw = try await runOsascriptReturningStdout(script)
+      let sessionId = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !sessionId.isEmpty else {
+        throw LaunchError.missingSessionId
+      }
+      return sessionId
+    } catch {
+      if let fileURL = created?.fileURL {
+        try? FileManager.default.removeItem(at: fileURL)
+      }
+      if showAlertOnFailure {
+        presentAppleScriptFailure(title: "没能在 iTerm 里打开", detail: error.localizedDescription)
+      }
+      throw error
+    }
+  }
+
+  /// 生成新开标签并返回 `unique ID of targetSession` 的 AppleScript（纯函数，保留 `activate` 与未运行 iTerm 时 `delay 1`）。
+  static func openTabAppleScript(launchCommand: String, title: String?) -> String {
+    let cleanTitle = ITermBridge.normalizeTitle(title)
+    var lines = [
+      "set wasRunning to application \"iTerm\" is running",
+      "tell application \"iTerm\"",
+      "  activate",
+      "  if wasRunning and (count of windows) > 0 then",
+      "    tell current window",
+      "      set t to (create tab with default profile command \(appleString(launchCommand)))",
+      "    end tell",
+      "    set targetSession to current session of t",
+      "  else",
+      "    if not wasRunning then delay 1",
+      "    if (count of windows) = 0 then",
+      "      set w to (create window with default profile command \(appleString(launchCommand)))",
+      "      set targetSession to current session of w",
+      "    else",
+      "      tell current window",
+      "        set t to (create tab with default profile command \(appleString(launchCommand)))",
+      "      end tell",
+      "      set targetSession to current session of t",
+      "    end if",
+      "  end if",
+    ]
+    if !cleanTitle.isEmpty {
+      lines += [
+        "  set name of targetSession to \"\"",
+        "  set name of targetSession to \(appleString(cleanTitle))",
+      ]
+    }
+    lines += [
+      "  return (unique ID of targetSession) as text",
+      "end tell",
+    ]
+    return lines.joined(separator: "\n")
+  }
+
+  private static func openTabWriteTextAppleScript(text: String, title: String?) -> String {
+    let cleanTitle = ITermBridge.normalizeTitle(title)
+    var lines = [
+      "set wasRunning to application \"iTerm\" is running",
+      "tell application \"iTerm\"",
+      "  activate",
+      "  if wasRunning and (count of windows) > 0 then",
+      "    tell current window",
+      "      set t to (create tab with default profile)",
+      "    end tell",
+      "    set targetSession to current session of t",
+      "  else",
+      "    if not wasRunning then delay 1",
+      "    if (count of windows) = 0 then",
+      "      set w to (create window with default profile)",
+      "      set targetSession to current session of w",
+      "    else",
+      "      tell current window",
+      "        set t to (create tab with default profile)",
+      "      end tell",
+      "      set targetSession to current session of t",
+      "    end if",
+      "  end if",
+      "  tell targetSession to write text \(appleString(text))",
+    ]
+    if !cleanTitle.isEmpty {
+      lines += [
+        "  set name of targetSession to \"\"",
+        "  set name of targetSession to \(appleString(cleanTitle))",
+      ]
+    }
+    lines += [
+      "  return (unique ID of targetSession) as text",
+      "end tell",
+    ]
+    return lines.joined(separator: "\n")
+  }
+
+  /// 生成一次性启动脚本（执行时自删），返回交给 iTerm `command` 的启动行与临时文件地址
+  private static func makeLaunchScript(command: String, dir: String, title: String? = nil) -> (launchCmd: String, fileURL: URL)? {
     let fileURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("haiyin-launch-\(UUID().uuidString.lowercased()).zsh")
     var lines: [String] = [
       "#!/bin/zsh -l",
       "rm -f \"$0\"",
       "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\"",
+    ]
+    if !ITermBridge.normalizeTitle(title).isEmpty {
+      lines.append("export DISABLE_AUTO_TITLE=true")
+      lines.append("export CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1")
+      let safeTitle = ITermBridge.oscSafeTitle(title ?? "")
+      if !safeTitle.isEmpty {
+        lines.append("printf '\\033]1;%s\\007' \(shq(safeTitle))")
+      }
+    }
+    lines += [
       "if ! cd \(shq(dir)); then",
       "  printf '工作目录不存在：%s\\n' \(shq(dir))",
       "  exec /bin/zsh -l",
@@ -59,7 +196,7 @@ enum Terminal {
     do {
       try body.write(to: fileURL, atomically: true, encoding: .utf8)
       try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fileURL.path)
-      return "/bin/zsh -l \(shq(fileURL.path))"
+      return ("/bin/zsh -l \(shq(fileURL.path))", fileURL)
     } catch {
       return nil
     }
@@ -103,6 +240,76 @@ enum Terminal {
     }
   }
 
+  /// 在后台队列跑 AppleScript 并返回 stdout；绝不阻塞主线程。
+  private static func runOsascriptReturningStdout(_ script: String) async throws -> String {
+    try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-e", script]
+        let out = Pipe()
+        let err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        do {
+          try p.run()
+        } catch {
+          continuation.resume(throwing: LaunchError.osascriptFailed(error.localizedDescription))
+          return
+        }
+
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+          errData = err.fileHandleForReading.readDataToEndOfFile()
+          group.leave()
+        }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        p.waitUntilExit()
+
+        guard p.terminationStatus == 0 else {
+          let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+          continuation.resume(throwing: LaunchError.osascriptFailed(msg))
+          return
+        }
+        continuation.resume(returning: String(decoding: outData, as: UTF8.self))
+      }
+    }
+  }
+
+  private static func presentAppleScriptFailure(title: String, detail: String) {
+    DispatchQueue.main.async {
+      let a = NSAlert()
+      a.messageText = title
+      a.informativeText = detail + "\n\n第一次用时 macOS 会问是否允许“海印”控制 iTerm，要点允许；点错了到 系统设置 → 隐私与安全性 → 自动化 里打开。"
+      a.runModal()
+    }
+  }
+
+  /// 根据 `AgyStartupDelivery.Outcome` 判定是否需要向用户提示以及提示正文（纯函数，方便单测）。
+  static func agyDeliveryFailureMessage(for outcome: AgyStartupDelivery.Outcome) -> String? {
+    let warning = outcome.warning?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !warning.isEmpty {
+      return warning
+    }
+    guard !outcome.delivered else { return nil }
+    return "agy 会话已打开，但开场消息未能自动送达，请切到对应 iTerm 分屏查看或手动重发。"
+  }
+
+  /// agy 开场白延后投递失败或产生警告时，在主线程弹窗明确告知（不附带 AppleScript 自动化权限说明）。
+  static func presentAgyDeliveryFailureIfNeeded(_ outcome: AgyStartupDelivery.Outcome) {
+    guard let detail = agyDeliveryFailureMessage(for: outcome) else { return }
+    DispatchQueue.main.async {
+      let a = NSAlert()
+      a.alertStyle = .warning
+      a.messageText = "开场消息未能自动送达 agy"
+      a.informativeText = detail
+      a.runModal()
+    }
+  }
+
   /// 后台跑一段 AppleScript；失败时弹窗说明（多半是「自动化」授权没给）
   static func osascript(_ script: String, failure: String) {
     DispatchQueue.global(qos: .userInitiated).async {
@@ -117,12 +324,7 @@ enum Terminal {
       p.waitUntilExit()
       guard p.terminationStatus != 0 else { return }
       let msg = String(decoding: data, as: UTF8.self)
-      DispatchQueue.main.async {
-        let a = NSAlert()
-        a.messageText = failure
-        a.informativeText = msg + "\n\n第一次用时 macOS 会问是否允许“海印”控制 iTerm，要点允许；点错了到 系统设置 → 隐私与安全性 → 自动化 里打开。"
-        a.runModal()
-      }
+      presentAppleScriptFailure(title: failure, detail: msg)
     }
   }
 
