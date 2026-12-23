@@ -571,8 +571,47 @@ actor CollabLoader {
   private var events: [HaiyinEvent] = []
   private var merges = MergeTimes()
   private var boards: [String: TodoBoard] = [:]
+  struct StepScanCacheEntry: Equatable {
+    /// 最后一次完整确认（快扫命中或深扫完成）对应的文件修改时间；节流跳过时不推进此时间
+    var confirmedMod: Date?
+    /// 最近一次已知的步骤清单（节流等待期间继续展示，避免每 5 秒刷成空）
+    var plan: AgentStepPlan?
+  }
+
+  /// 在线会话步骤扫描策略（纯函数，便于单测）：
+  /// - 首次：深扫并记录 confirmedMod 与 lastDeepScanAt；
+  /// - 非首次：先尾部快扫（deepScan: false），命中则立即推进 confirmedMod；
+  /// - 快扫未命中：满 deepScanInterval（默认 30s）才补深扫并推进 confirmedMod；
+  ///   未满间隔时沿用旧步骤展示，但**不**推进 confirmedMod，让后续轮询在满间隔后补一次深扫。
+  static func resolveStepScan(
+    currentMod: Date?,
+    cached: StepScanCacheEntry?,
+    lastDeepScanAt: TimeInterval?,
+    now: TimeInterval,
+    deepScanInterval: TimeInterval = 30,
+    fastScan: () -> AgentStepPlan?,
+    deepScan: () -> AgentStepPlan?
+  ) -> (entry: StepScanCacheEntry, lastDeepScanAt: TimeInterval?) {
+    if let cached, cached.confirmedMod == currentMod {
+      return (cached, lastDeepScanAt)
+    }
+    guard let lastDeep = lastDeepScanAt else {
+      let plan = deepScan()
+      return (StepScanCacheEntry(confirmedMod: currentMod, plan: plan), now)
+    }
+    if let fast = fastScan() {
+      return (StepScanCacheEntry(confirmedMod: currentMod, plan: fast), lastDeep)
+    }
+    if now - lastDeep >= deepScanInterval {
+      let plan = deepScan()
+      return (StepScanCacheEntry(confirmedMod: currentMod, plan: plan), now)
+    }
+    // 节流期内沿用旧步骤，保持旧 confirmedMod 不变，待满间隔后自动补深扫
+    return (StepScanCacheEntry(confirmedMod: cached?.confirmedMod, plan: cached?.plan), lastDeep)
+  }
+
   private var statsCache: [String: (Date?, SessionStats)] = [:]
-  private var stepsCache: [String: (Date?, AgentStepPlan?)] = [:]
+  private var stepsCache: [String: StepScanCacheEntry] = [:]
   /// 每个在线会话上次执行深扫（deepScan: true）的 uptime，避免大文件频繁追加时每 5 秒全量深扫
   private var stepsDeepScanAt: [String: TimeInterval] = [:]
   /// 会话文件创建时间：每个文件只 stat 一次
@@ -640,8 +679,9 @@ actor CollabLoader {
       if let cached = statsCache[file], cached.0 == mod {
         ref.stats = cached.1
       }
-      if let cached = stepsCache[file], cached.0 == mod {
-        ref.steps = cached.1
+      if let cached = stepsCache[file] {
+        // 节流等待深扫期间继续沿用最近一次已知步骤，不闪空
+        ref.steps = cached.plan
       }
       out[file] = ref
     }
@@ -752,7 +792,7 @@ actor CollabLoader {
       let ocMeta = isOpenCodeRef ? OpenCodeSessionStore.readMeta(ref: file) : nil
       let mod = isOpenCodeRef ? (ocMeta?.updatedAt ?? OpenCodeSessionStore.modifiedDate(ref: file)) : FileTail.modified(file)
       let hasStats = statsCache[file]?.0 == mod
-      let hasSteps = stepsCache[file]?.0 == mod
+      let hasSteps = stepsCache[file]?.confirmedMod == mod
       if hasStats && hasSteps { continue }
 
       let tool = p.tool.rawValue
@@ -778,26 +818,19 @@ actor CollabLoader {
         computedStats = SessionReader.stats(ref)
         statsCache[file] = (mod, computedStats)
       }
-      let computedSteps: AgentStepPlan?
-      if let cached = stepsCache[file], cached.0 == mod {
-        computedSteps = cached.1
-      } else {
-        let nowUptime = ProcessInfo.processInfo.systemUptime
-        let lastDeep = stepsDeepScanAt[file]
-        if lastDeep == nil {
-          computedSteps = SessionStepParser.plan(tool: p.tool, file: file, deepScan: true)
-          stepsDeepScanAt[file] = nowUptime
-        } else if let fast = SessionStepParser.plan(tool: p.tool, file: file, deepScan: false) {
-          computedSteps = fast
-        } else if nowUptime - lastDeep! >= 30 {
-          computedSteps = SessionStepParser.plan(tool: p.tool, file: file, deepScan: true)
-          stepsDeepScanAt[file] = nowUptime
-        } else {
-          computedSteps = stepsCache[file]?.1
-        }
-        stepsCache[file] = (mod, computedSteps)
+      let stepResult = Self.resolveStepScan(
+        currentMod: mod,
+        cached: stepsCache[file],
+        lastDeepScanAt: stepsDeepScanAt[file],
+        now: ProcessInfo.processInfo.systemUptime,
+        fastScan: { SessionStepParser.plan(tool: p.tool, file: file, deepScan: false) },
+        deepScan: { SessionStepParser.plan(tool: p.tool, file: file, deepScan: true) }
+      )
+      stepsCache[file] = stepResult.entry
+      if let updatedDeep = stepResult.lastDeepScanAt {
+        stepsDeepScanAt[file] = updatedDeep
       }
-      updated[file] = EnrichedSession(modified: mod, stats: computedStats, steps: computedSteps)
+      updated[file] = EnrichedSession(modified: mod, stats: computedStats, steps: stepResult.entry.plan)
     }
     return updated
   }

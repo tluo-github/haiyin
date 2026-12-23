@@ -398,4 +398,112 @@ final class GroupChatIndexTests: XCTestCase {
     XCTAssertEqual(sigAfterMQ, sigMember2)
     XCTAssertEqual(db.chatsChangeStamp(), dbStampAfterMember2)
   }
+
+  /// 验证在线会话步骤深扫节流：
+  /// 节流期内尾部快扫未命中时沿用旧步骤展示，但不推进 confirmedMod；
+  /// 文件之后不再变化，满 30 秒仍会补一次深扫并拿到最新步骤。
+  func testStepScanThrottleDefersDeepScanUntilIntervalExpires() {
+    let oldPlan = AgentStepPlan(steps: [
+      AgentStep(title: "步骤一", status: .done),
+      AgentStep(title: "步骤二", status: .inProgress),
+    ])
+    let finishedPlan = AgentStepPlan(steps: [
+      AgentStep(title: "步骤一", status: .done),
+      AgentStep(title: "步骤二", status: .done),
+    ])
+    let mod1 = Date(timeIntervalSince1970: 1000)
+    let mod2 = Date(timeIntervalSince1970: 1010)
+    let mod3 = Date(timeIntervalSince1970: 1045)
+
+    var fastCalls = 0
+    var deepCalls = 0
+
+    // 1. t=0 首次加载：触发深扫，拿到旧步骤并确认 mod1
+    let r1 = CollabLoader.resolveStepScan(
+      currentMod: mod1,
+      cached: nil,
+      lastDeepScanAt: nil,
+      now: 0,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return oldPlan }
+    )
+    XCTAssertEqual(deepCalls, 1)
+    XCTAssertEqual(fastCalls, 0)
+    XCTAssertEqual(r1.entry.plan, oldPlan)
+    XCTAssertEqual(r1.entry.confirmedMod, mod1)
+    XCTAssertEqual(r1.lastDeepScanAt, 0)
+
+    // 2. t=10 文件更新到 mod2（尾部只有 TaskUpdate，快扫返回 nil），未满 30s：
+    //    沿用旧步骤，不触发深扫，且 confirmedMod 保持 mod1 不推进到 mod2
+    let r2 = CollabLoader.resolveStepScan(
+      currentMod: mod2,
+      cached: r1.entry,
+      lastDeepScanAt: r1.lastDeepScanAt,
+      now: 10,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return finishedPlan }
+    )
+    XCTAssertEqual(fastCalls, 1)
+    XCTAssertEqual(deepCalls, 1)
+    XCTAssertEqual(r2.entry.plan, oldPlan)
+    XCTAssertEqual(r2.entry.confirmedMod, mod1)
+    XCTAssertEqual(r2.lastDeepScanAt, 0)
+
+    // 3. t=20 文件不再变化（仍为 mod2），仍在节流期内：继续沿用旧步骤，仍不推进 confirmedMod
+    let r3 = CollabLoader.resolveStepScan(
+      currentMod: mod2,
+      cached: r2.entry,
+      lastDeepScanAt: r2.lastDeepScanAt,
+      now: 20,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return finishedPlan }
+    )
+    XCTAssertEqual(fastCalls, 2)
+    XCTAssertEqual(deepCalls, 1)
+    XCTAssertEqual(r3.entry.plan, oldPlan)
+    XCTAssertEqual(r3.entry.confirmedMod, mod1)
+
+    // 4. t=30 文件仍为 mod2，满 30s：自动补一次深扫，拿到完成态新步骤并推进 confirmedMod 到 mod2
+    let r4 = CollabLoader.resolveStepScan(
+      currentMod: mod2,
+      cached: r3.entry,
+      lastDeepScanAt: r3.lastDeepScanAt,
+      now: 30,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return finishedPlan }
+    )
+    XCTAssertEqual(fastCalls, 3)
+    XCTAssertEqual(deepCalls, 2)
+    XCTAssertEqual(r4.entry.plan, finishedPlan)
+    XCTAssertEqual(r4.entry.confirmedMod, mod2)
+    XCTAssertEqual(r4.lastDeepScanAt, 30)
+
+    // 5. t=35 文件仍为 mod2：confirmedMod 已匹配，直接命中缓存，零快扫零深扫
+    let r5 = CollabLoader.resolveStepScan(
+      currentMod: mod2,
+      cached: r4.entry,
+      lastDeepScanAt: r4.lastDeepScanAt,
+      now: 35,
+      fastScan: { fastCalls += 1; return nil },
+      deepScan: { deepCalls += 1; return nil }
+    )
+    XCTAssertEqual(fastCalls, 3)
+    XCTAssertEqual(deepCalls, 2)
+    XCTAssertEqual(r5.entry.plan, finishedPlan)
+
+    // 6. t=40 新写入 mod3 且快扫直接命中：立刻更新并推进 confirmedMod，不触发深扫
+    let r6 = CollabLoader.resolveStepScan(
+      currentMod: mod3,
+      cached: r5.entry,
+      lastDeepScanAt: r5.lastDeepScanAt,
+      now: 40,
+      fastScan: { fastCalls += 1; return oldPlan },
+      deepScan: { deepCalls += 1; return nil }
+    )
+    XCTAssertEqual(fastCalls, 4)
+    XCTAssertEqual(deepCalls, 2)
+    XCTAssertEqual(r6.entry.plan, oldPlan)
+    XCTAssertEqual(r6.entry.confirmedMod, mod3)
+    XCTAssertEqual(r6.lastDeepScanAt, 30)
+  }
 }
