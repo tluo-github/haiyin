@@ -44,7 +44,7 @@ enum BlenderApp {
 
 // MARK: - 加载失败重试策略（纯逻辑，可单测）
 
-/// GLB 文件加载失败时的重试判定（缩略图与右侧预览共用）：
+/// GLB 文件加载失败时的重试判定（缩略图与弹窗预览共用）：
 /// - 不支持的压缩扩展（Draco / meshopt / KTX2 等）：同一文件签名下绝不重试；
 /// - 其他失败（例如导出写到一半或损坏）：同一文件签名下最多重试 3 次，之后只在签名变化时才再读。
 struct GLBLoadRetryPolicy: Equatable, Sendable {
@@ -249,7 +249,7 @@ enum GLBThumbnailResult: Sendable {
 }
 
 enum GLBThumbnailRenderer {
-  /// 超过 200MB 不自动渲染缩略图，点开右侧预览再加载
+  /// 超过 200MB 不自动渲染缩略图，点开弹窗预览再加载
   static let maxAutoThumbnailBytes: Int64 = 200 * 1024 * 1024
 
   nonisolated(unsafe) private static let cache: NSCache<NSString, NSImage> = {
@@ -412,7 +412,7 @@ struct GLBThumbView: View {
       hover = on
       if on { NSCursor.pointingHand.push() } else { NSCursor.pop() }
     }
-    .help("点击在右侧预览 3D 模型：" + Paths.pretty(path))
+    .help("点击查看 3D 模型：" + Paths.pretty(path))
     .task(id: "\(path)|\(isDark)") {
       await loadAndWatch()
     }
@@ -516,9 +516,9 @@ struct BlendChip: View {
   }
 }
 
-// MARK: - 右侧 3D 交互预览控制器与视图（按需渲染，静止零消耗）
+// MARK: - 3D 交互弹窗预览控制器与视图（按需渲染，静止零消耗）
 
-/// 右侧 3D 预览状态与热刷新控制器（抽离为独立类型，便于单测验证截断保帧与热刷新保视角）
+/// 3D 模型弹窗状态与热刷新控制器（抽离为独立类型，便于单测验证截断保帧与热刷新保视角）
 @MainActor
 @Observable
 final class ModelPreviewController {
@@ -551,7 +551,7 @@ final class ModelPreviewController {
   }
 
   /// 执行一次加载或热重载（文件变化时保持视角与部件开关，写到一半失败保留上一帧并受 retryPolicy 限流）
-  func performLoad(path: String, signature: GLBFileSignature?, isReload: Bool) async {
+  func performLoad(path: String, signature: GLBFileSignature?, isReload: Bool, initialYaw: Float? = nil) async {
     let resolved = HistoryPaths.resolve(path)
     let result: Result<GLBDocument, Error> = await Task.detached(priority: .userInitiated) {
       do {
@@ -564,10 +564,13 @@ final class ModelPreviewController {
 
     switch result {
     case .success(let newDoc):
-      let nextDefault = OrbitCameraState.initial(
+      var nextDefault = OrbitCameraState.initial(
         boundsMin: newDoc.defaultBoundsMin,
         boundsMax: newDoc.defaultBoundsMax
       )
+      if let initialYaw {
+        nextDefault.yaw = initialYaw
+      }
       defaultOrbitState = nextDefault
 
       if isReload, let prevDoc = document {
@@ -618,7 +621,7 @@ final class ModelPreviewController {
   }
 
   /// 启动首次加载与文件变化监听循环（静止时只做 stat 几乎零 CPU；失败按 retryPolicy 最多重试 3 次）
-  func runLoop(path: String, pollIntervalMs: Int = 1200, retryIntervalMs: Int = 600) async {
+  func runLoop(path: String, initialYaw: Float? = nil, pollIntervalMs: Int = 1200, retryIntervalMs: Int = 600) async {
     let resolved = HistoryPaths.resolve(path)
     document = nil
     loadError = nil
@@ -629,7 +632,7 @@ final class ModelPreviewController {
     retryPolicy = GLBLoadRetryPolicy()
 
     let initialSig = GLBFileSignature.read(path: resolved)
-    await performLoad(path: resolved, signature: initialSig, isReload: false)
+    await performLoad(path: resolved, signature: initialSig, isReload: false, initialYaw: initialYaw)
 
     while !Task.isCancelled {
       let waitMs = retryPolicy.retryPending ? retryIntervalMs : pollIntervalMs
@@ -637,14 +640,211 @@ final class ModelPreviewController {
       guard !Task.isCancelled else { break }
       let curSig = GLBFileSignature.read(path: resolved)
       if let curSig, retryPolicy.shouldAttemptLoad(currentSignature: curSig) {
-        await performLoad(path: resolved, signature: curSig, isReload: document != nil)
+        await performLoad(path: resolved, signature: curSig, isReload: document != nil, initialYaw: initialYaw)
       }
+    }
+  }
+}
+
+// MARK: - 通用 3D 模型弹窗查看器（样式、尺寸、Esc 与 ←/→ 切换对齐 ImageViewerSheet）
+
+/// 打开 3D 模型弹窗查看器的请求模型，供各宿主视图 `.sheet(item:)` 绑定使用。
+struct ModelViewerRequest: Identifiable, Equatable {
+  let id = UUID()
+  let paths: [String]
+  let index: Int
+  /// 隔离截图自测用：覆写初始水平视角（如 `.pi` 看背面）；平时为 nil（正面 3/4 视角）
+  var initialYaw: Float? = nil
+
+  /// 在已有模型列表中定位点击的模型，方便 ← / → 切换同会话所有 .glb；找不到则单个打开。
+  static func open(_ path: String, in allModels: [String], initialYaw: Float? = nil) -> ModelViewerRequest {
+    if let idx = allModels.firstIndex(of: path) {
+      return ModelViewerRequest(paths: allModels, index: idx, initialYaw: initialYaw)
+    }
+    let resolved = HistoryPaths.resolve(path)
+    if let idx = allModels.firstIndex(where: { HistoryPaths.resolve($0) == resolved }) {
+      return ModelViewerRequest(paths: allModels, index: idx, initialYaw: initialYaw)
+    }
+    return ModelViewerRequest(paths: [path], index: 0, initialYaw: initialYaw)
+  }
+}
+
+/// 通用 3D 模型查看器弹窗：默认占主窗口 90%（最小 1000×700），标题栏/关闭按钮/Esc/←→切换与 ImageViewerSheet 一致。
+struct ModelViewerSheet: View {
+  let paths: [String]
+  let index: Int
+  var externalYawOverride: Float? = nil
+  let onClose: () -> Void
+
+  @AppStorage(Theme.key) private var themeRaw = Theme.light.rawValue
+  @State private var currentIndex: Int
+  @State private var sheetSize: CGSize
+
+  init(paths: [String], index: Int, externalYawOverride: Float? = nil, onClose: @escaping () -> Void) {
+    self.paths = paths
+    let clamped = paths.isEmpty ? 0 : min(max(0, index), paths.count - 1)
+    self.index = clamped
+    self.externalYawOverride = externalYawOverride
+    self.onClose = onClose
+    _currentIndex = State(initialValue: clamped)
+    _sheetSize = State(initialValue: Self.computeSheetSize())
+  }
+
+  private var currentPath: String {
+    guard paths.indices.contains(currentIndex) else { return "" }
+    return paths[currentIndex]
+  }
+
+  private var resolvedPath: String {
+    HistoryPaths.resolve(currentPath)
+  }
+
+  private var filename: String {
+    URL(fileURLWithPath: resolvedPath).lastPathComponent
+  }
+
+  private var hasMultiple: Bool { paths.count > 1 }
+  private var hasPrev: Bool { currentIndex > 0 }
+  private var hasNext: Bool { currentIndex + 1 < paths.count }
+
+  private var titleText: String {
+    if hasMultiple {
+      return "第 \(currentIndex + 1) / \(paths.count) 个 · \(filename)"
+    }
+    return filename
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      header
+      Rectangle().fill(DS.divider).frame(height: 1)
+
+      ZStack {
+        if !resolvedPath.isEmpty {
+          ModelPreviewView(path: resolvedPath, initialYaw: externalYawOverride)
+        } else {
+          ContentUnavailableView("模型无法打开", systemImage: "cube.transparent")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(DS.canvas)
+        }
+
+        if hasMultiple {
+          HStack {
+            ModelViewerArrowButton(symbol: "chevron.left", help: "上一个模型（←）", disabled: !hasPrev) {
+              step(-1)
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [])
+
+            Spacer()
+
+            ModelViewerArrowButton(symbol: "chevron.right", help: "下一个模型（→）", disabled: !hasNext) {
+              step(1)
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [])
+          }
+          .padding(.horizontal, 16)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(DS.canvas)
+    }
+    .frame(width: sheetSize.width, height: sheetSize.height)
+    .background(DS.canvas)
+    .preferredColorScheme((Theme(rawValue: themeRaw) ?? .light).scheme)
+  }
+
+  private var header: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "cube.transparent")
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(Color.accentColor)
+
+      Text(titleText)
+        .font(.system(size: 13, weight: .semibold))
+        .monospacedDigit()
+        .lineLimit(1)
+        .truncationMode(.middle)
+
+      Spacer(minLength: 12)
+
+      HStack(spacing: 2) {
+        if BlenderApp.installed {
+          HeaderIconButton(symbol: "arrow.up.forward.square", help: "用 Blender 打开", disabled: resolvedPath.isEmpty) {
+            BlenderApp.open(resolvedPath)
+          }
+        }
+        HeaderIconButton(symbol: "folder", help: "在访达中显示", disabled: resolvedPath.isEmpty) {
+          Terminal.reveal(resolvedPath)
+        }
+      }
+
+      Button("关闭") { onClose() }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .keyboardShortcut(.cancelAction)
+        .padding(.leading, 6)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 9)
+    .background(DS.readingPane)
+    .zIndex(20)
+  }
+
+  private func step(_ delta: Int) {
+    let next = currentIndex + delta
+    guard paths.indices.contains(next) else { return }
+    currentIndex = next
+  }
+
+  /// 主窗口尺寸的 90%（拿不到窗口时用屏幕可见区域的 85%），最小 1000×700（与 ImageViewerSheet 一致）。
+  private static func computeSheetSize() -> CGSize {
+    let raw: CGSize
+    if let win = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && !$0.isSheet && $0.canBecomeMain }) {
+      raw = CGSize(width: win.frame.width * 0.9, height: win.frame.height * 0.9)
+    } else if let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.size {
+      raw = CGSize(width: visible.width * 0.85, height: visible.height * 0.85)
+    } else {
+      raw = CGSize(width: 1000, height: 700)
+    }
+    return CGSize(width: max(1000, round(raw.width)), height: max(700, round(raw.height)))
+  }
+}
+
+private struct ModelViewerArrowButton: View {
+  let symbol: String
+  let help: String
+  let disabled: Bool
+  let action: () -> Void
+  @State private var hover = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: symbol)
+        .font(.system(size: 16, weight: .semibold))
+        .foregroundStyle(disabled ? .tertiary : .primary)
+        .frame(width: 38, height: 38)
+        .background(
+          Circle()
+            .fill(DS.elevated.opacity(disabled ? 0.35 : (hover ? 0.94 : 0.76)))
+        )
+        .overlay(
+          Circle()
+            .strokeBorder(DS.borderStrong.opacity(disabled ? 0.4 : 0.9), lineWidth: 1)
+        )
+        .shadow(color: DS.shadow, radius: disabled ? 0 : 8, y: 2)
+    }
+    .buttonStyle(.plain)
+    .disabled(disabled)
+    .help(help)
+    .onHover { on in
+      withAnimation(.easeOut(duration: 0.12)) { hover = on }
     }
   }
 }
 
 struct ModelPreviewView: View {
   var path: String
+  var initialYaw: Float? = nil
 
   @Environment(\.colorScheme) private var scheme
   @State private var controller = ModelPreviewController()
@@ -696,7 +896,13 @@ struct ModelPreviewView: View {
       }
     }
     .task(id: path) {
-      await controller.runLoop(path: path)
+      await controller.runLoop(path: path, initialYaw: initialYaw)
+    }
+    .onChange(of: initialYaw) { _, nextYaw in
+      guard let nextYaw, var orbit = controller.orbitState else { return }
+      orbit.yaw = nextYaw
+      controller.orbitState = orbit
+      controller.visibilityVersion &+= 1
     }
     .onDisappear {
       // 关掉预览时立即释放场景与节点内存
@@ -859,7 +1065,10 @@ private struct GLBSceneCanvas: NSViewRepresentable {
         view.needsDisplay = true
       }
       if let cam = c.cameraNode {
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
         orbit.apply(to: cam)
+        SCNTransaction.commit()
       }
     }
   }

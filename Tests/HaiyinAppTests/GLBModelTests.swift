@@ -1028,7 +1028,7 @@ final class GLBModelTests: XCTestCase {
     view.pointOfView = nil
   }
 
-  /// 核实 3：复制 novice.glb 到临时目录 -> 截断写一半保帧不崩 -> 写回完整另一模型自动刷新且视角不变
+  /// 核实 3：模型写入临时目录 -> 截断写一半保帧不崩 -> 写回完整另一模型自动刷新且视角不变
   @MainActor
   func testHotReloadTruncationPreservesFrameAndOrbit() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("haiyin-hotreload-\(UUID().uuidString)")
@@ -1036,11 +1036,7 @@ final class GLBModelTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
     let liveURL = tmpDir.appendingPathComponent("live.glb")
-    let refNovice = "/Users/luotao/.haiyin/projects/haiyin/refs/T209/novice.glb"
-    let usingRealNovice = FileManager.default.fileExists(atPath: refNovice)
-    let initialData: Data = usingRealNovice
-      ? try Data(contentsOf: URL(fileURLWithPath: refNovice))
-      : try makeColoredPyramidGLB()
+    let initialData = try makeColoredPyramidGLB()
     try initialData.write(to: liveURL)
 
     let controller = ModelPreviewController()
@@ -1056,9 +1052,7 @@ final class GLBModelTests: XCTestCase {
     }
     let firstDoc = try XCTUnwrap(controller.document, "首次加载模型失败")
     let firstVersion = controller.sceneVersion
-    if usingRealNovice {
-      XCTAssertEqual(firstDoc.parts.map(\.name), ["novice_far", "novice_near"])
-    }
+    XCTAssertEqual(firstDoc.parts.map(\.name), ["pyramid"])
 
     // 2. 调整用户视角（模拟拖动+缩放后的自定义相机）
     var customOrbit = try XCTUnwrap(controller.orbitState)
@@ -1076,8 +1070,8 @@ final class GLBModelTests: XCTestCase {
     view.pointOfView = cam1
     let imgBeforeReload = view.snapshot()
 
-    // 3. 截断写一半：写入前 512 字节并推进修改时间
-    try initialData.prefix(512).write(to: liveURL)
+    // 3. 截断写一半：写入前一半字节并推进修改时间
+    try initialData.prefix(initialData.count / 2).write(to: liveURL)
     try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(2)], ofItemAtPath: liveURL.path)
 
     // 等待超过 3 次重试周期，验证不崩溃、仍保留上一次模型且不覆盖成错误页、视角未变
@@ -1116,6 +1110,99 @@ final class GLBModelTests: XCTestCase {
 
     view.scene = nil
     view.pointOfView = nil
+  }
+
+  /// 核实 4：多 GLB 弹窗请求定位与切换模型后视角重置
+  @MainActor
+  func testModelViewerRequestMultiModelSwitchResetsOrbit() async throws {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("haiyin-multi-glb-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let m1 = tmpDir.appendingPathComponent("one.glb").path
+    let m2 = tmpDir.appendingPathComponent("two.glb").path
+    try makeColoredPyramidGLB().write(to: URL(fileURLWithPath: m1))
+    try makeQuadGLB(material: ["pbrMetallicRoughness": ["baseColorFactor": [0, 1, 0, 1]]]).write(to: URL(fileURLWithPath: m2))
+
+    let req = ModelViewerRequest.open(m2, in: [m1, m2])
+    XCTAssertEqual(req.paths, [m1, m2])
+    XCTAssertEqual(req.index, 1)
+
+    let solo = ModelViewerRequest.open(m1, in: [m2])
+    XCTAssertEqual(solo.paths, [m1])
+    XCTAssertEqual(solo.index, 0)
+
+    // 先加载模型 1 并转动视角，再切换到模型 2（非 reload），视角应重置为模型 2 的默认视角
+    let controller = ModelPreviewController()
+    await controller.performLoad(path: m1, signature: GLBFileSignature.read(path: m1), isReload: false)
+    var rotated = try XCTUnwrap(controller.orbitState)
+    rotated.yaw += 1.4
+    rotated.pitch -= 0.4
+    controller.orbitState = rotated
+
+    await controller.performLoad(path: m2, signature: GLBFileSignature.read(path: m2), isReload: false)
+    let resetOrbit = try XCTUnwrap(controller.orbitState)
+    XCTAssertEqual(resetOrbit.yaw, OrbitCameraState.defaultYaw, accuracy: 1e-4, "切换模型后水平视角应重置")
+    XCTAssertEqual(resetOrbit.pitch, OrbitCameraState.defaultPitch, accuracy: 1e-4, "切换模型后俯仰角应重置")
+    XCTAssertEqual(controller.document?.parts.map(\.name), ["quad"])
+  }
+
+  /// 核实 5：反复开关模型弹窗 5 次不崩，且每次关掉后场景与节点内存真正释放
+  @MainActor
+  func testRepeatedPopupOpenCloseFiveTimesReleasesScene() async throws {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("haiyin-popup-cycle-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let path = tmpDir.appendingPathComponent("cycle.glb").path
+    try makeColoredPyramidGLB().write(to: URL(fileURLWithPath: path))
+
+    for round in 1...5 {
+      weak var weakScene: SCNScene?
+      weak var weakRootNode: SCNNode?
+
+      do {
+        let controller = ModelPreviewController()
+        await controller.performLoad(path: path, signature: GLBFileSignature.read(path: path), isReload: false)
+        let doc = try XCTUnwrap(controller.document, "第 \(round) 次打开弹窗加载失败")
+        let orbit = try XCTUnwrap(controller.orbitState)
+
+        autoreleasepool {
+          let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 220),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+          )
+          let view = GLBInteractiveSCNView(frame: NSRect(x: 0, y: 0, width: 220, height: 220), options: nil)
+          view.rendersContinuously = false
+          view.isPlaying = false
+          let (scene, camNode) = GLBSceneStage.makeScene(modelRoot: doc.rootNode, isDark: round % 2 == 0)
+          orbit.apply(to: camNode)
+          view.scene = scene
+          view.pointOfView = camNode
+          win.contentView = view
+          win.layoutIfNeeded()
+          _ = view.snapshot()
+
+          weakScene = scene
+          weakRootNode = doc.rootNode
+
+          // 模拟关闭弹窗：onDisappear 释放控制器 + dismantleNSView 断开 SCNView 引用
+          view.onOrbitChange = nil
+          view.onResetOrbit = nil
+          view.pointOfView = nil
+          view.scene = nil
+          win.contentView = nil
+        }
+        controller.releaseScene()
+      }
+
+      // 给 autorelease 池与主线程一拍回收 SCNScene
+      try await Task.sleep(for: .milliseconds(20))
+      XCTAssertNil(weakRootNode, "第 \(round) 次关闭弹窗后 GLB 根节点应被释放")
+      XCTAssertNil(weakScene, "第 \(round) 次关闭弹窗后 SCNScene 应被释放")
+    }
   }
 }
 
@@ -1170,7 +1257,7 @@ final class ModelMessageExtractionTests: XCTestCase {
       SessionPaths.normalize(relBlend.path),
     ])
 
-    // PreviewTarget 只把 .glb 映射到 .model，.blend 不做右侧预览
+    // PreviewTarget 只把 .glb 映射到 .model，.blend 不做内置弹窗预览
     XCTAssertEqual(PreviewTarget.from(path: absGLB.path), .model(SessionPaths.normalize(absGLB.path)))
     XCTAssertEqual(PreviewTarget.from(path: "assets/hero.blend", baseDirs: [tmp.path]), nil)
     XCTAssertEqual(PreviewTarget.from(url: URL(fileURLWithPath: absGLB.path)), .model(SessionPaths.normalize(absGLB.path)))

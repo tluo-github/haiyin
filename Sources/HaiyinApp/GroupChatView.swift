@@ -74,6 +74,8 @@ struct GroupChatView: View {
   @State private var preview: PreviewTarget?
   /// 点击图片时弹出的通用大图查看器
   @State private var imageViewer: ImageViewerRequest?
+  /// 点击 3D 模型（.glb）时弹出的通用模型查看器
+  @State private var modelViewer: ModelViewerRequest?
   /// 右栏看的会话是否切到了成员信息卡（点工人头像先滑出他的会话，顶上按钮再切信息卡）
   @State private var sideShowsCard = false
   /// 右侧滑出的会话栏宽度（拖过记住）
@@ -126,6 +128,7 @@ struct GroupChatView: View {
       sideShowsCard = false
       preview = nil
       imageViewer = nil
+      modelViewer = nil
       highlightedMessageId = nil
       settleTask?.cancel()
       scrollPinBox.state.resetForNewConversation()
@@ -141,6 +144,11 @@ struct GroupChatView: View {
         imageViewer = nil
       }
     }
+    .sheet(item: $modelViewer) { req in
+      ModelViewerSheet(paths: req.paths, index: req.index) {
+        modelViewer = nil
+      }
+    }
     .onChange(of: loadedThreadId) { _, _ in
       consumePendingJump()
     }
@@ -153,10 +161,12 @@ struct GroupChatView: View {
 
   private func openPreview(_ target: PreviewTarget) {
     switch target {
-    case .markdown, .model:
+    case .markdown:
       preview = target
     case .image(let path):
       imageViewer = ImageViewerRequest(paths: [path], index: 0)
+    case .model(let path):
+      modelViewer = ModelViewerRequest(paths: [path], index: 0)
     }
   }
 

@@ -318,6 +318,7 @@ struct ProjectDocsSheet: View {
   @State private var taskSpecsExpanded = false
   @State private var selectedTarget: PreviewTarget?
   @State private var imageViewer: ImageViewerRequest?
+  @State private var modelViewer: ModelViewerRequest?
 
   private var displayTitle: String {
     if let title, !title.isEmpty { return title }
@@ -353,6 +354,11 @@ struct ProjectDocsSheet: View {
     .sheet(item: $imageViewer) { req in
       ImageViewerSheet(paths: req.paths, index: req.index) {
         imageViewer = nil
+      }
+    }
+    .sheet(item: $modelViewer) { req in
+      ModelViewerSheet(paths: req.paths, index: req.index) {
+        modelViewer = nil
       }
     }
     .task(id: repoRoot) {
@@ -456,10 +462,12 @@ struct ProjectDocsSheet: View {
         showCloseButton: false,
         onSelect: { next in
           switch next {
-          case .markdown, .model:
+          case .markdown:
             selectedTarget = next
           case .image(let path):
             imageViewer = ImageViewerRequest(paths: [path], index: 0)
+          case .model(let path):
+            modelViewer = ModelViewerRequest(paths: [path], index: 0)
           }
         },
         onClose: { dismiss() }
