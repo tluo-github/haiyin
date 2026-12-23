@@ -815,6 +815,8 @@ struct TimelineItem: Identifiable, Hashable {
   var isLatestThinking = false
   /// 是否来自 Claude 中途插话（attachment/queued_command），用于同内容普通 user 去重
   var fromQueuedCommand = false
+  /// 该条目在会话 JSONL 文件中的起始行字节偏移（OpenCode SQLite 为 nil），用于缓存裁剪时同步推进 Page.start
+  var byteOffset: UInt64? = nil
 }
 
 /// 会话中出现或产出的 Markdown 文档
@@ -893,6 +895,32 @@ enum SessionReader {
         items[lastTools].isLatestTools = true
       }
       end = delta.end
+    }
+
+    /// 缓存时间线过长时只保留尾部最近一段，并把 `start` 同步推进到新首条消息的行首字节偏移，保证切回后仍可继续上翻。
+    func trimmedToTail(maxItems: Int) -> Page {
+      guard maxItems > 0, items.count > maxItems else { return self }
+      let target = items.count - maxItems
+      func isValidCut(_ idx: Int) -> Bool {
+        guard idx > 0, idx < items.count,
+              let off = items[idx].byteOffset,
+              off > start, off <= end else { return false }
+        // 不在同一行 JSONL 产出的多条消息中间切开，避免上翻时遗漏同行前半段
+        return items[idx - 1].byteOffset != off
+      }
+      var cut: Int?
+      for idx in target..<items.count where isValidCut(idx) {
+        cut = idx
+        break
+      }
+      if cut == nil {
+        for idx in stride(from: target - 1, through: 1, by: -1) where isValidCut(idx) {
+          cut = idx
+          break
+        }
+      }
+      guard let cut, let newStart = items[cut].byteOffset else { return self }
+      return Page(start: newStart, end: end, items: Array(items[cut...]))
     }
   }
 
@@ -1044,16 +1072,26 @@ enum SessionReader {
       let tail = data.lastIndex(of: 10).map { $0 + 1 } ?? 0
       if FileTail.json(String(decoding: data[tail...], as: UTF8.self)) == nil { length = tail }
     }
-    let lines = data.prefix(length).split(separator: 10).map { String(decoding: $0, as: UTF8.self) }
-    let items = parse(session, baseDir: baseDir, lines: lines, last: last)
+    var offsetLines: [(offset: UInt64, text: String)] = []
+    var cursor = 0
+    while cursor < length {
+      let lineEnd = data[cursor..<length].firstIndex(of: 10) ?? length
+      if lineEnd > cursor {
+        let line = String(decoding: data[cursor..<lineEnd], as: UTF8.self)
+        offsetLines.append((start + UInt64(cursor), line))
+      }
+      cursor = lineEnd + 1
+    }
+    let items = parse(session, baseDir: baseDir, lines: offsetLines, last: last)
     return Page(start: start, end: start + UInt64(length), items: items)
   }
 
-  private static func parse(_ s: SessionRef, baseDir: String, lines: [String],
+  private static func parse(_ s: SessionRef, baseDir: String, lines: [(offset: UInt64, text: String)],
                             last: TimelineItem?) -> [TimelineItem] {
     var items = last.map { [$0] } ?? []
     var toolSteps: [ToolStep] = []
     var toolDate: Date?
+    var toolOffset: UInt64?
     var toolOutputTokens = 0
     var orphanOutputTokens = 0
     var pendingAgyIndices: [Int] = []
@@ -1062,6 +1100,7 @@ enum SessionReader {
       let previous = items.removeLast()
       toolSteps = previous.tools
       toolDate = previous.date
+      toolOffset = previous.byteOffset
       toolOutputTokens = previous.outputTokens
       for (idx, st) in toolSteps.enumerated() {
         if let cid = st.callId, !cid.isEmpty { activeCallIndex[cid] = idx }
@@ -1089,10 +1128,12 @@ enum SessionReader {
         date: toolDate,
         count: toolSteps.count,
         tools: toolSteps,
-        outputTokens: tokens
+        outputTokens: tokens,
+        byteOffset: toolOffset
       ))
       toolSteps = []
       toolDate = nil
+      toolOffset = nil
       toolOutputTokens = 0
       orphanOutputTokens = 0
       pendingAgyIndices = []
@@ -1109,6 +1150,8 @@ enum SessionReader {
         orphanOutputTokens += tokens
       }
     }
+
+    var currentLineOffset: UInt64?
 
     @discardableResult
     func add(_ role: TimelineItem.Role, _ text: String, _ date: Date?, images: [String] = [],
@@ -1151,7 +1194,8 @@ enum SessionReader {
           images: imgs,
           docs: docs,
           outputTokens: addedTokens,
-          fromQueuedCommand: fromQueuedCommand
+          fromQueuedCommand: fromQueuedCommand,
+          byteOffset: currentLineOffset
         ))
       }
       return true
@@ -1213,6 +1257,7 @@ enum SessionReader {
       ))
       if let callId, !callId.isEmpty { activeCallIndex[callId] = index }
       if toolDate == nil { toolDate = date }
+      if toolOffset == nil { toolOffset = currentLineOffset }
       return index
     }
 
@@ -1234,7 +1279,8 @@ enum SessionReader {
 
     switch s.tool {
     case "agy":
-      for line in lines {
+      for (offset, line) in lines {
+        currentLineOffset = offset
         guard let o = FileTail.json(line) else { continue }
         switch o["type"] as? String {
         case "USER_INPUT":
@@ -1282,7 +1328,8 @@ enum SessionReader {
       }
 
     case "codex":
-      for line in lines {
+      for (offset, line) in lines {
+        currentLineOffset = offset
         guard let o = FileTail.json(line), (o["type"] as? String) == "response_item",
               let p = o["payload"] as? [String: Any] else { continue }
         switch p["type"] as? String {
@@ -1321,7 +1368,8 @@ enum SessionReader {
       }
 
     default: // Claude Code
-      for line in lines {
+      for (offset, line) in lines {
+        currentLineOffset = offset
         if line.contains("\"queued_command\""),
            let o = FileTail.json(line),
            (o["type"] as? String) == "attachment" {
