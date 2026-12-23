@@ -401,8 +401,9 @@ final class PreparedWorkspaces {
       docsDir + "/global",
     ].map { ($0 as NSString).standardizingPath }
 
-    self.entries = workspaces.map { ws in
+    self.entries = workspaces.compactMap { ws -> Entry? in
       let np = fastNorm(ws.path)
+      guard !np.isEmpty else { return nil }
       let folder = URL(fileURLWithPath: np).lastPathComponent
       let mainNorm = WorktreeManager.normalize(np)
       return Entry(name: ws.name, normPath: np, folderName: folder, mainNorm: mainNorm)
@@ -461,6 +462,7 @@ final class PreparedWorkspaces {
     let result: String? = {
       let curFolder = URL(fileURLWithPath: norm).lastPathComponent
       for ws in entries {
+        guard !ws.normPath.isEmpty else { continue }
         if ws.normPath == "/" ? norm.hasPrefix("/") : (norm == ws.normPath || norm.hasPrefix(ws.normPath + "/")) {
           return ws.name
         }
@@ -470,7 +472,7 @@ final class PreparedWorkspaces {
       }
       if let loc = resolveMainRepo(for: norm), loc.isLinkedWorktree {
         let mainNorm = WorktreeManager.normalize(loc.mainRoot)
-        if let ws = entries.first(where: { $0.mainNorm == mainNorm }) {
+        if !mainNorm.isEmpty, let ws = entries.first(where: { !$0.mainNorm.isEmpty && $0.mainNorm == mainNorm }) {
           return ws.name
         }
         if !onlyConfiguredWorkspaces { return loc.project }
@@ -571,6 +573,8 @@ actor CollabLoader {
   private var boards: [String: TodoBoard] = [:]
   private var statsCache: [String: (Date?, SessionStats)] = [:]
   private var stepsCache: [String: (Date?, AgentStepPlan?)] = [:]
+  /// 每个在线会话上次执行深扫（deepScan: true）的 uptime，避免大文件频繁追加时每 5 秒全量深扫
+  private var stepsDeepScanAt: [String: TimeInterval] = [:]
   /// 会话文件创建时间：每个文件只 stat 一次
   private var createdCache: [String: Date] = [:]
 
@@ -778,7 +782,19 @@ actor CollabLoader {
       if let cached = stepsCache[file], cached.0 == mod {
         computedSteps = cached.1
       } else {
-        computedSteps = SessionStepParser.plan(tool: p.tool, file: file, deepScan: true)
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let lastDeep = stepsDeepScanAt[file]
+        if lastDeep == nil {
+          computedSteps = SessionStepParser.plan(tool: p.tool, file: file, deepScan: true)
+          stepsDeepScanAt[file] = nowUptime
+        } else if let fast = SessionStepParser.plan(tool: p.tool, file: file, deepScan: false) {
+          computedSteps = fast
+        } else if nowUptime - lastDeep! >= 30 {
+          computedSteps = SessionStepParser.plan(tool: p.tool, file: file, deepScan: true)
+          stepsDeepScanAt[file] = nowUptime
+        } else {
+          computedSteps = stepsCache[file]?.1
+        }
         stepsCache[file] = (mod, computedSteps)
       }
       updated[file] = EnrichedSession(modified: mod, stats: computedStats, steps: computedSteps)

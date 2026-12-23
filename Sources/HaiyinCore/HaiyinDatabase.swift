@@ -203,6 +203,9 @@ public final class HaiyinDatabase: @unchecked Sendable {
   private let lock = NSLock()
   private var db: OpaquePointer?
   private var localWriteCounter: Int64 = 0
+  /// 缓存最近一次 `chatsChangeStamp()`：全库无任何写入时直接 O(1) 短路返回
+  private var lastDbStampForChats: String = ""
+  private var lastChatsStamp: String = ""
 
   static let currentSchemaVersion = "6"
 
@@ -502,6 +505,10 @@ public final class HaiyinDatabase: @unchecked Sendable {
   public func changeStamp() -> String {
     lock.lock()
     defer { lock.unlock() }
+    return changeStampLocked()
+  }
+
+  private func changeStampLocked() -> String {
     var dataVer: Int64 = 0
     if let stmt = try? prepareLocked("PRAGMA data_version;") {
       if sqlite3_step(stmt) == SQLITE_ROW {
@@ -512,24 +519,94 @@ public final class HaiyinDatabase: @unchecked Sendable {
     return "\(dataVer):\(localWriteCounter)"
   }
 
-  /// 仅反映 `members` 表变更的轻量指纹（供群聊轮询使用，避免 mq / events 等高频写入误触发重读）
+  /// 对单条 SELECT 查询的结果做 64-bit FNV-1a 内容哈希（直接扫 SQLite C 字节缓冲区，零 String 分配）
+  private func hashQueryLocked(_ sql: String, columnCount: Int32) -> (rows: Int, hash: UInt64) {
+    guard let stmt = try? prepareLocked(sql) else { return (0, 0) }
+    defer { sqlite3_finalize(stmt) }
+    var h: UInt64 = 14_695_981_039_346_656_037
+    let prime: UInt64 = 1_099_511_628_211
+    var rowCount = 0
+    while sqlite3_step(stmt) == SQLITE_ROW {
+      rowCount += 1
+      for col in 0..<columnCount {
+        let colType = sqlite3_column_type(stmt, col)
+        h ^= UInt64(colType)
+        h &*= prime
+        switch colType {
+        case SQLITE_NULL:
+          break
+        case SQLITE_INTEGER:
+          let v = UInt64(bitPattern: sqlite3_column_int64(stmt, col))
+          h ^= v
+          h &*= prime
+        default:
+          let len = Int(sqlite3_column_bytes(stmt, col))
+          h ^= UInt64(len)
+          h &*= prime
+          if len > 0, let ptr = sqlite3_column_text(stmt, col) {
+            for i in 0..<len {
+              h ^= UInt64(ptr[i])
+              h &*= prime
+            }
+          }
+        }
+        h ^= 0x1f
+        h &*= prime
+      }
+      h ^= 0x1e
+      h &*= prime
+    }
+    return (rowCount, h)
+  }
+
+  /// 仅反映 `members` 表内容的精确指纹（按全列内容哈希，等长修改或未改 updated_at 也能立即感知）
   public func membersChangeStamp() -> String {
     lock.lock()
     defer { lock.unlock() }
-    guard let stmt = try? prepareLocked("""
-      SELECT COUNT(*),
-             COALESCE(MAX(updated_at), ''),
-             COALESCE(SUM(length(id) + length(name) + length(role) + length(COALESCE(project, '')) + length(COALESCE(task, ''))), 0)
-      FROM members;
-      """) else {
-      return ""
+    let r = hashQueryLocked("""
+      SELECT id, sort_order, name, tool, session_id, session_file, conversation_id,
+             path, project, task, role, account, model, port, updated_at, auto_named
+      FROM members
+      ORDER BY sort_order ASC, id ASC;
+      """, columnCount: 16)
+    return "\(r.rows):\(String(r.hash, radix: 16))"
+  }
+
+  /// 供群聊轮询使用的数据库指纹：覆盖 `members`、`chat_rooms`、`chat_messages`、`asks` 四张表的真实内容；
+  /// `mq` / `events` 等其他表写入不会改变此指纹；全库无任何写入时通过 `changeStampLocked()` 直接短路返回缓存。
+  public func chatsChangeStamp() -> String {
+    lock.lock()
+    defer { lock.unlock() }
+    let dbStamp = changeStampLocked()
+    if !lastChatsStamp.isEmpty && dbStamp == lastDbStampForChats {
+      return lastChatsStamp
     }
-    defer { sqlite3_finalize(stmt) }
-    guard sqlite3_step(stmt) == SQLITE_ROW else { return "" }
-    let count = sqlite3_column_int64(stmt, 0)
-    let maxUpdated = columnString(stmt, index: 1) ?? ""
-    let checksum = sqlite3_column_int64(stmt, 2)
-    return "\(count):\(maxUpdated):\(checksum)"
+    let m = hashQueryLocked("""
+      SELECT id, sort_order, name, tool, session_id, session_file, conversation_id,
+             path, project, task, role, account, model, port, updated_at, auto_named
+      FROM members
+      ORDER BY sort_order ASC, id ASC;
+      """, columnCount: 16)
+    let r = hashQueryLocked("""
+      SELECT room, kind, meta_json, updated_at
+      FROM chat_rooms
+      ORDER BY room ASC, kind ASC;
+      """, columnCount: 4)
+    let msg = hashQueryLocked("""
+      SELECT room, kind, seq, ts, message_json, body_text
+      FROM chat_messages
+      ORDER BY room ASC, kind ASC, seq ASC;
+      """, columnCount: 6)
+    let a = hashQueryLocked("""
+      SELECT id, project, task, asker, created_at, question, options_json, images_json,
+             multi, status, answer, resolved_at
+      FROM asks
+      ORDER BY id ASC;
+      """, columnCount: 12)
+    let stamp = "m=\(m.rows):\(String(m.hash, radix: 16))|r=\(r.rows):\(String(r.hash, radix: 16))|c=\(msg.rows):\(String(msg.hash, radix: 16))|a=\(a.rows):\(String(a.hash, radix: 16))"
+    lastDbStampForChats = dbStamp
+    lastChatsStamp = stamp
+    return stamp
   }
 
   // MARK: - 日期工具

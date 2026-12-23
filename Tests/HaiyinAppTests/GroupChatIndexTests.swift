@@ -216,4 +216,186 @@ final class GroupChatIndexTests: XCTestCase {
     // 保留目录不当作项目
     XCTAssertEqual(prepared.projectName(of: confReserved, among: [confReserved]), "")
   }
+
+  /// 验证空路径工作区绝不会误匹配任何会话（回归：normPath 为空时 "" + "/" 恒匹配前缀的缺陷）
+  func testEmptyPathWorkspaceNeverMatchesAnySession() {
+    let workspaces = [
+      HaiyinProject(name: "broken-empty", path: "", note: nil, icon: nil, color: nil, pinned: false),
+      HaiyinProject(name: "broken-space", path: "   ", note: nil, icon: nil, color: nil, pinned: false),
+      HaiyinProject(name: "haiyin", path: "~/Code/haiyin", note: nil, icon: nil, color: nil, pinned: false),
+    ]
+    let prepared = PreparedWorkspaces(workspaces: workspaces)
+    // 不在任何合法工作区下的路径必须返回 nil，不能被空路径工作区吸走
+    XCTAssertNil(prepared.autoProject(path: "/tmp/unrelated-session", knownDesc: [], onlyConfiguredWorkspaces: true))
+    XCTAssertNil(prepared.autoProject(path: "~/Desktop/notes", knownDesc: [], onlyConfiguredWorkspaces: true))
+    XCTAssertNil(prepared.autoProject(path: "", knownDesc: [], onlyConfiguredWorkspaces: true))
+    // 合法工作区仍正常匹配
+    XCTAssertEqual(prepared.autoProject(path: "~/Code/haiyin/Sources", knownDesc: [], onlyConfiguredWorkspaces: true), "haiyin")
+
+    let conf = AgentConf(id: "misc-1", tool: "claude", role: "worker", path: "/tmp/unrelated-session")
+    XCTAssertNotEqual(prepared.projectName(of: conf, among: [conf]), "broken-empty")
+    XCTAssertNotEqual(prepared.projectName(of: conf, among: [conf]), "broken-space")
+  }
+
+  /// 验证群聊刷新指纹：
+  /// 1) 只写库的新消息、改消息内容（含等长）、改群 meta、关闭拍板、成员等长改动（不改 updatedAt）都会触发指纹变化；
+  /// 2) 写 events 表和写 mq 日志均不触发指纹变化。
+  func testChatsSignatureTracksDbOnlyMutationsAndIgnoresEventsAndMQ() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("haiyin-t204-sig-\(UUID().uuidString)")
+      .path
+    try FileManager.default.createDirectory(atPath: tmpDir, withIntermediateDirectories: true)
+    let prevBase = ProcessInfo.processInfo.environment["HAIYIN_BASE_DIR"]
+    setenv("HAIYIN_BASE_DIR", tmpDir, 1)
+    HaiyinDatabase.resetConnections()
+    defer {
+      HaiyinDatabase.resetConnections()
+      if let prevBase {
+        setenv("HAIYIN_BASE_DIR", prevBase, 1)
+      } else {
+        unsetenv("HAIYIN_BASE_DIR")
+      }
+      try? FileManager.default.removeItem(atPath: tmpDir)
+    }
+
+    // 准备真实运行态已存在的 mq 目录，避免首次 mkdir 修改 tmpDir 根目录 mtime
+    let mqDir = tmpDir + "/mq"
+    try FileManager.default.createDirectory(atPath: mqDir, withIntermediateDirectories: true)
+    let db = try HaiyinDatabase.shared()
+    let sig0 = ChatThreadsModel.computeChatsSignature()
+
+    // 1. 只写库的新群与新消息
+    let meta = ChatMeta(
+      room: "ai",
+      kind: .group,
+      topic: "AI 群",
+      creator: "brain",
+      members: ["brain"],
+      workspace: nil,
+      project: nil,
+      memberProjects: nil,
+      createdAt: "2026-12-23T13:00:00+08:00",
+      updatedAt: "2026-12-23T13:00:00+08:00"
+    )
+    try db.upsertChatRoom(meta)
+    let sigAfterRoom = ChatThreadsModel.computeChatsSignature()
+    XCTAssertNotEqual(sigAfterRoom, sig0)
+
+    var msg = ChatMessage(
+      seq: 1,
+      ts: "2026-12-23T13:01:00+08:00",
+      from: "agy-t204",
+      to: ["brain"],
+      text: "hello-aaaa",
+      file: nil,
+      delivered: false,
+      error: nil,
+      project: "haiyin",
+      inbox: nil,
+      mentions: ["brain"]
+    )
+    try db.insertChatMessage(room: "ai", kind: .group, message: msg)
+    let sigAfterInsert = ChatThreadsModel.computeChatsSignature()
+    XCTAssertNotEqual(sigAfterInsert, sigAfterRoom)
+
+    // 2. 只写库 UPDATE chat_messages（等长文本替换 + 改 delivered）
+    msg.text = "hello-bbbb"
+    msg.delivered = true
+    try db.updateChatMessage(room: "ai", kind: .group, message: msg)
+    let sigAfterUpdate = ChatThreadsModel.computeChatsSignature()
+    XCTAssertNotEqual(sigAfterUpdate, sigAfterInsert)
+
+    // 3. 只写库新增拍板并关闭拍板（对应 AskStore.resolve(closeOnly: true)）
+    let askOpen = HaiyinAsk(
+      id: "ask-1",
+      project: "haiyin",
+      task: "T204",
+      asker: "brain",
+      createdAt: "2026-12-23T13:02:00+08:00",
+      question: "确认方案？",
+      options: ["A", "B"],
+      images: [],
+      multi: false,
+      status: .open,
+      answer: nil,
+      resolvedAt: nil
+    )
+    try db.upsertAsk(askOpen)
+    let sigAfterAskOpen = ChatThreadsModel.computeChatsSignature()
+    XCTAssertNotEqual(sigAfterAskOpen, sigAfterUpdate)
+
+    let askClosed = HaiyinAsk(
+      id: "ask-1",
+      project: "haiyin",
+      task: "T204",
+      asker: "brain",
+      createdAt: "2026-12-23T13:02:00+08:00",
+      question: "确认方案？",
+      options: ["A", "B"],
+      images: [],
+      multi: false,
+      status: .closed,
+      answer: nil,
+      resolvedAt: "2026-12-23T13:03:00+08:00"
+    )
+    try db.upsertAsk(askClosed)
+    let sigAfterAskClose = ChatThreadsModel.computeChatsSignature()
+    XCTAssertNotEqual(sigAfterAskClose, sigAfterAskOpen)
+
+    // 4. 成员等长改动（T203 -> T204）且 updatedAt 故意不变，指纹也必须变
+    let fixedTime = "2026-12-23T13:04:00+08:00"
+    let m1 = MemberRecord(
+      id: "worker-1",
+      name: "工人1",
+      tool: .agy,
+      path: "/tmp/w1",
+      project: "haiyin",
+      task: "T203",
+      role: .worker,
+      updatedAt: fixedTime
+    )
+    try db.saveMembers([m1])
+    let sigMember1 = ChatThreadsModel.computeChatsSignature()
+    let memStamp1 = db.membersChangeStamp()
+
+    var m2 = m1
+    m2.task = "T204" // 与 T203 等长，updatedAt 不变
+    try db.saveMembers([m2])
+    let sigMember2 = ChatThreadsModel.computeChatsSignature()
+    let memStamp2 = db.membersChangeStamp()
+    let dbStampAfterMember2 = db.chatsChangeStamp()
+    XCTAssertNotEqual(memStamp2, memStamp1)
+    XCTAssertNotEqual(sigMember2, sigMember1)
+
+    // 5. 写 events 表（全库 changeStamp 会变，但群聊指纹必须不变）
+    let dbStampBeforeEvent = db.changeStamp()
+    _ = try db.appendEvent(HaiyinEventRecord(
+      ts: "2026-12-23T13:05:00+08:00",
+      kind: "note",
+      project: "haiyin",
+      task: "T204",
+      agent: "worker-1",
+      text: "无关事件"
+    ))
+    XCTAssertNotEqual(db.changeStamp(), dbStampBeforeEvent)
+    let sigAfterEvent = ChatThreadsModel.computeChatsSignature()
+    XCTAssertEqual(sigAfterEvent, sigMember2)
+
+    // 6. 写 MQ 日志，群聊指纹与库指纹均必须不变
+    let mq = MQStore(baseDir: mqDir)
+    _ = try mq.publish(
+      topic: MQStore.defaultTopic,
+      eventInput: MQEventInput(
+        kind: .mention,
+        from: "worker-1",
+        to: ["brain"],
+        project: "haiyin",
+        room: "ai",
+        summary: "测试 MQ 事件"
+      )
+    )
+    let sigAfterMQ = ChatThreadsModel.computeChatsSignature()
+    XCTAssertEqual(sigAfterMQ, sigMember2)
+    XCTAssertEqual(db.chatsChangeStamp(), dbStampAfterMember2)
+  }
 }

@@ -10,6 +10,7 @@ struct GroupChatView: View {
   @Environment(Haiyin.self) private var desk
   @Environment(Collab.self) private var collab
   @State private var configStore = ConfigStore.shared
+  @State private var presetStore = PresetStore.shared
 
   /// 群列表、成员登记、各群时间线都在共用数据源里（会话左栏也读它），这里不再自己读盘
   private var model: ChatThreadsModel { ChatThreadsModel.shared }
@@ -108,6 +109,9 @@ struct GroupChatView: View {
       rebuildDerived()
     }
     .onChange(of: configStore.config.workspaces) { _, _ in
+      rebuildDerived()
+    }
+    .onChange(of: presetStore.presets) { _, _ in
       rebuildDerived()
     }
     .task {

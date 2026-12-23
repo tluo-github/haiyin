@@ -402,7 +402,7 @@ import SwiftUI
       stamp(readsDir + "/" + name)
     }
     if let db = try? HaiyinDatabase.shared() {
-      parts.append("members-db:\(db.membersChangeStamp())")
+      parts.append("chats-db:\(db.chatsChangeStamp())")
     } else if let m = HaiyinPaths.modifiedDate(of: HaiyinPaths.membersFile) {
       parts.append("members:\(Int64(m.timeIntervalSince1970 * 1000))")
     }
