@@ -4,7 +4,7 @@
 
 ## 开场
 1. 读本文件、项目 `docs/DECISIONS.md`、`TODO.md`。
-2. `haiyin who`；`tail -20 ~/.haiyin/events.jsonl`。
+2. `haiyin who`；`sqlite3 -readonly ~/.haiyin/haiyin.sqlite "select ts,kind,project,task,agent,substr(text,1,80) from events order by id desc limit 20"`。
 3. `git fetch origin`、`git worktree list`，清掉已合并的分支和副本。
 
 ## 只调度

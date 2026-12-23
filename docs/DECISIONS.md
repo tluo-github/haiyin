@@ -29,12 +29,12 @@
 
 ## 工具与收件
 
-- **技能与卡片**：技能是本体，本质是一个项目（任意目录，含 `SKILL.md` 和需要的脚本），用 `haiyin skill link` 或技能页「添加技能」登记；登记表 `~/Documents/海印/config/skills.json`（路径写成 `~/` 开头，随 `config/` 拷走，找不到的显示「未找到」），登记后软链进四家 AI（`~/.agents/skills`、`~/.claude/skills`、`~/.config/opencode/skills`）；大工程当工作区用。卡片是快捷入口，放 `config/cards/<分组>/`，可用 `skills` 字段包装技能，也可只是提示词。收件时卡片和技能都列。海印自带技能「海印技能编写」（`haiyin-skill`）讲清怎么写，`haiyin skill guide` / `check`；技能页有「做一个新技能」卡片，不绑定哪家 AI，当场选。没有源码也能做技能。
+- **技能与卡片**：技能是本体，本质是一个项目（任意目录，含 `SKILL.md` 和需要的脚本），用 `haiyin skill link` 或技能页「添加技能」登记；登记在 `~/.haiyin/haiyin.sqlite` 的 `skills` 表（路径写成 `~/` 开头，随数据库导出带走，找不到的显示「未找到」），登记后软链进四家 AI（`~/.agents/skills`、`~/.claude/skills`、`~/.config/opencode/skills`）；大工程当工作区用。卡片是快捷入口，放 `config/cards/<分组>/`，可用 `skills` 字段包装技能，也可只是提示词。收件时卡片和技能都列。海印自带技能「海印技能编写」（`haiyin-skill`）讲清怎么写，`haiyin skill guide` / `check`；技能页有「做一个新技能」卡片，不绑定哪家 AI，当场选。没有源码也能做技能。
 - **收件**：外部 App 只把材料变成文件，调 `haiyin inbox` 交给海印（接口见 `docs/T52-inbox.md`）；材料留在原处不复制。`~/Documents/微信流` 是工作区「微信流」（代码仓库显示为「微信流（代码）」）。收件面板列出微信流工作区里已有的会话（同一聊天排前、默认选最近的）+「开新会话」；选已有会话时在线就投递、下线就恢复原会话再投递；只告诉 AI 新增的消息和附件。微信流不保留原始 zip、不交 zip。
 - **状态来源**：`haiyin start` 登记时状态即为 `created`，之后只认三家 AI CLI hooks 上报（统一入口 `haiyin hook`，记录在 `~/.haiyin/hooks/`）；不猜、不写兜底（不读屏幕、不做超时推断）。会话文件只用于进度条和 token。agy 开场投递的就绪与送达确认读 agy 自己的启动日志（`~/.gemini/antigravity-cli/log/`，按 pid 对应），不靠固定等待猜；粘贴没送达就重投同一份全文，不退回文件指针，最终失败明确报错。没有 background 状态，停下就是 done。
-- **通用本地 MQ（消息总线）**：群聊原文（`~/Documents/海印/`）与拍板原件（`asks/`）专心留档；所有需要唤醒或路由的事件（任意群里的 `@`、工人状态变化、站长拍板答复、系统告警）统一写入本机 `~/.haiyin/mq/` 的 `event` Topic（只增不改、文件锁+原子持久化、租约+显式 ack 保证不丢事件）。消费者按点名目标（具体 ID 或 `role:brain` / `brain:<项目>` 角色）过滤，不用按项目手动订阅，换大脑无缝接盘；用 `haiyin mq wait`（命中即退出唤醒）通吃 agy / Codex / Claude Code，`haiyin mq watch` 适配流式监听，工人正忙时入队并在空闲 `Stop` hook 自动补推。
+- **通用本地 MQ（消息总线）**：群聊原文（`~/.haiyin/`）与拍板原件（`asks/`）专心留档；所有需要唤醒或路由的事件（任意群里的 `@`、工人状态变化、站长拍板答复、系统告警）统一写入本机 `~/.haiyin/mq/` 的 `event` Topic（只增不改、文件锁+原子持久化、租约+显式 ack 保证不丢事件）。消费者按点名目标（具体 ID 或 `role:brain` / `brain:<项目>` 角色）过滤，不用按项目手动订阅，换大脑无缝接盘；用 `haiyin mq wait`（命中即退出唤醒）通吃 agy / Codex / Claude Code，`haiyin mq watch` 适配流式监听，工人正忙时入队并在空闲 `Stop` hook 自动补推。
 - **本机翻译服务**：`haiyin serve` 常驻一个 Claude Code（Haiku 5.5），给截图原地翻译和 Chrome 插件「了义」共用；接口兼容 OpenAI，只监听 `127.0.0.1:19837`，必须带 Key，拒绝普通网页来源。默认关，在「设置 → 通用」打开；后端可手动切到 agy（neon-high，较慢），额度用完只报错提示、不自动切。只给站长自用，README 和引导页不宣传。agy 后端不给免批准权限。截图在服务不可用时退回系统翻译并标明来源。
-- **截图**：快捷键 `Control+Command+A` 由常驻进程 `海印截图.app` 处理，完成后只进剪贴板，点「下载」才存 `~/Downloads/`；AI 截图一律 `haiyin shot`，存 `~/Documents/海印/projects/<项目>/shots/<任务>/`。
+- **截图**：快捷键 `Control+Command+A` 由常驻进程 `海印截图.app` 处理，完成后只进剪贴板，点「下载」才存 `~/Downloads/`；AI 截图一律 `haiyin shot`，存 `~/.haiyin/projects/<项目>/shots/<任务>/`。
 
 ## 发版与协作流程
 
@@ -45,4 +45,4 @@
 - **验收**：不用验收员（站长已删「验收」预设，`QA.md` 可在守则页删掉；CLI 的 `--role qa` 暂留）。工人自测后在 `shots/<任务>/` 写 `验收清单.md`；大脑读文字、看 diff 判客观类，口味类交站长。
 - **改名（12-15）**：海印全面改名 haiyin（命令 `haiyin`、系统目录 `~/.haiyin/`、仓库 `~/Code/haiyin`）；后端 `~/Code/zongchi`（总持）；指月 → zhiyue、知量 → zhiliang（代码名全改，bundle id、域名 quotlet.com、老用户数据路径不改）。家族名都出《楞严经》。不背历史包袱：App 里不写兼容旧名的代码，一次性迁移用脚本，跑完删。
 - **账号与同步（12-15）**：海印**暂不接入账号**，先保持简单，App 照旧绝不联网。已讨论过的方向留作以后参考：账号用总持（与知量同一套）、本地不用数据库（文件为主）、先同步 config/ 再同步群聊与任务记录（只读）、跨电脑投递要开关默认关。
-- **动态角色与数据库迁移**：不写死角色，也不分「身份 / 预设」两层；统称「角色」，存于 `~/.haiyin/haiyin.sqlite` 的 `roles` 表（含英文 `id`、中文名、所属项目或全局、颜色、`isBrain` 标记、守则文件列表、默认提示词、适用工具），底层仅 `isBrain` 决定大脑置顶与 `role:brain` 路由。项目专属守则放在各自项目仓库的 `docs/rules/` 下，不混进 `~/Documents/海印/config/`。跨 Mac 迁移通过海印的数据库导出 / 导入功能完成。
+- **动态角色与数据库迁移**：不写死角色，也不分「身份 / 预设」两层；统称「角色」，存于 `~/.haiyin/haiyin.sqlite` 的 `roles` 表（含英文 `id`、中文名、所属项目或全局、颜色、`isBrain` 标记、守则文件列表、默认提示词、适用工具），底层仅 `isBrain` 决定大脑置顶与 `role:brain` 路由。项目专属守则放在各自项目仓库的 `docs/rules/` 下，不混进 `~/.haiyin/config/`。跨 Mac 迁移通过海印的数据库导出 / 导入功能完成。
