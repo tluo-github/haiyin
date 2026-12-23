@@ -580,6 +580,7 @@ public enum ShotInPlaceRenderer {
       )
       drawLayout(
         layout,
+        original: item.block.original,
         in: item.block.rect,
         weight: weight,
         color: item.foreground.cgColor,
@@ -591,28 +592,55 @@ public enum ShotInPlaceRenderer {
     return context.makeImage() ?? image
   }
 
-  // MARK: - 字号推算与同列统一
+  // MARK: - 字号推算、同列统一与垂直视觉中心
+
+  private static let descenderCharacters: Set<Character> = [
+    "g", "j", "p", "q", "y", "(", ")", "[", "]", "{", "}", ",", ";", "_", "/", "|", "Q",
+    "（", "）", "【", "】", "「", "」", "《", "》", "，", "；", "、"
+  ]
+  private static let ascenderCharacters: Set<Character> = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZbdfhklt0123456789!?")
+
+  private struct TextVerticalMetrics {
+    let hasCJK: Bool
+    let hasDescender: Bool
+    let hasAscender: Bool
+  }
+
+  private static func verticalMetrics(for text: String) -> TextVerticalMetrics {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hasCJK = trimmed.unicodeScalars.contains { scalar in
+      let v = scalar.value
+      return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+    }
+    let hasDescender = trimmed.contains(where: { descenderCharacters.contains($0) })
+    let hasAscender = trimmed.contains(where: { ascenderCharacters.contains($0) })
+    return TextVerticalMetrics(hasCJK: hasCJK, hasDescender: hasDescender, hasAscender: hasAscender)
+  }
 
   /// 根据原文字符形态补偿 Vision 紧贴框高度（不含下沉字母的纯英文行框高会比完整行高矮约 22%）。
   static func effectiveLineHeight(for text: String, rectHeight: CGFloat) -> CGFloat {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return rectHeight }
-    let hasCJK = trimmed.unicodeScalars.contains { scalar in
-      let v = scalar.value
-      return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
-    }
-    if hasCJK { return rectHeight }
-    let descenders: Set<Character> = [
-      "g", "j", "p", "q", "y", "(", ")", "[", "]", "{", "}", ",", ";", "_", "/", "|", "Q",
-      "（", "）", "【", "】", "「", "」", "《", "》", "，", "；", "、"
-    ]
-    let ascenders: Set<Character> = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZbdfhklt0123456789!?")
-    let hasDescender = trimmed.contains(where: { descenders.contains($0) })
-    let hasAscender = trimmed.contains(where: { ascenders.contains($0) })
-    if !hasDescender {
-      return hasAscender ? rectHeight / 0.78 : rectHeight / 0.62
+    let m = verticalMetrics(for: trimmed)
+    if m.hasCJK { return rectHeight }
+    if !m.hasDescender {
+      return m.hasAscender ? rectHeight / 0.78 : rectHeight / 0.62
     }
     return rectHeight
+  }
+
+  /// 计算译文垂直居中的目标中心 y（图像像素坐标，左上原点）：
+  /// - 原文含中文：直接用整框中心 `rect.midY`；
+  /// - 原文不含中文且含下沉字母（g/j/p/q/y/括号等）：Vision 框底部多出约 18% 下沉段，改用大写字母高度段（顶部 82%）的中心 `rect.minY + rect.height * 0.41`；
+  /// - 原文不含中文且无下沉字母：框本身即大写字母高度段，直接用 `rect.midY`。
+  public static func visualCenterY(for original: String, rect: CGRect) -> CGFloat {
+    let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return rect.midY }
+    let m = verticalMetrics(for: trimmed)
+    if !m.hasCJK && m.hasDescender {
+      return rect.minY + rect.height * 0.41
+    }
+    return rect.midY
   }
 
   static func estimateFontSize(for text: String, rectHeight: CGFloat) -> CGFloat {
@@ -1105,6 +1133,7 @@ public enum ShotInPlaceRenderer {
 
   private static func drawLayout(
     _ layout: TextLayout,
+    original: String,
     in rect: CGRect,
     weight: NSFont.Weight,
     color: CGColor,
@@ -1124,15 +1153,18 @@ public enum ShotInPlaceRenderer {
     context.setShouldSmoothFonts(true)
     context.textMatrix = .identity
 
-    // 原文中心在 CoreGraphics 左下原点坐标系下的 y
-    let cgCenterY = imageHeight - rect.midY
+    // 原文视觉中心在 CoreGraphics 左下原点坐标系下的 y（含下沉字母的英文行按大写字母高度段居中）
+    let targetCenterY = visualCenterY(for: original, rect: rect)
+    let cgCenterY = imageHeight - targetCenterY
     let ascent = CTFontGetAscent(font as CTFont)
     let descent = CTFontGetDescent(font as CTFont)
     let lineHeight = ascent + descent
 
     if ctLines.count == 1 {
-      // 垂直居中于原文行，左边缘与原文对齐
-      let baselineY = cgCenterY - (ascent - descent) * 0.5
+      // 按实际字形墨迹盒中心对齐到 targetCenterY，左边缘与原文对齐
+      let glyphBounds = CTLineGetBoundsWithOptions(ctLines[0], .useGlyphPathBounds)
+      let visualMidOffset = glyphBounds.isEmpty ? (ascent - descent) * 0.5 : glyphBounds.midY
+      let baselineY = cgCenterY - visualMidOffset
       context.textPosition = CGPoint(x: rect.minX, y: baselineY)
       CTLineDraw(ctLines[0], context)
     } else {

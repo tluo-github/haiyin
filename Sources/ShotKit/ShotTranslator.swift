@@ -234,6 +234,8 @@ public enum ShotTranslator {
       } catch let urlError as URLError where isServiceNotRunning(urlError) {
         // 服务没开（连不上 localhost）：安静退回系统翻译，不报错误原因
         fallbackReason = nil
+      } catch let urlError as URLError where urlError.code == .networkConnectionLost {
+        fallbackReason = "本机翻译服务中断"
       } catch let urlError as URLError where urlError.code == .timedOut {
         fallbackReason = "本机翻译超时"
       } catch let err as ShotTranslationError {
@@ -252,7 +254,7 @@ public enum ShotTranslator {
 
   private static func isServiceNotRunning(_ error: URLError) -> Bool {
     switch error.code {
-    case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
+    case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet:
       return true
     default:
       return false
@@ -270,6 +272,8 @@ final class ShotSystemTranslatorHost {
 
   private final class Model: ObservableObject {
     @Published var configuration: TranslationSession.Configuration?
+    /// 当前生效轮次 ID，防止旧轮次收尾误清掉新轮次的 configuration。
+    var activeJobID: UUID?
     var pending: (
       id: UUID,
       texts: [String],
@@ -295,15 +299,21 @@ final class ShotSystemTranslatorHost {
     @MainActor
     private func run(_ session: TranslationSession) async {
       guard let job = model.pending else {
-        model.configuration = nil
+        if model.activeJobID == nil {
+          model.configuration = nil
+        }
         return
       }
       model.pending = nil
+      let jobID = job.id
       var preparing = true
       var loweredOverlay = false
       defer {
         if loweredOverlay { job.onAfterDialog?() }
-        model.configuration = nil
+        if model.activeJobID == jobID {
+          model.activeJobID = nil
+          model.configuration = nil
+        }
       }
       do {
         if job.needsDialog {
@@ -358,6 +368,7 @@ final class ShotSystemTranslatorHost {
       model.pending = nil
       pending.continuation.resume(throwing: CancellationError())
     }
+    model.activeJobID = nil
     model.configuration = nil
   }
 
@@ -381,6 +392,7 @@ final class ShotSystemTranslatorHost {
 
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
+        model.activeJobID = jobID
         model.pending = (
           id: jobID,
           texts: texts,
@@ -393,7 +405,7 @@ final class ShotSystemTranslatorHost {
       }
     } onCancel: {
       Task { @MainActor [weak self] in
-        guard let self, self.model.pending?.id == jobID else { return }
+        guard let self, self.model.activeJobID == jobID else { return }
         self.cancel()
       }
     }

@@ -197,6 +197,76 @@ final class ShotInPlaceTests: XCTestCase {
     XCTAssertLessThan(soloLimit, 500)
   }
 
+  // MARK: - 垂直视觉中心对齐（含下沉字母英文行 vs 同行保留英文）
+
+  func testVisualCenterYAlignsDescenderEnglishWithSameLineLatin() throws {
+    // 含下沉字母的英文框底部多出约 18% 下沉段，大写高度段中心应上移到顶部 41% 处；
+    // 无下沉字母的英文框与中文框保持整框中心。
+    let descRect = CGRect(x: 500, y: 180, width: 400, height: 30)
+    XCTAssertEqual(
+      ShotInPlaceRenderer.visualCenterY(for: "For complex work and everyday tasks", rect: descRect),
+      180 + 30 * 0.41,
+      accuracy: 0.01
+    )
+    XCTAssertEqual(
+      ShotInPlaceRenderer.visualCenterY(for: "Haiku 5.5", rect: CGRect(x: 140, y: 180, width: 120, height: 24)),
+      180 + 24 * 0.5,
+      accuracy: 0.01
+    )
+    XCTAssertEqual(
+      ShotInPlaceRenderer.visualCenterY(for: "工作区偏好设置", rect: descRect),
+      descRect.midY,
+      accuracy: 0.01
+    )
+
+    // 真实渲染同一行：左侧保留无下沉字母的 "Haiku 5.5"，右侧含下沉字母英文译成中文，测量墨迹视觉中心差 <= 2px
+    let width = 900
+    let height = 100
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = try XCTUnwrap(CGContext(
+      data: nil, width: width, height: height,
+      bitsPerComponent: 8, bytesPerRow: 0, space: space,
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    ctx.setFillColor(CGColor(colorSpace: space, components: [0.15, 0.15, 0.18, 1])!)
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+    let font = NSFont.monospacedSystemFont(ofSize: 26, weight: .regular)
+    let ink = NSColor(srgbRed: 0.85, green: 0.85, blue: 0.90, alpha: 1)
+    let baselineY: CGFloat = 38 // CG 坐标下两段同行基线一致
+    func drawLine(_ s: String, x: CGFloat) -> CGRect {
+      let attr = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: ink])
+      let line = CTLineCreateWithAttributedString(attr)
+      let gb = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+      ctx.saveGState()
+      ctx.textMatrix = .identity
+      ctx.textPosition = CGPoint(x: x, y: baselineY)
+      CTLineDraw(line, ctx)
+      ctx.restoreGState()
+      // 转左上原点像素框（模拟 Vision 紧贴字形框）
+      let top = CGFloat(height) - (baselineY + gb.maxY)
+      return CGRect(x: x + gb.minX, y: top, width: gb.width, height: gb.height)
+    }
+
+    let leftRect = drawLine("Haiku 5.5", x: 60)
+    let rightRect = drawLine("For complex work and everyday tasks", x: 260)
+    let srcImage = try XCTUnwrap(ctx.makeImage())
+
+    let rendered = ShotInPlaceRenderer.render(image: srcImage, blocks: [
+      ShotTranslatedBlock(original: "Haiku 5.5", translated: "Haiku 5.5", rect: leftRect),
+      ShotTranslatedBlock(
+        original: "For complex work and everyday tasks",
+        translated: "适用于复杂工作和日常任务",
+        rect: rightRect
+      ),
+    ])
+
+    let leftCenter = try XCTUnwrap(Self.measureInkCenterY(in: rendered, xRange: 55..<210, yRange: 10..<90))
+    let rightCenter = try XCTUnwrap(Self.measureInkCenterY(in: rendered, xRange: 255..<640, yRange: 10..<90))
+    XCTAssertLessThanOrEqual(abs(leftCenter - rightCenter), 2.0,
+                             "译文视觉中心(\(rightCenter))与同行保留英文(\(leftCenter))偏差超过 2 像素")
+  }
+
   // MARK: - serve.json 缺失及出错退回系统翻译
 
   func testTranslateFallsBackToSystemWhenServeConfigMissing() async throws {
@@ -267,6 +337,20 @@ final class ShotInPlaceTests: XCTestCase {
     )
     XCTAssertEqual(quotaResult.translations, ["选择模型"])
     XCTAssertEqual(quotaResult.sourceLabel, "系统翻译 · Claude 额度已用完")
+
+    // 服务中途断连 → 退回系统翻译并明确提示中断
+    let lostResult = try await ShotTranslator.translate(
+      texts: ["Select model"],
+      source: Locale.Language(identifier: "en"),
+      target: Locale.Language(identifier: "zh-Hans"),
+      serveConfigPath: tempFile,
+      transport: { _ in
+        throw URLError(.networkConnectionLost)
+      },
+      systemFallback: { _, _, _ in ["选择模型"] }
+    )
+    XCTAssertEqual(lostResult.translations, ["选择模型"])
+    XCTAssertEqual(lostResult.sourceLabel, "系统翻译 · 本机翻译服务中断")
   }
 
   // MARK: - 效果图渲染测试（仅设 HAIYIN_T201_RENDER=1 时执行）
@@ -458,6 +542,34 @@ final class ShotInPlaceTests: XCTestCase {
       throw NSError(domain: "ShotInPlaceTests", code: 2)
     }
     return image
+  }
+
+  private static func measureInkCenterY(in image: CGImage, xRange: Range<Int>, yRange: Range<Int>) -> CGFloat? {
+    let w = image.width, h = image.height
+    var data = [UInt8](repeating: 0, count: w * h * 4)
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let ctx = CGContext(
+            data: &data, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          ) else { return nil }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let bgR = Int(data[0]), bgG = Int(data[1]), bgB = Int(data[2])
+    var minY = h, maxY = -1
+    for y in max(0, yRange.lowerBound)..<min(h, yRange.upperBound) {
+      for x in max(0, xRange.lowerBound)..<min(w, xRange.upperBound) {
+        let i = (y * w + x) * 4
+        let dr = Int(data[i]) - bgR
+        let dg = Int(data[i + 1]) - bgG
+        let db = Int(data[i + 2]) - bgB
+        if dr * dr + dg * dg + db * db > 900 {
+          if y < minY { minY = y }
+          if y > maxY { maxY = y }
+        }
+      }
+    }
+    guard maxY >= minY else { return nil }
+    return (CGFloat(minY) + CGFloat(maxY)) * 0.5
   }
 
   private func loadPNG(from url: URL) throws -> CGImage {
