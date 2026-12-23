@@ -48,8 +48,8 @@
 6. **记录**：`haiyin log dispatch "<说明>" --project <项目> --task <Tx> --agent <工人>`。
 
 ## 盯进度
-- Claude 大脑：Monitor 挂 `haiyin mq watch --for <你的成员ID>,role:brain --consumer brain --auto-ack`，30 分钟到期或装新版后重挂。
-- agy / Codex 大脑：`haiyin mq wait --for <你的成员ID>,role:brain --consumer brain --auto-ack`，命中即返回，处理完再挂。
+- Claude 大脑：Monitor 挂 `haiyin mq watch --for <你的成员ID>,role:brain --consumer brain-<项目> --auto-ack`，30 分钟到期或装新版后重挂。消费组按项目分开，几个大脑共用一个会互相误领。
+- agy / Codex 大脑：`haiyin mq wait --for <你的成员ID>,role:brain --consumer brain-<项目> --auto-ack`，命中即返回，处理完再挂。
 - 工人停下、报错、@你、站长拍板都会进来；正文读事件里给的文件。旧的 `haiyin watch` 仍可用。
 - 不截屏、不读 iTerm 屏幕。工人额度用尽：半成品提交成草稿，新工人合并该分支续做。
 
