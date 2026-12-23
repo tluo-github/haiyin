@@ -20,8 +20,6 @@ struct ChatView: View {
   var quota: QuotaInfo? = nil
   /// 离线时「在 iTerm 恢复」回调（与会话头共用同一套恢复逻辑）
   var onResume: (() -> Void)? = nil
-  /// 聊天内容列表首次挂载到视图树时触发（供预览实测记录「聊天内容可见」耗时）
-  var onContentAppear: (() -> Void)? = nil
   @State private var loadingEarlier = false
   @State private var firstMessage = CGRect.zero
   @State private var firstRow = CGRect.zero
@@ -186,9 +184,6 @@ struct ChatView: View {
                   bumpSettleTimer(proxy: proxy)
                 }
               }
-            }
-            .onAppear {
-              onContentAppear?()
             }
             .task {
               proxy.scrollTo("end", anchor: .bottom)

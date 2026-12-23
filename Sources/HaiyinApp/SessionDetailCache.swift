@@ -161,15 +161,22 @@ final class SessionExtrasScheduler {
     self.onComplete = onComplete
   }
 
-  /// 切换到目标会话：若目标变化则取消旧任务、递增 generation，丢弃所有晚到结果
-  func activate(file: String?) {
-    if activeFile == file { return }
+  /// 切换到目标会话：取消旧任务、递增 generation，丢弃所有晚到结果，并返回本轮激活令牌供退出清理比对
+  @discardableResult
+  func activate(file: String?) -> UInt64 {
     activeFile = file
     generation &+= 1
     pending = nil
     isRunning = false
     currentTask?.cancel()
     currentTask = nil
+    return generation
+  }
+
+  /// 仅当当前仍处于指定激活令牌时才取消（避免旧 `.task` 退出 `defer` 误杀新会话的调度器）
+  func cancel(generation token: UInt64) {
+    guard generation == token else { return }
+    cancel()
   }
 
   /// 停止并丢弃所有进行中与晚到的回调
@@ -260,99 +267,5 @@ final class SessionExtrasScheduler {
         await deliver(.docs(mdDocs))
       }
     }
-  }
-}
-
-/// 预览实测耗时记录器：仅在环境变量 HAIYIN_PREVIEW_CMD_FILE 存在时生效，平时零开销。
-@MainActor
-final class SessionSwitchPerf {
-  static let shared = SessionSwitchPerf()
-  nonisolated static let enabled: Bool = {
-    guard let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"] else { return false }
-    return !env.isEmpty
-  }()
-
-  private var pendingSelect: (memberId: String, at: ContinuousClock.Instant)?
-  private var startedAt: [String: ContinuousClock.Instant] = [:]
-  private var loggedVisible: Set<String> = []
-  private var switchSeq = 0
-  private var currentTag: [String: String] = [:]
-
-  func markSelect(memberId: String?) {
-    guard Self.enabled, let memberId else { return }
-    pendingSelect = (memberId, .now)
-  }
-
-  private func beginIfPending(memberId: String, key: String) -> ContinuousClock.Instant? {
-    guard let pending = pendingSelect, pending.memberId == memberId else { return nil }
-    let origin = pending.at
-    pendingSelect = nil
-    startedAt[key] = origin
-    switchSeq += 1
-    currentTag[key] = "#\(switchSeq)[\(memberId)]"
-    loggedVisible.remove(key)
-    return origin
-  }
-
-  func markSwitch(memberId: String, file: String?, cacheHit: Bool, spinnerShown: Bool) {
-    guard Self.enabled else { return }
-    let key = file ?? memberId
-    let origin: ContinuousClock.Instant
-    if let started = beginIfPending(memberId: memberId, key: key) {
-      origin = started
-    } else if let existing = startedAt[key] {
-      // 缓存命中时 ScrollView.onAppear 先于 .task(id:) 触发，已开启本轮计时，复用同一起点
-      origin = existing
-    } else {
-      origin = .now
-      startedAt[key] = origin
-      switchSeq += 1
-      currentTag[key] = "#\(switchSeq)[\(memberId)]"
-      loggedVisible.remove(key)
-    }
-    let tag = currentTag[key] ?? "[\(memberId)]"
-    let ms = elapsedMs(since: origin)
-    emit(String(format: "%@ switch cacheHit=%@ spinner=%@ taskStart=%.1fms", tag, cacheHit ? "true" : "false", spinnerShown ? "true" : "false", ms))
-  }
-
-  func markPageLoaded(memberId: String, file: String, itemCount: Int, incremental: Bool) {
-    guard Self.enabled, let t0 = startedAt[file] else { return }
-    let tag = currentTag[file] ?? "[\(memberId)]"
-    let ms = elapsedMs(since: t0)
-    emit(String(format: "%@ pageLoaded %.1fms items=%d incremental=%@", tag, ms, itemCount, incremental ? "true" : "false"))
-  }
-
-  func markChatVisible(memberId: String, file: String?, itemCount: Int) {
-    guard Self.enabled else { return }
-    let key = file ?? memberId
-    let origin: ContinuousClock.Instant
-    if let started = beginIfPending(memberId: memberId, key: key) {
-      origin = started
-    } else if let t0 = startedAt[key] {
-      origin = t0
-    } else {
-      return
-    }
-    guard !loggedVisible.contains(key) else { return }
-    loggedVisible.insert(key)
-    let tag = currentTag[key] ?? "[\(memberId)]"
-    let ms = elapsedMs(since: origin)
-    emit(String(format: "%@ chatVisible %.1fms items=%d", tag, ms, itemCount))
-  }
-
-  func markExtra(file: String, kind: String) {
-    guard Self.enabled, let t0 = startedAt[file] else { return }
-    let tag = currentTag[file] ?? "[?]"
-    let ms = elapsedMs(since: t0)
-    emit(String(format: "%@ extra=%@ %.1fms", tag, kind, ms))
-  }
-
-  private func elapsedMs(since t0: ContinuousClock.Instant) -> Double {
-    let d = t0.duration(to: .now)
-    return Double(d.components.seconds) * 1000.0 + Double(d.components.attoseconds) / 1e15
-  }
-
-  private func emit(_ line: String) {
-    FileHandle.standardError.write(Data("[SessionPerf] \(line)\n".utf8))
   }
 }

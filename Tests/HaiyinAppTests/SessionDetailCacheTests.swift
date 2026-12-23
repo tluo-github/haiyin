@@ -124,6 +124,51 @@ final class SessionDetailCacheTests: XCTestCase {
     XCTAssertEqual(completed, ["/tmp/b.jsonl"])
   }
 
+  func testOldTaskCleanupAfterFileSwitchDoesNotCancelNewSession() async {
+    let finishedB = XCTestExpectation(description: "B receives extras after A cleanup")
+    var received: [(file: String, images: [String])] = []
+    var completed: [String] = []
+
+    let scheduler = SessionExtrasScheduler { req, deliver in
+      deliver(.images(["/tmp/img-\(req.session.id).png"]))
+      if req.session.file == "/tmp/b.jsonl" {
+        finishedB.fulfill()
+      }
+    }
+    scheduler.configure(
+      onPatch: { file, patch in
+        if case .images(let imgs) = patch {
+          received.append((file, imgs))
+        }
+      },
+      onComplete: { file, _ in
+        completed.append(file)
+      }
+    )
+
+    let sessionA = SessionRef(tool: "claude", id: "a", file: "/tmp/a.jsonl")
+    let sessionB = SessionRef(tool: "claude", id: "b", file: "/tmp/b.jsonl")
+
+    // 先激活 A，再换文件激活 B，随后模拟旧 A 的 .task defer 退出清理
+    let tokenA = scheduler.activate(file: sessionA.file)
+    let tokenB = scheduler.activate(file: sessionB.file)
+    scheduler.cancel(generation: tokenA)
+
+    // B 仍处于激活状态，可正常调度并收到结果
+    XCTAssertEqual(scheduler.activeFile, sessionB.file)
+    scheduler.schedule(.init(session: sessionB, baseDir: "", mtime: Date(timeIntervalSince1970: 30), timelineItems: []))
+    await fulfillment(of: [finishedB], timeout: 2)
+    try? await Task.sleep(for: .milliseconds(20))
+
+    XCTAssertEqual(received.map(\.file), ["/tmp/b.jsonl"])
+    XCTAssertEqual(received.map(\.images), [["/tmp/img-b.png"]])
+    XCTAssertEqual(completed, ["/tmp/b.jsonl"])
+
+    // 只有当前活跃令牌 B 的退出清理才会清空 activeFile
+    scheduler.cancel(generation: tokenB)
+    XCTAssertNil(scheduler.activeFile)
+  }
+
   func testExtrasSchedulerCoalescesBurstAndRunsAtMostOne() async {
     let gateFirst = AsyncGate()
     let firstStarted = XCTestExpectation(description: "first run started")

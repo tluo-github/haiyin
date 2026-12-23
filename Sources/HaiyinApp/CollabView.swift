@@ -217,9 +217,6 @@ struct CollabLiveView: View {
       if let sel = collab.selected, ids.contains(sel) { return }
       collab.selected = recentRows.first?.id
     }
-    .onChange(of: collab.selected) { _, next in
-      SessionSwitchPerf.shared.markSelect(memberId: next)
-    }
     .onChange(of: projectsToRemember, initial: true) { _, names in
       guard !names.isEmpty else { return }
       configStore.rememberSidebarProjects(names)
@@ -1580,14 +1577,7 @@ struct AgentDetail: View {
           steps: steps,
           modelName: stats?.model,
           quota: quota,
-          onResume: canResume ? { triggerResume() } : nil,
-          onContentAppear: {
-            SessionSwitchPerf.shared.markChatVisible(
-              memberId: row.id,
-              file: row.session?.file,
-              itemCount: timeline?.items.count ?? 0
-            )
-          }
+          onResume: canResume ? { triggerResume() } : nil
         ) { target in
           openPreview(target)
         }
@@ -1626,7 +1616,6 @@ struct AgentDetail: View {
     // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台增量读聊天内容并补附属信息
     .task(id: row.session?.file ?? row.id) {
       let targetFile = row.session?.file
-      defer { extrasScheduler.cancel() }
 
       extrasScheduler.configure(
         onPatch: { file, patch in
@@ -1638,7 +1627,6 @@ struct AgentDetail: View {
         }
       )
 
-      var cacheHit = false
       if loadedSessionFile != targetFile {
         if let targetFile, let cached = SessionDetailCache.shared.get(targetFile) {
           timeline = cached.timeline
@@ -1650,7 +1638,6 @@ struct AgentDetail: View {
           lastLoadedMtime = cached.lastLoadedMtime
           loadedSessionFile = targetFile
           loadingSession = false
-          cacheHit = true
         } else {
           timeline = nil
           liveStats = nil
@@ -1664,16 +1651,11 @@ struct AgentDetail: View {
         }
       } else if let targetFile {
         // init 已通过 peek 同步恢复首帧，这里刷新一次 LRU 顺序
-        cacheHit = SessionDetailCache.shared.get(targetFile) != nil
+        _ = SessionDetailCache.shared.get(targetFile)
       }
 
-      extrasScheduler.activate(file: targetFile)
-      SessionSwitchPerf.shared.markSwitch(
-        memberId: row.id,
-        file: targetFile,
-        cacheHit: cacheHit,
-        spinnerShown: loadingSession
-      )
+      let activationToken = extrasScheduler.activate(file: targetFile)
+      defer { extrasScheduler.cancel(generation: activationToken) }
 
       guard let file = targetFile else {
         loadingSession = false
@@ -2032,12 +2014,6 @@ struct AgentDetail: View {
     loadingSession = false
     if let current = timeline {
       SessionDetailCache.shared.updateTimeline(current, mtime: mtime, for: s.file)
-      SessionSwitchPerf.shared.markPageLoaded(
-        memberId: row.id,
-        file: s.file,
-        itemCount: current.items.count,
-        incremental: incremental
-      )
       if triggerExtrasIfNeeded {
         scheduleExtras(session: s, mtime: mtime, items: current.items)
       }
@@ -2058,19 +2034,14 @@ struct AgentDetail: View {
     switch patch {
     case .walkthrough(let value):
       walkthrough = value
-      SessionSwitchPerf.shared.markExtra(file: file, kind: "walkthrough")
     case .stats(let value):
       liveStats = value
-      SessionSwitchPerf.shared.markExtra(file: file, kind: "stats")
     case .steps(let value):
       liveSteps = value
-      SessionSwitchPerf.shared.markExtra(file: file, kind: "steps")
     case .images(let value):
       images = value
-      SessionSwitchPerf.shared.markExtra(file: file, kind: "images")
     case .docs(let value):
       docs = value
-      SessionSwitchPerf.shared.markExtra(file: file, kind: "docs")
     }
     SessionDetailCache.shared.applyExtrasPatch(patch, for: file)
   }
