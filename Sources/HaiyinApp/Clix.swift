@@ -7,6 +7,14 @@ import Foundation
 enum Clix {
   typealias Profile = AccountProfileInfo
 
+  /// 启动计划：`command` 是写入 iTerm 的启动命令；
+  /// `agy` 不走命令行 `-i`（避免首条消息早于实验开关刷新导致 hooks 被剥离），
+  /// 开场白通过 `deferredAgyPrompt` 交给 `AgyStartupDelivery` 读启动日志就绪后再投递。
+  struct LaunchPlan: Equatable, Sendable {
+    var command: String
+    var deferredAgyPrompt: String?
+  }
+
   /// 内置 haiyin 路径（优先 ~/.haiyin/bin/haiyin，其次 App Bundle 内）
   static var binary: String? {
     AccountManager.haiyinCLIBinary()
@@ -93,19 +101,21 @@ enum Clix {
     _ = try? WorkspaceTrust.ensureClaudeWorkspaceTrust(directory: dir, profile: nil)
   }
 
-  /// 拼装新开命令：支持直接传角色预设（LaunchPreset）、临时微调守则（overrideDocs）与本次任务（extraPrompt）。
+  /// 拼装新开启动计划：支持直接传角色预设（LaunchPreset）、临时微调守则（overrideDocs）与本次任务（extraPrompt）。
   /// 自由对话（无预设、无守则、无任务）时一字不加，直接空白启动；
-  /// 有守则与本次任务时：Claude 守则/预设走 --append-system-prompt、本次任务作为位置参数；agy/Codex 合成同一条首条消息。
-  static func launchCommand(tool: String, account: String?, role: AgentRole? = nil,
-                            preset: LaunchPreset? = nil, extraPrompt: String? = nil,
-                            useDefaultRulesWhenNoPreset: Bool = true,
-                            overrideDocs: [RuleDoc]? = nil,
-                            overrideCodexYolo: Bool? = nil,
-                            directory: String? = nil,
-                            model: String? = nil,
-                            lmContext: Int? = nil,
-                            lmStudioConfig: LMStudioConfig? = nil) -> String {
+  /// 有守则与本次任务时：Claude 守则/预设走 --append-system-prompt、本次任务作为位置参数；
+  /// Codex 合成同一条首条消息；agy 不走命令行 `-i`，把合成后的开场白放入 `deferredAgyPrompt` 延后投递。
+  static func launchPlan(tool: String, account: String?, role: AgentRole? = nil,
+                         preset: LaunchPreset? = nil, extraPrompt: String? = nil,
+                         useDefaultRulesWhenNoPreset: Bool = true,
+                         overrideDocs: [RuleDoc]? = nil,
+                         overrideCodexYolo: Bool? = nil,
+                         directory: String? = nil,
+                         model: String? = nil,
+                         lmContext: Int? = nil,
+                         lmStudioConfig: LMStudioConfig? = nil) -> LaunchPlan {
     var parts = toolPrefix(tool: tool, account: account, model: model, directory: directory, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
+    var deferredAgyPrompt: String?
 
     let docs: [RuleDoc]
     if let overrideDocs {
@@ -154,8 +164,7 @@ enum Clix {
       let combined = [presetText, userTask].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combined)
       if !msg.isEmpty {
-        parts.append("-i")
-        parts.append(shq(msg))
+        deferredAgyPrompt = msg
       }
     case "codex":
       if enableCodexYolo {
@@ -170,7 +179,33 @@ enum Clix {
       break
     }
 
-    return parts.joined(separator: " ")
+    return LaunchPlan(command: parts.joined(separator: " "), deferredAgyPrompt: deferredAgyPrompt)
+  }
+
+  /// 拼装新开命令（委托给 `launchPlan`，保证预览与实际执行命令一致）
+  static func launchCommand(tool: String, account: String?, role: AgentRole? = nil,
+                            preset: LaunchPreset? = nil, extraPrompt: String? = nil,
+                            useDefaultRulesWhenNoPreset: Bool = true,
+                            overrideDocs: [RuleDoc]? = nil,
+                            overrideCodexYolo: Bool? = nil,
+                            directory: String? = nil,
+                            model: String? = nil,
+                            lmContext: Int? = nil,
+                            lmStudioConfig: LMStudioConfig? = nil) -> String {
+    launchPlan(
+      tool: tool,
+      account: account,
+      role: role,
+      preset: preset,
+      extraPrompt: extraPrompt,
+      useDefaultRulesWhenNoPreset: useDefaultRulesWhenNoPreset,
+      overrideDocs: overrideDocs,
+      overrideCodexYolo: overrideCodexYolo,
+      directory: directory,
+      model: model,
+      lmContext: lmContext,
+      lmStudioConfig: lmStudioConfig
+    ).command
   }
 
   private static func buildInitialMessage(docs: [RuleDoc], customText: String) -> String {
@@ -189,14 +224,15 @@ enum Clix {
     return segments.joined(separator: "\n\n")
   }
 
-  /// 面向「工作台 AI 快捷动作 / 项目带提示词启动」的命令拼装
-  static func promptLaunchCommand(tool: String, account: String?, prompt: String,
-                                  preset: LaunchPreset? = nil,
-                                  directory: String? = nil,
-                                  model: String? = nil,
-                                  lmContext: Int? = nil,
-                                  lmStudioConfig: LMStudioConfig? = nil) -> String {
+  /// 面向「工作台 AI 快捷动作 / 项目带提示词启动」的启动计划
+  static func promptLaunchPlan(tool: String, account: String?, prompt: String,
+                               preset: LaunchPreset? = nil,
+                               directory: String? = nil,
+                               model: String? = nil,
+                               lmContext: Int? = nil,
+                               lmStudioConfig: LMStudioConfig? = nil) -> LaunchPlan {
     var parts = toolPrefix(tool: tool, account: account, model: model, directory: directory, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
+    var deferredAgyPrompt: String?
 
     let docs = preset?.orderedRuleDocs ?? []
     let presetText = preset?.prompt.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -227,8 +263,7 @@ enum Clix {
       let combinedCustom = [presetText, userPrompt].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combinedCustom)
       if !msg.isEmpty {
-        parts.append("-i")
-        parts.append(shq(msg))
+        deferredAgyPrompt = msg
       }
     case "codex":
       if preset?.codexYolo == true {
@@ -243,7 +278,26 @@ enum Clix {
       break
     }
 
-    return parts.joined(separator: " ")
+    return LaunchPlan(command: parts.joined(separator: " "), deferredAgyPrompt: deferredAgyPrompt)
+  }
+
+  /// 面向「工作台 AI 快捷动作 / 项目带提示词启动」的命令拼装（委托给 `promptLaunchPlan`）
+  static func promptLaunchCommand(tool: String, account: String?, prompt: String,
+                                  preset: LaunchPreset? = nil,
+                                  directory: String? = nil,
+                                  model: String? = nil,
+                                  lmContext: Int? = nil,
+                                  lmStudioConfig: LMStudioConfig? = nil) -> String {
+    promptLaunchPlan(
+      tool: tool,
+      account: account,
+      prompt: prompt,
+      preset: preset,
+      directory: directory,
+      model: model,
+      lmContext: lmContext,
+      lmStudioConfig: lmStudioConfig
+    ).command
   }
 
   /// 拼装恢复会话命令：有 account 时自动通过内置 haiyin 切号恢复，避免串号
