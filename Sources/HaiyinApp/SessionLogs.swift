@@ -807,6 +807,7 @@ struct TimelineItem: Identifiable, Hashable {
   var tools: [ToolStep] = []
   var images: [String] = []
   var docs: [String] = []
+  var models: [String] = []
   /// 该条目累计的 AI 输出 token 数（来自会话日志 output_tokens，供本轮统计）
   var outputTokens = 0
   /// 是否为当前时间线里最新的一组工具调用（供会话页 `.working` 时自动展开）
@@ -865,6 +866,7 @@ struct SessionDoc: Identifiable, Hashable {
 enum SessionReader {
   private static let imgExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif"]
   private static let mdExts: Set<String> = ["md", "markdown", "mdx"]
+  private static let modelExts: Set<String> = ["glb", "blend"]
 
   struct Page {
     var start: UInt64
@@ -996,12 +998,14 @@ enum SessionReader {
       case .user:
         let imgs = extractImagePaths(in: msg.text)
         let docs = extractDocPaths(in: msg.text, baseDirs: docBases)
-        items.append(TimelineItem(id: items.count, role: .user, text: msg.text, date: msg.createdAt, images: imgs, docs: docs))
+        let models = dedupExistingModels(extractModelPaths(in: msg.text, baseDirs: docBases))
+        items.append(TimelineItem(id: items.count, role: .user, text: msg.text, date: msg.createdAt, images: imgs, docs: docs, models: models))
       case .assistant:
         if !msg.reasoning.isEmpty {
           let imgs = extractImagePaths(in: msg.reasoning)
           let docs = extractDocPaths(in: msg.reasoning, baseDirs: docBases)
-          items.append(TimelineItem(id: items.count, role: .thinking, text: msg.reasoning, date: msg.createdAt, images: imgs, docs: docs))
+          let models = dedupExistingModels(extractModelPaths(in: msg.reasoning, baseDirs: docBases))
+          items.append(TimelineItem(id: items.count, role: .thinking, text: msg.reasoning, date: msg.createdAt, images: imgs, docs: docs, models: models))
         }
         if !msg.tools.isEmpty {
           let steps: [ToolStep] = msg.tools.map { tc in
@@ -1046,7 +1050,8 @@ enum SessionReader {
         if !msg.text.isEmpty {
           let imgs = extractImagePaths(in: msg.text)
           let docs = extractDocPaths(in: msg.text, baseDirs: docBases)
-          items.append(TimelineItem(id: items.count, role: .reply, text: msg.text, date: msg.createdAt, images: imgs, docs: docs))
+          let models = dedupExistingModels(extractModelPaths(in: msg.text, baseDirs: docBases))
+          items.append(TimelineItem(id: items.count, role: .reply, text: msg.text, date: msg.createdAt, images: imgs, docs: docs, models: models))
         }
       }
     }
@@ -1159,7 +1164,8 @@ enum SessionReader {
       let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
       let imgs = dedupExistingImages(images)
       let docs = dedupExistingDocs(extractDocPaths(in: t, baseDirs: baseDirs))
-      guard !t.isEmpty || !imgs.isEmpty || !docs.isEmpty else { return false }
+      let models = dedupExistingModels(extractModelPaths(in: t, baseDirs: baseDirs))
+      guard !t.isEmpty || !imgs.isEmpty || !docs.isEmpty || !models.isEmpty else { return false }
       flushTools()
       if role == .user {
         orphanOutputTokens = 0
@@ -1182,6 +1188,11 @@ enum SessionReader {
           for p in docs where !merged.contains(p) { merged.append(p) }
           items[items.count - 1].docs = merged
         }
+        if !models.isEmpty {
+          var merged = last.models
+          for p in models where !merged.contains(p) { merged.append(p) }
+          items[items.count - 1].models = merged
+        }
         if addedTokens > 0 {
           items[items.count - 1].outputTokens += addedTokens
         }
@@ -1193,6 +1204,7 @@ enum SessionReader {
           date: date,
           images: imgs,
           docs: docs,
+          models: models,
           outputTokens: addedTokens,
           fromQueuedCommand: fromQueuedCommand,
           byteOffset: currentLineOffset
@@ -1777,6 +1789,32 @@ enum SessionReader {
     return out
   }
 
+  /// 从文本中提取本机 3D 模型路径（.glb / .blend）：支持绝对路径、~/ 路径、以及相对项目/会话目录路径
+  static func extractModelPaths(in text: String, baseDirs: [String]) -> [String] {
+    guard text.localizedCaseInsensitiveContains(".glb")
+       || text.localizedCaseInsensitiveContains(".blend") else { return [] }
+    var out = SessionPaths.absolute(in: text, kind: .model)
+    for raw in SessionPaths.relative(in: text, kind: .model) {
+      if let p = SessionPaths.resolveRelative(raw, baseDirs: baseDirs) { out.append(p) }
+    }
+    return out
+  }
+
+  private static func dedupExistingModels(_ paths: [String]) -> [String] {
+    var seen: [String] = []
+    let fm = FileManager.default
+    for raw in paths {
+      let p = SessionPaths.normalize(raw)
+      var isDir: ObjCBool = false
+      guard !seen.contains(p),
+            modelExts.contains((p as NSString).pathExtension.lowercased()),
+            fm.fileExists(atPath: p, isDirectory: &isDir),
+            !isDir.boolValue else { continue }
+      seen.append(p)
+    }
+    return seen
+  }
+
   private static func dedupExistingDocs(_ paths: [String]) -> [String] {
     var seen: [String] = []
     let fm = FileManager.default
@@ -2072,10 +2110,11 @@ enum SessionReader {
 /// 会话里本机文件路径的识别（T30）：不再只认 /Users，任意真实存在的本机绝对路径都算
 /// （/Users、/private/tmp、/tmp、/var/folders、/Volumes …），外加 ~/ 与相对项目目录的路径；最终一律以「文件真实存在」为准
 enum SessionPaths {
-  enum Kind { case image, doc }
+  enum Kind { case image, doc, model }
 
   static let imageExts = "png|jpg|jpeg|webp|gif"
   static let docExts = "md|markdown|mdx"
+  static let modelExts = "glb|blend"
 
   /// 路径里不会出现的字符：空白、引号、括号、Markdown 记号、反斜杠，以及中文标点
   private static let stopChars = #"\s`"'<>()\[\]{}#*|\\，。；：、！？（）「」【】《》"#
@@ -2106,10 +2145,13 @@ enum SessionPaths {
 
   private static let absImage = absRegex(imageExts)
   private static let absDoc = absRegex(docExts)
+  private static let absModel = absRegex(modelExts)
   private static let quotedImage = quotedRegex(imageExts)
   private static let quotedDoc = quotedRegex(docExts)
+  private static let quotedModel = quotedRegex(modelExts)
   private static let relImage = relRegex(imageExts)
   private static let relDoc = relRegex(docExts)
+  private static let relModel = relRegex(modelExts)
 
   private static func matches(_ re: NSRegularExpression?, in text: String) -> [String] {
     guard let re else { return [] }
@@ -2121,21 +2163,33 @@ enum SessionPaths {
     switch kind {
     case .doc: text.localizedCaseInsensitiveContains(".md")
     case .image: text.contains(".")
+    case .model: text.localizedCaseInsensitiveContains(".glb") || text.localizedCaseInsensitiveContains(".blend")
     }
   }
 
   /// 文本里的绝对路径与 ~/ 路径（未过滤是否存在）
   static func absolute(in text: String, kind: Kind) -> [String] {
     guard text.contains("/"), quickCheck(text, kind: kind) else { return [] }
-    var out = matches(kind == .image ? absImage : absDoc, in: text)
-    if text.contains("`") { out += matches(kind == .image ? quotedImage : quotedDoc, in: text) }
+    let primary: NSRegularExpression?
+    let quoted: NSRegularExpression?
+    switch kind {
+    case .image: primary = absImage; quoted = quotedImage
+    case .doc: primary = absDoc; quoted = quotedDoc
+    case .model: primary = absModel; quoted = quotedModel
+    }
+    var out = matches(primary, in: text)
+    if text.contains("`") { out += matches(quoted, in: text) }
     return out
   }
 
-  /// 文本里形如 docs/a.md、TODO.md 的相对路径（未解析）
+  /// 文本里形如 docs/a.md、TODO.md、assets/novice.glb 的相对路径（未解析）
   static func relative(in text: String, kind: Kind) -> [String] {
     guard quickCheck(text, kind: kind) else { return [] }
-    return matches(kind == .image ? relImage : relDoc, in: text)
+    switch kind {
+    case .image: return matches(relImage, in: text)
+    case .doc: return matches(relDoc, in: text)
+    case .model: return matches(relModel, in: text)
+    }
   }
 
   /// 统一成一个可比对的绝对路径：解 % 编码、展开 ~、去掉 ./ ..，/tmp、/var 统一成 /private 下的真实位置（避免同一文件出现两次）

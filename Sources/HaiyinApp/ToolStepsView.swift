@@ -612,7 +612,7 @@ struct ToolStepsView: View {
     }
   }
 
-  // MARK: - 文件点击动作（.md -> markdown 预览，图片 -> image 预览，其余 -> 访达显示）
+  // MARK: - 文件点击动作（.md -> markdown 预览，图片 -> image 预览，.glb -> 模型预览，.blend -> Blender，其余 -> 访达显示）
 
   private func openFile(_ rawPath: String) {
     guard let absPath = resolveExistingFile(rawPath) else { return }
@@ -632,6 +632,14 @@ struct ToolStepsView: View {
       } else {
         Terminal.open(absPath)
       }
+    } else if ext == "glb" {
+      if let onPreview {
+        onPreview(.model(absPath))
+      } else {
+        BlenderApp.open(absPath, fallbackReveal: true)
+      }
+    } else if ext == "blend" {
+      BlenderApp.open(absPath, fallbackReveal: true)
     } else {
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: absPath)])
     }

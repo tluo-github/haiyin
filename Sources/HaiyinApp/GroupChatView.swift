@@ -153,7 +153,7 @@ struct GroupChatView: View {
 
   private func openPreview(_ target: PreviewTarget) {
     switch target {
-    case .markdown:
+    case .markdown, .model:
       preview = target
     case .image(let path):
       imageViewer = ImageViewerRequest(paths: [path], index: 0)

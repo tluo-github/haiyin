@@ -222,6 +222,29 @@ struct ChatView: View {
               scrollPin.pinnedToBottom = true
               proxy.scrollTo("end", anchor: .bottom)
             }
+            .task(id: items.count) {
+              guard let file = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !file.isEmpty else { return }
+              var last = ""
+              while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let raw = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+                let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cmd.isEmpty, cmd != last else { continue }
+                last = cmd
+                let opts = cmd.split(separator: ":").map(String.init)
+                if opts.contains("s-scroll=model") {
+                  let target = items.last(where: { item in
+                    item.models.contains(where: { $0.lowercased().hasSuffix(".glb") })
+                      && item.models.contains(where: { $0.lowercased().hasSuffix(".blend") })
+                  }) ?? items.last(where: { !$0.models.isEmpty })
+                  if let target {
+                    scrollPin.pinnedToBottom = false
+                    settleTask?.cancel()
+                    proxy.scrollTo(target.id, anchor: .bottom)
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -417,6 +440,9 @@ private struct ChatMessage: View {
           if !item.images.isEmpty {
             inlineImages(item.images)
           }
+          if !item.models.isEmpty {
+            inlineModels(item.models)
+          }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -462,6 +488,9 @@ private struct ChatMessage: View {
           }
           if !item.images.isEmpty {
             inlineImages(item.images)
+          }
+          if !item.models.isEmpty {
+            inlineModels(item.models)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -550,6 +579,35 @@ private struct ChatMessage: View {
             }
           }
           .frame(maxWidth: 160)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func inlineModels(_ paths: [String]) -> some View {
+    let glbs = paths.filter { ($0 as NSString).pathExtension.lowercased() == "glb" }
+    let blends = paths.filter { ($0 as NSString).pathExtension.lowercased() == "blend" }
+    if !blends.isEmpty {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          ForEach(blends, id: \.self) { p in
+            BlendChip(path: p)
+          }
+        }
+      }
+    }
+    if !glbs.isEmpty {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(glbs, id: \.self) { p in
+            GLBThumbView(path: p, height: 96) {
+              if let onPreview {
+                onPreview(.model(p))
+              } else {
+                BlenderApp.open(p, fallbackReveal: true)
+              }
+            }
+          }
         }
       }
     }

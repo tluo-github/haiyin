@@ -456,7 +456,7 @@ struct ProjectDocsSheet: View {
         showCloseButton: false,
         onSelect: { next in
           switch next {
-          case .markdown:
+          case .markdown, .model:
             selectedTarget = next
           case .image(let path):
             imageViewer = ImageViewerRequest(paths: [path], index: 0)

@@ -1435,24 +1435,30 @@ struct StateDot: View {
   }
 }
 
-/// 右侧内嵌预览目标：本地 Markdown 文档（MarkRead 渲染）或本地图片（高清大图）
+/// 右侧内嵌预览目标：本地 Markdown 文档、本地 3D 模型（.glb）或本地图片（高清大图）
 enum PreviewTarget: Hashable, Identifiable {
   case markdown(String)
   case image(String)
+  case model(String)
 
   var id: String { path }
   var path: String {
     switch self {
-    case .markdown(let p), .image(let p): p
+    case .markdown(let p), .image(let p), .model(let p): p
     }
   }
   var isMarkdown: Bool {
     if case .markdown = self { return true }
     return false
   }
+  var isModel: Bool {
+    if case .model = self { return true }
+    return false
+  }
 
   private static let mdExts: Set<String> = ["md", "markdown", "mdx"]
   private static let imgExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic"]
+  private static let modelExts: Set<String> = ["glb"]
 
   static func from(path raw: String, baseDirs: [String] = []) -> PreviewTarget? {
     let fm = FileManager.default
@@ -1470,6 +1476,7 @@ enum PreviewTarget: Hashable, Identifiable {
       let ext = (std as NSString).pathExtension.lowercased()
       if mdExts.contains(ext) { return .markdown(std) }
       if imgExts.contains(ext) { return .image(std) }
+      if modelExts.contains(ext) { return .model(std) }
     }
     return nil
   }
@@ -1696,7 +1703,7 @@ struct AgentDetail: View {
 
   private func openPreview(_ target: PreviewTarget) {
     switch target {
-    case .markdown:
+    case .markdown, .model:
       preview = target
     case .image(let path):
       imageViewer = ImageViewerRequest.open(path, in: images)
@@ -1727,6 +1734,13 @@ struct AgentDetail: View {
             .filter { !$0.isEmpty }
           if !list.isEmpty && imageViewer?.paths != list {
             imageViewer = ImageViewerRequest(paths: list, index: 0)
+          }
+        } else if opt == "s-preview=off" {
+          preview = nil
+        } else if opt.hasPrefix("s-preview=") {
+          let rawPath = String(opt.dropFirst(10)).trimmingCharacters(in: .whitespaces)
+          if let target = PreviewTarget.from(path: rawPath, baseDirs: docBaseDirs) {
+            openPreview(target)
           }
         }
       }
@@ -2163,7 +2177,14 @@ struct FilePreviewPane: View {
     VStack(alignment: .leading, spacing: 0) {
       previewHeader
       Rectangle().fill(DS.divider).frame(height: 1)
-      markdownBody(target.path)
+      switch target {
+      case .markdown(let path):
+        markdownBody(path)
+      case .model(let path):
+        ModelPreviewView(path: path)
+      case .image(let path):
+        markdownBody(path)
+      }
     }
     .background(DS.readingPane)
     .task(id: target) {
@@ -2173,7 +2194,7 @@ struct FilePreviewPane: View {
 
   private var previewHeader: some View {
     HStack(spacing: 8) {
-      Image(systemName: "doc.richtext")
+      Image(systemName: target.isModel ? "cube.transparent" : "doc.richtext")
         .font(.system(size: 13, weight: .medium))
         .foregroundStyle(Color.accentColor)
 
@@ -2193,24 +2214,32 @@ struct FilePreviewPane: View {
       Spacer(minLength: 8)
 
       HStack(spacing: 2) {
-        if let idx = docIndex, allDocs.count > 1 {
-          HeaderIconButton(symbol: "chevron.left", help: "上一份文档", disabled: idx == 0) {
-            if idx > 0 { onSelect(.markdown(allDocs[idx - 1])) }
+        if target.isModel {
+          if BlenderApp.installed {
+            HeaderIconButton(symbol: "arrow.up.forward.square", help: "用 Blender 打开") {
+              BlenderApp.open(target.path)
+            }
           }
-          Text("\(idx + 1)/\(allDocs.count)")
-            .font(.system(size: 10.5).monospacedDigit())
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 3)
-          HeaderIconButton(symbol: "chevron.right", help: "下一份文档", disabled: idx >= allDocs.count - 1) {
-            if idx < allDocs.count - 1 { onSelect(.markdown(allDocs[idx + 1])) }
+        } else {
+          if let idx = docIndex, allDocs.count > 1 {
+            HeaderIconButton(symbol: "chevron.left", help: "上一份文档", disabled: idx == 0) {
+              if idx > 0 { onSelect(.markdown(allDocs[idx - 1])) }
+            }
+            Text("\(idx + 1)/\(allDocs.count)")
+              .font(.system(size: 10.5).monospacedDigit())
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 3)
+            HeaderIconButton(symbol: "chevron.right", help: "下一份文档", disabled: idx >= allDocs.count - 1) {
+              if idx < allDocs.count - 1 { onSelect(.markdown(allDocs[idx + 1])) }
+            }
           }
-        }
 
-        HeaderIconButton(
-          symbol: "arrow.up.forward.square",
-          help: MarkRead.installed ? "在指月中打开" : "用外部应用打开"
-        ) {
-          MarkRead.open(target.path)
+          HeaderIconButton(
+            symbol: "arrow.up.forward.square",
+            help: MarkRead.installed ? "在指月中打开" : "用外部应用打开"
+          ) {
+            MarkRead.open(target.path)
+          }
         }
 
         HeaderIconButton(symbol: "folder", help: "在访达中显示") {
@@ -2254,8 +2283,12 @@ struct FilePreviewPane: View {
   }
 
   private func loadContent() async {
+    guard case .markdown(let path) = target else {
+      mdText = nil
+      return
+    }
     mdText = nil
-    let resolved = HistoryPaths.resolve(target.path)
+    let resolved = HistoryPaths.resolve(path)
     let text = await Task.detached(priority: .userInitiated) {
       (try? String(contentsOfFile: resolved, encoding: .utf8)) ?? "无法读取文件：\(resolved)"
     }.value
