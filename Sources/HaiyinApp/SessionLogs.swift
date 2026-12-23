@@ -1354,7 +1354,9 @@ enum SessionReader {
             }
             continue
           }
-          let parsed = userMessage(msg["content"])
+          let originKind = ((o["origin"] as? [String: Any])?["kind"] as? String)
+            ?? ((msg["origin"] as? [String: Any])?["kind"] as? String)
+          let parsed = userMessage(msg["content"], originKind: originKind)
           if parsed.text != nil || !parsed.images.isEmpty {
             let date = ISO.date(o["timestamp"] as? String)
             let text = (parsed.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1597,9 +1599,9 @@ enum SessionReader {
     return nil
   }
 
-  /// Claude Code 里用户真正打的字与图片（跳过工具结果和 <system-reminder> 之类系统包装）
-  static func userText(_ content: Any?) -> String? {
-    userMessage(content).text
+  /// Claude Code 里用户真正打的字与图片（跳过工具结果、非 human origin 和已知系统包装）
+  static func userText(_ content: Any?, originKind: String? = nil) -> String? {
+    userMessage(content, originKind: originKind).text
   }
 
   /// isMeta 附属记录里的原图路径，每段文字形如「[Image: source: /绝对路径]」；别的格式返回空
@@ -1655,7 +1657,7 @@ enum SessionReader {
           (att["commandMode"] as? String) == "prompt",
           let origin = att["origin"] as? [String: Any],
           (origin["kind"] as? String) == "human" else { return nil }
-    let parsed = userMessage(att["prompt"])
+    let parsed = userMessage(att["prompt"], originKind: "human")
     var text = parsed.text ?? ""
     var images = dedupExistingImages(parsed.images)
     if let inlined = att["inlinedImagePaths"] as? [String], !inlined.isEmpty {
@@ -1670,7 +1672,10 @@ enum SessionReader {
     return (text, images, date)
   }
 
-  private static func userMessage(_ content: Any?) -> (text: String?, images: [String]) {
+  private static func userMessage(_ content: Any?, originKind: String? = nil) -> (text: String?, images: [String]) {
+    if let originKind, !originKind.isEmpty, originKind != "human" {
+      return (nil, [])
+    }
     var text: String?
     var hasImageBlock = false
     var imgs: [String] = []
@@ -1691,11 +1696,16 @@ enum SessionReader {
         }
       }
     }
-    if let t = text {
+    let unwrapped = text.map(ClaudeMessageText.stripPastedContentTags)
+    let trimmed = unwrapped?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if originKind != "human", let trimmed, ClaudeMessageText.startsWithSystemTag(trimmed) {
+      return (nil, [])
+    }
+    if let t = unwrapped {
       imgs.append(contentsOf: extractImagePaths(in: t))
     }
     let clean: String? = {
-      guard let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, !t.hasPrefix("<") else { return nil }
+      guard let t = trimmed, !t.isEmpty else { return nil }
       guard hasImageBlock else { return t }
       let stripped = stripImagePlaceholders(t)
       return stripped.isEmpty ? nil : stripped
@@ -2291,13 +2301,21 @@ final class SessionPathIndex: @unchecked Sendable {
       e.addCwd(o["cwd"])
       switch o["type"] as? String {
       case "user":
+        let originKind = ((o["origin"] as? [String: Any])?["kind"] as? String)
+          ?? ((msg["origin"] as? [String: Any])?["kind"] as? String)
+        if let originKind, !originKind.isEmpty, originKind != "human" { break }
+        let isHuman = (originKind == "human")
         if let str = msg["content"] as? String {
-          if !str.hasPrefix("<") { e.scan(str, tool: false) }
+          let clean = ClaudeMessageText.stripPastedContentTags(str)
+          if isHuman || !ClaudeMessageText.startsWithSystemTag(clean) { e.scan(clean, tool: false) }
         } else if let arr = msg["content"] as? [[String: Any]] {
           for b in arr {
             switch b["type"] as? String {
             case "text":
-              if let t = b["text"] as? String, !t.hasPrefix("<") { e.scan(t, tool: false) }
+              if let t = b["text"] as? String {
+                let clean = ClaudeMessageText.stripPastedContentTags(t)
+                if isHuman || !ClaudeMessageText.startsWithSystemTag(clean) { e.scan(clean, tool: false) }
+              }
             case "image":
               if let src = b["source"] as? [String: Any], let p = src["path"] as? String {
                 e.add(p, .image, tool: false)

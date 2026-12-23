@@ -1,4 +1,5 @@
 @testable import HaiyinApp
+import HaiyinCore
 import XCTest
 
 @MainActor
@@ -124,5 +125,73 @@ final class PendingSendsTests: XCTestCase {
     XCTAssertTrue(store.list(member).isEmpty)
     XCTAssertEqual(store.takeEditRequest(member), s)
     XCTAssertNil(store.takeEditRequest(member))
+  }
+
+  func testMatchHandlesWrappedPastedContentText() {
+    let store = PendingSendStore()
+    let s = send("第一行内容\n第二行内容", status: .queued)
+    store.add(s)
+    let wrapped = user(1, "<pasted_content id=\"cb1\">\n第一行内容\n第二行内容\n</pasted_content id=\"cb1\">", 2)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [wrapped], now: t0.addingTimeInterval(3)), [s.id])
+    XCTAssertTrue(store.list(member).isEmpty)
+  }
+
+  func testQueuedSendBecomesDeliveredAndExpiresWhenMQEventSettled() throws {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pending-mq-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    let mq = MQStore(baseDir: tmp.path)
+    let ev = try mq.publish(eventInput: MQEventInput(
+      kind: .input,
+      from: "user",
+      to: [member],
+      summary: "排队的指令"
+    ))
+    let store = PendingSendStore(
+      isQueuedSettled: { m, seq in PendingSendStore.isMQSeqSettled(memberId: m, seq: seq, store: mq) },
+      queuedPollInterval: 60
+    )
+
+    var s = send("排队的指令", status: .queued)
+    s.mqSeq = ev.seq
+    store.add(s)
+
+    // 尚未补推/销掉：保持 .queued 且不超时
+    XCTAssertFalse(PendingSendStore.isMQSeqSettled(memberId: member, seq: ev.seq, store: mq))
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: t0.addingTimeInterval(120)), [])
+    XCTAssertEqual(store.list(member).first?.status, .queued)
+
+    // 模拟 MQ 补推后 ack 该事件
+    _ = try mq.ack(consumerId: member, seqs: [ev.seq], matchTargets: [member])
+    XCTAssertTrue(PendingSendStore.isMQSeqSettled(memberId: member, seq: ev.seq, store: mq))
+
+    // reconcile 发现 MQ 已完结 → 转为 .delivered，走 60 秒兜底移除
+    let settledAt = t0.addingTimeInterval(130)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: settledAt), [])
+    XCTAssertEqual(store.list(member).first?.status, .delivered)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: settledAt.addingTimeInterval(59)), [])
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: settledAt.addingTimeInterval(60)), [s.id])
+    XCTAssertTrue(store.list(member).isEmpty)
+  }
+
+  func testQueuedWatcherPromotesToDeliveredAutomatically() async throws {
+    final class Flag: @unchecked Sendable {
+      var settled = false
+    }
+    let flag = Flag()
+    let store = PendingSendStore(
+      isQueuedSettled: { _, _ in flag.settled },
+      queuedPollInterval: 0.03
+    )
+    let s = send("等补推的指令")
+    store.add(s)
+    store.update(s.id, memberId: member, status: .queued, mqSeq: 9)
+    XCTAssertEqual(store.list(member).first?.status, .queued)
+
+    flag.settled = true
+    try await Task.sleep(for: .milliseconds(120))
+    XCTAssertEqual(store.list(member).first?.status, .delivered)
+    store.remove(s.id, memberId: member)
   }
 }

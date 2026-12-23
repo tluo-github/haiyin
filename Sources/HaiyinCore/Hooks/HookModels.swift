@@ -90,6 +90,16 @@ public struct HookStateRecord: Codable, Hashable, Sendable {
     errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
     lastReply = try c.decodeIfPresent(String.self, forKey: .lastReply)
     lastPrompt = try c.decodeIfPresent(String.self, forKey: .lastPrompt)
+    if tool == .claude {
+      if let rawPrompt = lastPrompt {
+        let clean = ClaudeMessageText.stripPastedContentTags(rawPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
+        lastPrompt = clean.isEmpty ? nil : clean
+      }
+      if event == "UserPromptSubmit", let rawDetail = detail {
+        let clean = ClaudeMessageText.stripPastedContentTags(rawDetail).trimmingCharacters(in: .whitespacesAndNewlines)
+        detail = clean.isEmpty ? nil : clean
+      }
+    }
     sessionSource = try c.decodeIfPresent(String.self, forKey: .sessionSource)
     startedAtEpoch = try c.decodeIfPresent(Double.self, forKey: .startedAtEpoch)
     nested = try c.decodeIfPresent(Bool.self, forKey: .nested)
@@ -376,7 +386,9 @@ public enum HookParser {
 
     case "UserPromptSubmit":
       state = .working
-      lastPrompt = truncate(obj["prompt"] as? String, maxChars: maxPromptLength)
+      let rawPrompt = obj["prompt"] as? String
+      let cleanPrompt = tool == .claude ? rawPrompt.map(ClaudeMessageText.stripPastedContentTags) : rawPrompt
+      lastPrompt = truncate(cleanPrompt, maxChars: maxPromptLength)
       detail = lastPrompt
 
     case "PreToolUse", "PostToolUse":

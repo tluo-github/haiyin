@@ -201,16 +201,31 @@ public enum SessionInspector {
             let msg = obj["message"] as? [String: Any] else { continue }
 
       if type == "user" {
+        let originKind = ((obj["origin"] as? [String: Any])?["kind"] as? String)
+          ?? ((msg["origin"] as? [String: Any])?["kind"] as? String)
+        if let originKind, !originKind.isEmpty, originKind != "human" { continue }
+        let isHuman = (originKind == "human")
         if let str = msg["content"] as? String {
-          let clean = str.trimmingCharacters(in: .whitespacesAndNewlines)
-          if !clean.isEmpty { lastPrompt = clean }
+          let clean = ClaudeMessageText.stripPastedContentTags(str)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          if !clean.isEmpty, isHuman || !ClaudeMessageText.startsWithSystemTag(clean) {
+            lastPrompt = clean
+          }
         } else if let blocks = msg["content"] as? [[String: Any]] {
+          if blocks.contains(where: { ($0["type"] as? String) == "tool_result" }) { continue }
           let texts = blocks.compactMap { b -> String? in
             guard (b["type"] as? String) == "text" else { return nil }
-            let clean = (b["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let raw = (b["text"] as? String) ?? ""
+            let clean = ClaudeMessageText.stripPastedContentTags(raw)
+              .trimmingCharacters(in: .whitespacesAndNewlines)
             return clean.isEmpty ? nil : clean
           }
-          if !texts.isEmpty { lastPrompt = texts.joined(separator: "\n") }
+          if !texts.isEmpty {
+            let joined = texts.joined(separator: "\n")
+            if isHuman || !ClaudeMessageText.startsWithSystemTag(joined) {
+              lastPrompt = joined
+            }
+          }
         }
       } else if type == "assistant", (obj["isApiErrorMessage"] as? Bool) != true {
         if let blocks = msg["content"] as? [[String: Any]] {

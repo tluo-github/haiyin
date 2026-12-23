@@ -1,4 +1,5 @@
 import Foundation
+import HaiyinCore
 import Observation
 
 /// T176：输入框回车后立刻显示的「待送达」消息，真实消息进会话文件后移除
@@ -38,6 +39,7 @@ final class PendingSendStore {
   nonisolated static let clockSlack: TimeInterval = 5
   nonisolated static let deliveredTimeout: TimeInterval = 60
   nonisolated static let matchPrefixLength = 40
+  nonisolated static let queuedPollInterval: TimeInterval = 3
 
   private var pending: [String: [PendingSend]] = [:]
   /// 点了「重新编辑」、等输入框取走的内容
@@ -46,6 +48,37 @@ final class PendingSendStore {
   @ObservationIgnored private var consumed: [String: Set<String>] = [:]
   /// 每个成员最后一次发送：连续发时排队执行，保证顺序、不会同时往一个终端投
   @ObservationIgnored private var tails: [String: Task<Void, Never>] = [:]
+  /// 排队气泡对应的只读 MQ 状态轮询：事件已补推或销掉时自动转为 .delivered 走 60 秒兜底移除
+  @ObservationIgnored private var queueWatchers: [UUID: Task<Void, Never>] = [:]
+  @ObservationIgnored private let isQueuedSettled: @Sendable (String, UInt64) -> Bool
+  @ObservationIgnored private let queuedPollInterval: TimeInterval
+
+  init(
+    isQueuedSettled: @escaping @Sendable (String, UInt64) -> Bool = { memberId, seq in
+      PendingSendStore.isMQSeqSettled(memberId: memberId, seq: seq)
+    },
+    queuedPollInterval: TimeInterval = PendingSendStore.queuedPollInterval
+  ) {
+    self.isQueuedSettled = isQueuedSettled
+    self.queuedPollInterval = queuedPollInterval
+  }
+
+  /// 只读检查某成员的排队 MQ 事件（consumerId = memberId）是否已投递或销掉（已 ack / 已推进 committedSeq / 已进死信）
+  nonisolated static func isMQSeqSettled(
+    memberId: String,
+    seq: UInt64,
+    store: MQStore = .shared,
+    topic: String = MQStore.defaultTopic
+  ) -> Bool {
+    let path = store.consumerStatePath(topic: topic, consumerId: memberId)
+    guard let data = FileManager.default.contents(atPath: path),
+          let state = try? JSONDecoder().decode(MQConsumerState.self, from: data) else {
+      return false
+    }
+    return seq <= state.committedSeq
+      || state.ackedSeqs.contains(seq)
+      || state.deadLetters.contains(where: { $0.seq == seq })
+  }
 
   func list(_ memberId: String) -> [PendingSend] { pending[memberId] ?? [] }
 
@@ -55,9 +88,21 @@ final class PendingSendStore {
 
   func update(_ id: UUID, memberId: String, status: PendingSend.Status, mqSeq: UInt64? = nil, now: Date = Date()) {
     guard let i = pending[memberId]?.firstIndex(where: { $0.id == id }) else { return }
-    pending[memberId]?[i].status = status
     if let mqSeq { pending[memberId]?[i].mqSeq = mqSeq }
-    guard status == .delivered else { return }
+    let effectiveSeq = pending[memberId]?[i].mqSeq
+    var finalStatus = status
+    if finalStatus == .queued, let seq = effectiveSeq, isQueuedSettled(memberId, seq) {
+      finalStatus = .delivered
+    }
+    pending[memberId]?[i].status = finalStatus
+
+    if finalStatus == .queued, let seq = effectiveSeq {
+      watchQueued(id: id, memberId: memberId, seq: seq)
+      return
+    }
+    queueWatchers.removeValue(forKey: id)?.cancel()
+
+    guard finalStatus == .delivered else { return }
     pending[memberId]?[i].deliveredAt = now
     // 会话没有新内容时不会触发对应，到点自己清
     Task { [weak self] in
@@ -66,7 +111,29 @@ final class PendingSendStore {
     }
   }
 
+  private func watchQueued(id: UUID, memberId: String, seq: UInt64) {
+    queueWatchers.removeValue(forKey: id)?.cancel()
+    let interval = queuedPollInterval
+    let check = isQueuedSettled
+    queueWatchers[id] = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(interval))
+        guard !Task.isCancelled, let self else { return }
+        guard let current = self.pending[memberId]?.first(where: { $0.id == id }),
+              current.status == .queued else {
+          self.queueWatchers.removeValue(forKey: id)
+          return
+        }
+        if check(memberId, seq) {
+          self.update(id, memberId: memberId, status: .delivered)
+          return
+        }
+      }
+    }
+  }
+
   func remove(_ id: UUID, memberId: String) {
+    queueWatchers.removeValue(forKey: id)?.cancel()
     guard pending[memberId]?.contains(where: { $0.id == id }) == true else { return }
     pending[memberId]?.removeAll { $0.id == id }
   }
@@ -91,7 +158,13 @@ final class PendingSendStore {
     tails[memberId] = Task {
       await previous?.value
       // 等前一条时排队的已被补推、对上真实消息移除了，就不再重发
-      if force, !list(memberId).contains(where: { $0.id == item.id }) { return }
+      if force {
+        guard list(memberId).contains(where: { $0.id == item.id }) else { return }
+        if let seq = item.mqSeq, isQueuedSettled(memberId, seq) {
+          update(item.id, memberId: memberId, status: .delivered)
+          return
+        }
+      }
       let body = ComposerImages.compose(text: item.text, attachments: item.attachments)
       switch await DirectSendRunner.send(memberId: memberId, text: body, force: force, dropQueuedSeq: item.mqSeq) {
       case .delivered: update(item.id, memberId: memberId, status: .delivered)
@@ -117,11 +190,21 @@ final class PendingSendStore {
   /// 移除已对上或已超时的待送达，返回移除的 id
   @discardableResult
   func reconcile(memberId: String, items: [TimelineItem], now: Date = Date()) -> [UUID] {
-    let sends = list(memberId)
+    var sends = list(memberId)
     guard !sends.isEmpty else { return [] }
+    // 排队气泡对应的 MQ 事件如已被补推或销掉，先转为 .delivered 走 60 秒兜底移除
+    for send in sends where send.status == .queued {
+      if let seq = send.mqSeq, isQueuedSettled(memberId, seq) {
+        update(send.id, memberId: memberId, status: .delivered, now: now)
+      }
+    }
+    sends = list(memberId)
     let result = Self.match(sends, items: items, consumed: consumed[memberId] ?? [], now: now)
     consumed[memberId, default: []].formUnion(result.consumed)
     if !result.removed.isEmpty {
+      for id in result.removed {
+        queueWatchers.removeValue(forKey: id)?.cancel()
+      }
       pending[memberId]?.removeAll { result.removed.contains($0.id) }
     }
     return result.removed
@@ -135,7 +218,8 @@ final class PendingSendStore {
     var removed: [UUID] = []
     let users = items.compactMap { item -> (key: String, date: Date, text: String)? in
       guard item.role == .user, let date = item.date else { return nil }
-      return ("\(item.id)|\(date.timeIntervalSince1970)", date, squash(item.text))
+      let plain = ClaudeMessageText.stripPastedContentTags(item.text)
+      return ("\(item.id)|\(date.timeIntervalSince1970)", date, squash(plain))
     }
     for send in sends {
       let needle = String(squash(send.text).prefix(matchPrefixLength))
