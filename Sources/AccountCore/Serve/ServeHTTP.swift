@@ -148,13 +148,6 @@ public struct ServeAPIError: Error, Equatable, Sendable {
     self.message = message
   }
 
-  public static let invalidAPIKey = ServeAPIError(
-    statusCode: 401,
-    code: "invalid_api_key",
-    type: "authentication_error",
-    message: "未提供有效的 API Key"
-  )
-
   public static let forbiddenOrigin = ServeAPIError(
     statusCode: 403,
     code: "forbidden_origin",
@@ -232,20 +225,6 @@ public enum ServeSecurityDecision: Equatable, Sendable {
 }
 
 public enum ServeSecurity {
-  /// 恒定时间字节比较，防时序侧信道。
-  public static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
-    let a = Array(lhs.utf8)
-    let b = Array(rhs.utf8)
-    var diff = a.count ^ b.count
-    let maxLen = max(a.count, b.count)
-    for i in 0..<maxLen {
-      let ca: UInt8 = i < a.count ? a[i] : 0
-      let cb: UInt8 = i < b.count ? b[i] : 0
-      diff |= Int(ca ^ cb)
-    }
-    return diff == 0
-  }
-
   /// 检查 `Host` 头：只认 `127.0.0.1:<port>` 与 `localhost:<port>`（防 DNS 重绑定）。
   public static func isAllowedHost(_ hostHeader: String?, port: Int) -> Bool {
     guard let raw = hostHeader?.trimmingCharacters(in: .whitespaces).lowercased(), !raw.isEmpty else {
@@ -266,10 +245,9 @@ public enum ServeSecurity {
     }
   }
 
-  /// 完整安全检查：Host → Origin → OPTIONS 预检 → Bearer Key。
+  /// 完整安全检查：Host 白名单 → Origin 校验 → OPTIONS 预检（不校验 Authorization，带了也忽略）。
   public static func validate(
     request: ServeHTTPRequest,
-    expectedKey: String,
     port: Int
   ) -> ServeSecurityDecision {
     guard isAllowedHost(request.header("host"), port: port) else {
@@ -293,25 +271,7 @@ public enum ServeSecurity {
       return .preflight(corsOrigin: origin)
     }
 
-    guard let auth = request.header("authorization"),
-          let token = extractBearerToken(auth),
-          !expectedKey.isEmpty,
-          constantTimeEqual(token, expectedKey) else {
-      return .reject(.invalidAPIKey)
-    }
-
     return .allow(corsOrigin: corsOrigin)
-  }
-
-  public static func extractBearerToken(_ header: String) -> String? {
-    let trimmed = header.trimmingCharacters(in: .whitespaces)
-    let prefix = "bearer "
-    guard trimmed.count > prefix.count,
-          trimmed.prefix(prefix.count).lowercased() == prefix else {
-      return nil
-    }
-    let token = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-    return token.isEmpty ? nil : token
   }
 }
 

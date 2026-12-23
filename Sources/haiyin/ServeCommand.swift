@@ -46,7 +46,7 @@ enum ServeCommand {
         let cfg = try ServeConfigStore.ensureExists()
         print("已安装开机自启：\(ServeLaunchAgent.plistPath)")
         print("接口地址：http://127.0.0.1:\(cfg.port)/v1（后端：\(cfg.backend.rawValue)）")
-        print("查看状态：haiyin serve status；查看 Key：haiyin serve key")
+        print("查看状态：haiyin serve status")
         return 0
 
       case "uninstall":
@@ -60,9 +60,6 @@ enum ServeCommand {
 
       case "backend":
         return try runBackend(rest)
-
-      case "key":
-        return try runKey(rest)
 
       default:
         writeErr("未知 serve 子命令：\(sub)\n运行 haiyin serve -h 查看用法。")
@@ -187,22 +184,6 @@ enum ServeCommand {
     config.backend = target
     try ServeConfigStore.save(config)
     print("已切到 \(target.rawValue)（无需重启，下一次请求立即生效）")
-    return 0
-  }
-
-  private static func runKey(_ args: [String]) throws -> Int32 {
-    let reset = args.contains("--reset")
-    let extra = args.filter { $0 != "--reset" }
-    guard extra.isEmpty else {
-      writeErr("用法：haiyin serve key [--reset]")
-      return 1
-    }
-    var config = try ServeConfigStore.ensureExists()
-    if reset {
-      config.key = ServeConfig.generateKey()
-      try ServeConfigStore.save(config)
-    }
-    print(config.key)
     return 0
   }
 

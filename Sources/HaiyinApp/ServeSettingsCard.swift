@@ -97,12 +97,6 @@ struct ServeSettingsCard: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
 
-        Button("复制 Key") {
-          copyKey()
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-
         if let copiedHint {
           Text(copiedHint)
             .font(.caption)
@@ -176,15 +170,6 @@ struct ServeSettingsCard: View {
       actionError = err
       await refreshStatus()
       isBusy = false
-    }
-  }
-
-  private func copyKey() {
-    do {
-      let cfg = try ServeConfigStore.ensureExists()
-      copyToPasteboard(cfg.key, hint: "已复制 Key")
-    } catch {
-      actionError = error.localizedDescription
     }
   }
 

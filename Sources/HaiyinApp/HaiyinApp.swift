@@ -1,3 +1,4 @@
+import AccountCore
 import HaiyinCore
 import SwiftUI
 import UserNotifications
@@ -94,6 +95,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       _ = SkillLinks.syncBundledSkills()
       Haiyin.shared.reload()
       startMenuBarBackgroundSync()
+      Task.detached(priority: .utility) {
+        ServeLaunchAgent.autoInstallIfNeeded()
+      }
     }
     PermissionModel.shared.refresh()
   }

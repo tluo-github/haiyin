@@ -345,6 +345,9 @@ struct MainView: View {
       let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !cmd.isEmpty, cmd != last else { continue }
       last = cmd
+      if let win = NSApp.windows.first(where: { $0.styleMask.contains(.titled) && $0.frame.width >= 600 }) {
+        win.title = "海印预览"
+      }
       let parts = cmd.split(separator: ":").map(String.init)
       if let paneName = parts.first {
         switch paneName {
@@ -364,6 +367,9 @@ struct MainView: View {
         case "accounts": desk.pane = .accounts
         case "permissions":
           desk.settingsTab = .permissions
+          desk.pane = .settings
+        case "settings", "general":
+          desk.settingsTab = .general
           desk.pane = .settings
         case "desk", "skills", "workbench":
           desk.pane = .desk
@@ -548,6 +554,10 @@ struct MainView: View {
           } else if opt.hasPrefix("project-docs=") {
             let target = String(opt.dropFirst(13))
             UserDefaults.standard.set(target == "off" ? "" : target, forKey: "workspacePreviewProjectDocs")
+          } else if opt == "scroll=serve" {
+            UserDefaults.standard.set(true, forKey: "scrollToServeCard")
+          } else if opt == "scroll=off" {
+            UserDefaults.standard.set(false, forKey: "scrollToServeCard")
           } else if opt.contains("x") {
             let wh = opt.split(separator: "x").compactMap { Double($0) }
             if wh.count == 2, let win = NSApp.windows.first(where: { $0.styleMask.contains(.titled) && $0.isVisible }) {

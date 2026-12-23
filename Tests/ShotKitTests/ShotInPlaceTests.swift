@@ -299,8 +299,18 @@ final class ShotInPlaceTests: XCTestCase {
   func testTranslateUsesServeAndFallsBackWithReasonOnError() async throws {
     let tempFile = NSTemporaryDirectory() + "haiyin-serve-test-\(UUID().uuidString).json"
     defer { try? FileManager.default.removeItem(atPath: tempFile) }
-    let configJSON = #"{"backend":"claude","key":"hy-0123456789abcdef0123456789abcdef","port":19837}"#
+    // 新版无 key 的 serve.json 可正常读取，且请求不带 Authorization 头
+    let configJSON = #"{"backend":"claude","enabled":true,"port":19837}"#
     try Data(configJSON.utf8).write(to: URL(fileURLWithPath: tempFile))
+
+    // 兼容旧版带 key 的 serve.json
+    let legacyFile = NSTemporaryDirectory() + "haiyin-serve-legacy-\(UUID().uuidString).json"
+    defer { try? FileManager.default.removeItem(atPath: legacyFile) }
+    try Data(#"{"backend":"agy","key":"hy-0123456789abcdef0123456789abcdef","port":19837}"#.utf8)
+      .write(to: URL(fileURLWithPath: legacyFile))
+    let legacyCfg = try XCTUnwrap(ShotServeConfig.load(from: legacyFile))
+    XCTAssertEqual(legacyCfg.backend, "agy")
+    XCTAssertEqual(legacyCfg.port, 19837)
 
     // 正常返回
     let okResult = try await ShotTranslator.translate(
@@ -309,7 +319,7 @@ final class ShotInPlaceTests: XCTestCase {
       target: Locale.Language(identifier: "zh-Hans"),
       serveConfigPath: tempFile,
       transport: { request in
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer hy-0123456789abcdef0123456789abcdef")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"), "免 Key 后截图翻译不应发送 Authorization 头")
         let body = #"{"choices":[{"message":{"content":"```json\n[\"选择模型\"]\n```"}}]}"#
         let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         return (Data(body.utf8), resp)

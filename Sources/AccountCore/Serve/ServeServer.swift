@@ -334,7 +334,7 @@ public final class ServeServer: @unchecked Sendable {
     let config = configStore.current()
 
     let corsOrigin: String?
-    switch ServeSecurity.validate(request: request, expectedKey: config.key, port: port) {
+    switch ServeSecurity.validate(request: request, port: port) {
     case .preflight(let origin):
       logRequest(method: request.method, path: request.path, backend: nil, chars: 0, ms: elapsedMs(since: startTime), status: 204)
       sendFinal(ServeHTTPResponseBuilder.preflight(corsOrigin: origin), on: connection)
@@ -486,7 +486,7 @@ public final class ServeServer: @unchecked Sendable {
     accountISOFormatter.string(from: Date())
   }
 
-  /// 日志严格只记录时间、后端、字数、耗时、状态码，绝不记录原文、译文或 Key。
+  /// 日志严格只记录时间、后端、字数、耗时、状态码，绝不记录原文或译文。
   private func logRequest(
     method: String,
     path: String,

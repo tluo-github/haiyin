@@ -17,28 +17,28 @@ final class ServeTests: XCTestCase {
     }
   }
 
-  // MARK: - 1. 配置文件读写与 0600 权限
+  // MARK: - 1. 配置文件读写、旧版兼容与 0600 权限
 
   func testConfigEnsureExistsPermissionsAndHotReload() throws {
     let url = tempDir.appendingPathComponent("serve.json")
     let created = try ServeConfigStore.ensureExists(at: url)
     XCTAssertEqual(created.backend, .claude)
     XCTAssertEqual(created.port, 19837)
-    XCTAssertTrue(created.key.hasPrefix("hy-"))
-    XCTAssertEqual(created.key.count, 35)
-    let hexPart = created.key.dropFirst(3)
-    XCTAssertTrue(hexPart.allSatisfy { "0123456789abcdef".contains($0) })
+    XCTAssertEqual(created.enabled, true)
+    XCTAssertTrue(created.isEnabled)
+
+    let rawText = try String(contentsOf: url, encoding: .utf8)
+    XCTAssertFalse(rawText.contains("\"key\""), "新生成的 serve.json 不应包含 key 字段")
 
     let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
     let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
     XCTAssertEqual(perms, 0o600, "serve.json 必须保持 0600 权限")
 
-    // 热重载：修改文件后 ServeConfigStore.current() 无需重启立即读到新后端与新 Key
+    // 热重载：修改文件后 ServeConfigStore.current() 无需重启立即读到新后端与开关
     let store = ServeConfigStore(fileURL: url)
     XCTAssertEqual(store.current().backend, .claude)
 
-    let updated = ServeConfig(backend: .agy, key: ServeConfig.generateKey(), port: 19837)
-    // 确保 mtime 有差异（不同文件系统秒级精度下顺便改变内容字节或时间戳）
+    let updated = ServeConfig(backend: .agy, port: 19837, enabled: false)
     try ServeConfigStore.save(updated, to: url)
     try FileManager.default.setAttributes(
       [.modificationDate: Date().addingTimeInterval(2)],
@@ -47,7 +47,26 @@ final class ServeTests: XCTestCase {
 
     let reloaded = store.current()
     XCTAssertEqual(reloaded.backend, .agy)
-    XCTAssertEqual(reloaded.key, updated.key)
+    XCTAssertEqual(reloaded.enabled, false)
+    XCTAssertFalse(reloaded.isEnabled)
+  }
+
+  func testLegacyConfigWithKeyAndWithoutEnabledLoadsAndStripsKeyOnSave() throws {
+    let url = tempDir.appendingPathComponent("legacy-serve.json")
+    let legacyJSON = #"{"backend":"claude","key":"hy-0123456789abcdef0123456789abcdef","port":19837}"#
+    try Data(legacyJSON.utf8).write(to: url)
+
+    let loaded = try ServeConfigStore.load(from: url)
+    XCTAssertEqual(loaded.backend, .claude)
+    XCTAssertEqual(loaded.port, 19837)
+    XCTAssertNil(loaded.enabled, "旧文件无 enabled 字段时应解码为 nil")
+    XCTAssertTrue(loaded.isEnabled, "enabled 缺省应视为 true")
+
+    // 下次保存时自然去掉 key 字段
+    try ServeConfigStore.save(loaded, to: url)
+    let savedText = try String(contentsOf: url, encoding: .utf8)
+    XCTAssertFalse(savedText.contains("\"key\""), "重新保存后应自然去掉旧 key 字段")
+    XCTAssertFalse(savedText.contains("hy-0123456789abcdef"), "重新保存后不得残留旧 key 值")
   }
 
   // MARK: - 2. HTTP 请求解析（半包、粘包、超大、异常）
@@ -102,69 +121,56 @@ final class ServeTests: XCTestCase {
     }
   }
 
-  // MARK: - 3. Key、Host、Origin 与 OPTIONS 预检
+  // MARK: - 3. Host、Origin 与 OPTIONS 预检（免 Key，Host 与 Origin 一条不松）
 
-  func testSecurityKeyHostOriginAndPreflight() {
-    let key = "hy-0123456789abcdef0123456789abcdef"
+  func testSecurityHostOriginAndPreflight() {
     let port = 19837
 
-    // 恒定时间比较
-    XCTAssertTrue(ServeSecurity.constantTimeEqual(key, key))
-    XCTAssertFalse(ServeSecurity.constantTimeEqual(key, "hy-0123456789abcdef0123456789abcde0"))
-    XCTAssertFalse(ServeSecurity.constantTimeEqual(key, "hy-short"))
-
-    // 1. 合法 Host + 合法 Key + 无 Origin（curl / 截图）
+    // 1. 合法 Host + 无 Key + 无 Origin（curl / 截图）→ 放行
     let okLocal = ServeHTTPRequest(
       method: "GET",
       path: "/v1/models",
-      headers: ["Host": "127.0.0.1:19837", "Authorization": "Bearer \(key)"]
+      headers: ["Host": "127.0.0.1:19837"]
     )
-    XCTAssertEqual(ServeSecurity.validate(request: okLocal, expectedKey: key, port: port), .allow(corsOrigin: nil))
+    XCTAssertEqual(ServeSecurity.validate(request: okLocal, port: port), .allow(corsOrigin: nil))
 
-    // 2. localhost:<port> 同样允许
-    let okLocalhost = ServeHTTPRequest(
+    // 2. 带旧 Authorization 头（旧客户端）→ 忽略并放行
+    let okLegacyAuth = ServeHTTPRequest(
       method: "GET",
       path: "/v1/models",
-      headers: ["Host": "LOCALHOST:19837", "Authorization": "bearer \(key)"]
+      headers: ["Host": "LOCALHOST:19837", "Authorization": "Bearer hy-legacy-token"]
     )
-    XCTAssertEqual(ServeSecurity.validate(request: okLocalhost, expectedKey: key, port: port), .allow(corsOrigin: nil))
+    XCTAssertEqual(ServeSecurity.validate(request: okLegacyAuth, port: port), .allow(corsOrigin: nil))
 
-    // 3. DNS 重绑定：非法 Host 或端口不对 → 403
+    // 3. DNS 重绑定：缺失或非法 Host、端口不对 → 403
+    let missingHost = ServeHTTPRequest(method: "GET", path: "/v1/models", headers: [:])
+    XCTAssertEqual(ServeSecurity.validate(request: missingHost, port: port), .reject(.forbiddenOrigin))
+
     for badHost in ["evil.com:19837", "127.0.0.1:19838", "0.0.0.0:19837", "127.0.0.1", ""] {
       let req = ServeHTTPRequest(
         method: "GET",
         path: "/v1/models",
-        headers: ["Host": badHost, "Authorization": "Bearer \(key)"]
+        headers: ["Host": badHost]
       )
       XCTAssertEqual(
-        ServeSecurity.validate(request: req, expectedKey: key, port: port),
+        ServeSecurity.validate(request: req, port: port),
         .reject(.forbiddenOrigin),
         "Host=\(badHost) 必须 403"
       )
     }
 
-    // 4. 缺失或错误 Key → 401
-    let noKey = ServeHTTPRequest(method: "GET", path: "/v1/models", headers: ["Host": "127.0.0.1:19837"])
-    XCTAssertEqual(ServeSecurity.validate(request: noKey, expectedKey: key, port: port), .reject(.invalidAPIKey))
-
-    let wrongKey = ServeHTTPRequest(
-      method: "GET",
-      path: "/v1/models",
-      headers: ["Host": "127.0.0.1:19837", "Authorization": "Bearer hy-wrong"]
-    )
-    XCTAssertEqual(ServeSecurity.validate(request: wrongKey, expectedKey: key, port: port), .reject(.invalidAPIKey))
-
-    // 5. Origin：chrome-extension:// 放行；https / http / null / 注入一律 403
+    // 4. Origin：chrome-extension:// 放行；普通网页 / null / 空 / 注入一律 403
     let extOrigin = "chrome-extension://abcdefghijklmnop"
     let okExt = ServeHTTPRequest(
       method: "POST",
       path: "/v1/chat/completions",
-      headers: ["Host": "127.0.0.1:19837", "Origin": extOrigin, "Authorization": "Bearer \(key)"]
+      headers: ["Host": "127.0.0.1:19837", "Origin": extOrigin]
     )
-    XCTAssertEqual(ServeSecurity.validate(request: okExt, expectedKey: key, port: port), .allow(corsOrigin: extOrigin))
+    XCTAssertEqual(ServeSecurity.validate(request: okExt, port: port), .allow(corsOrigin: extOrigin))
 
     for badOrigin in [
       "https://example.com",
+      "http://example.com",
       "http://127.0.0.1:19837",
       "null",
       "",
@@ -175,36 +181,148 @@ final class ServeTests: XCTestCase {
       let req = ServeHTTPRequest(
         method: "POST",
         path: "/v1/chat/completions",
-        headers: ["Host": "127.0.0.1:19837", "Origin": badOrigin, "Authorization": "Bearer \(key)"]
+        headers: ["Host": "127.0.0.1:19837", "Origin": badOrigin]
       )
       XCTAssertEqual(
-        ServeSecurity.validate(request: req, expectedKey: key, port: port),
+        ServeSecurity.validate(request: req, port: port),
         .reject(.forbiddenOrigin),
         "Origin=\(badOrigin) 必须 403"
       )
     }
 
-    // 6. OPTIONS 预检：只对 chrome-extension:// 放行（无需 Key），其余 403
+    // 5. OPTIONS 预检：只对 chrome-extension:// 放行，无 Origin / 普通网页 / null 一律 403
     let okPreflight = ServeHTTPRequest(
       method: "OPTIONS",
       path: "/v1/chat/completions",
       headers: ["Host": "127.0.0.1:19837", "Origin": extOrigin]
     )
-    XCTAssertEqual(ServeSecurity.validate(request: okPreflight, expectedKey: key, port: port), .preflight(corsOrigin: extOrigin))
+    XCTAssertEqual(ServeSecurity.validate(request: okPreflight, port: port), .preflight(corsOrigin: extOrigin))
 
     let noOriginPreflight = ServeHTTPRequest(
       method: "OPTIONS",
       path: "/v1/chat/completions",
       headers: ["Host": "127.0.0.1:19837"]
     )
-    XCTAssertEqual(ServeSecurity.validate(request: noOriginPreflight, expectedKey: key, port: port), .reject(.forbiddenOrigin))
+    XCTAssertEqual(ServeSecurity.validate(request: noOriginPreflight, port: port), .reject(.forbiddenOrigin))
 
-    let webPreflight = ServeHTTPRequest(
-      method: "OPTIONS",
-      path: "/v1/chat/completions",
-      headers: ["Host": "127.0.0.1:19837", "Origin": "https://example.com"]
-    )
-    XCTAssertEqual(ServeSecurity.validate(request: webPreflight, expectedKey: key, port: port), .reject(.forbiddenOrigin))
+    for badPreflightOrigin in ["https://example.com", "null"] {
+      let preflight = ServeHTTPRequest(
+        method: "OPTIONS",
+        path: "/v1/chat/completions",
+        headers: ["Host": "127.0.0.1:19837", "Origin": badPreflightOrigin]
+      )
+      XCTAssertEqual(ServeSecurity.validate(request: preflight, port: port), .reject(.forbiddenOrigin))
+    }
+  }
+
+  // MARK: - 3b. 默认自动安装判断（纯函数各种组合）
+
+  func testShouldAutoInstallCombinations() {
+    let appPath = "/Applications/海印.app"
+
+    // 全部条件满足：enabled 缺省（nil）或 true → 自动安装
+    XCTAssertTrue(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: nil,
+      isInstalled: false,
+      bundlePath: appPath,
+      programExists: true,
+      hasSupportedCLI: true,
+      isRunningTests: false,
+      isPreviewInstance: false
+    ))
+    XCTAssertTrue(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: true,
+      isInstalled: false,
+      bundlePath: appPath + "/",
+      programExists: true,
+      hasSupportedCLI: true,
+      isRunningTests: false,
+      isPreviewInstance: false
+    ))
+
+    // 用户手动关过（enabled=false）→ 不自动装
+    XCTAssertFalse(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: false,
+      isInstalled: false,
+      bundlePath: appPath,
+      programExists: true,
+      hasSupportedCLI: true,
+      isRunningTests: false,
+      isPreviewInstance: false
+    ))
+
+    // LaunchAgent 已安装 → 不重复装
+    XCTAssertFalse(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: true,
+      isInstalled: true,
+      bundlePath: appPath,
+      programExists: true,
+      hasSupportedCLI: true,
+      isRunningTests: false,
+      isPreviewInstance: false
+    ))
+
+    // 不是从 /Applications/海印.app 启动（开发编译产物 / 其他目录）→ 不自动装
+    for devPath in [
+      "/Users/luotao/Code/haiyin/.build/release/HaiyinApp",
+      "/tmp/海印.app",
+      "/Applications/Haiyin.app",
+      "",
+    ] {
+      XCTAssertFalse(ServeLaunchAgent.shouldAutoInstall(
+        configEnabled: nil,
+        isInstalled: false,
+        bundlePath: devPath,
+        programExists: true,
+        hasSupportedCLI: true,
+        isRunningTests: false,
+        isPreviewInstance: false
+      ), "bundlePath=\(devPath) 不得自动装")
+    }
+
+    // /Applications/海印.app 里的 haiyin 程序不存在 → 不自动装
+    XCTAssertFalse(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: nil,
+      isInstalled: false,
+      bundlePath: appPath,
+      programExists: false,
+      hasSupportedCLI: true,
+      isRunningTests: false,
+      isPreviewInstance: false
+    ))
+
+    // 本机找不到 claude 或 agy → 不自动装
+    XCTAssertFalse(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: nil,
+      isInstalled: false,
+      bundlePath: appPath,
+      programExists: true,
+      hasSupportedCLI: false,
+      isRunningTests: false,
+      isPreviewInstance: false
+    ))
+
+    // 单测环境 → 不自动装
+    XCTAssertFalse(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: nil,
+      isInstalled: false,
+      bundlePath: appPath,
+      programExists: true,
+      hasSupportedCLI: true,
+      isRunningTests: true,
+      isPreviewInstance: false
+    ))
+
+    // 预览实例（HAIYIN_PREVIEW_CMD_FILE）→ 不自动装
+    XCTAssertFalse(ServeLaunchAgent.shouldAutoInstall(
+      configEnabled: nil,
+      isInstalled: false,
+      bundlePath: appPath,
+      programExists: true,
+      hasSupportedCLI: true,
+      isRunningTests: false,
+      isPreviewInstance: true
+    ))
   }
 
   // MARK: - 4. OpenAI 请求解析与 SSE / 非流式响应拼包
@@ -420,11 +538,38 @@ final class ServeTests: XCTestCase {
     }
   }
 
+  private func sendRawHTTP(port: Int, rawRequest: String) throws -> String {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    XCTAssertGreaterThanOrEqual(fd, 0)
+    defer { close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = in_port_t(port).bigEndian
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let connected = withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+        Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+      }
+    }
+    XCTAssertEqual(connected, 0)
+    _ = rawRequest.withCString { cstr in
+      Darwin.write(fd, cstr, strlen(cstr))
+    }
+    var out = Data()
+    var buf = [UInt8](repeating: 0, count: 4096)
+    while true {
+      let n = Darwin.read(fd, &buf, buf.count)
+      if n <= 0 { break }
+      out.append(contentsOf: buf[0..<n])
+    }
+    return String(decoding: out, as: UTF8.self)
+  }
+
   func testServeServerEndToEndAuthCORSAndLogPrivacy() async throws {
     let port = Int.random(in: 24000...29000)
-    let key = ServeConfig.generateKey()
     let cfgURL = tempDir.appendingPathComponent("serve-e2e.json")
-    try ServeConfigStore.save(ServeConfig(backend: .claude, key: key, port: port), to: cfgURL)
+    try ServeConfigStore.save(ServeConfig(backend: .claude, port: port, enabled: true), to: cfgURL)
 
     let store = ServeConfigStore(fileURL: cfgURL)
     let logs = LogBox()
@@ -445,21 +590,34 @@ final class ServeTests: XCTestCase {
     let baseURL = URL(string: "http://127.0.0.1:\(port)")!
     let session = URLSession(configuration: .ephemeral)
 
-    // 1. 不带 Key → 401
-    let (_, resp401) = try await session.data(from: baseURL.appendingPathComponent("v1/models"))
-    XCTAssertEqual((resp401 as? HTTPURLResponse)?.statusCode, 401)
+    // 1. 不带 Key 访问 /v1/models → 200
+    let (_, respNoKey) = try await session.data(from: baseURL.appendingPathComponent("v1/models"))
+    XCTAssertEqual((respNoKey as? HTTPURLResponse)?.statusCode, 200)
 
-    // 2. 非法 Origin → 403
-    var badOriginReq = URLRequest(url: baseURL.appendingPathComponent("v1/models"))
-    badOriginReq.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-    badOriginReq.setValue("https://example.com", forHTTPHeaderField: "Origin")
-    let (_, resp403) = try await session.data(for: badOriginReq)
-    XCTAssertEqual((resp403 as? HTTPURLResponse)?.statusCode, 403)
+    // 2. 带旧 Authorization 头 → 忽略并 200
+    var legacyAuthReq = URLRequest(url: baseURL.appendingPathComponent("v1/models"))
+    legacyAuthReq.setValue("Bearer hy-legacy-key", forHTTPHeaderField: "Authorization")
+    let (_, respLegacyAuth) = try await session.data(for: legacyAuthReq)
+    XCTAssertEqual((respLegacyAuth as? HTTPURLResponse)?.statusCode, 200)
 
-    // 3. chrome-extension:// Origin + 非流式 Claude
+    // 3. 普通网页 Origin 与 null Origin → 403
+    for badOrigin in ["https://example.com", "null"] {
+      var badOriginReq = URLRequest(url: baseURL.appendingPathComponent("v1/models"))
+      badOriginReq.setValue(badOrigin, forHTTPHeaderField: "Origin")
+      let (_, resp403) = try await session.data(for: badOriginReq)
+      XCTAssertEqual((resp403 as? HTTPURLResponse)?.statusCode, 403, "Origin=\(badOrigin) 必须 403")
+    }
+
+    // 4. 错 Host（防 DNS 重绑定）→ 403
+    let badHostResp = try sendRawHTTP(
+      port: port,
+      rawRequest: "GET /v1/models HTTP/1.1\r\nHost: evil.com:\(port)\r\n\r\n"
+    )
+    XCTAssertTrue(badHostResp.hasPrefix("HTTP/1.1 403 Forbidden\r\n"), "错 Host 必须 403，实际：\(badHostResp)")
+
+    // 5. chrome-extension:// Origin + 不带 Key + 非流式 Claude → 200
     var chatReq = URLRequest(url: baseURL.appendingPathComponent("v1/chat/completions"))
     chatReq.httpMethod = "POST"
-    chatReq.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     chatReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
     chatReq.setValue("chrome-extension://abc123", forHTTPHeaderField: "Origin")
     chatReq.httpBody = Data(#"{"messages":[{"role":"user","content":"\#(secretText)"}],"stream":false}"#.utf8)
@@ -472,13 +630,12 @@ final class ServeTests: XCTestCase {
     let msg = try XCTUnwrap(choices.first?["message"] as? [String: Any])
     XCTAssertEqual(msg["content"] as? String, "C:译文")
 
-    // 4. 改 serve.json 切到 agy，不重启立即走 agy 且流式正常
-    try ServeConfigStore.save(ServeConfig(backend: .agy, key: key, port: port), to: cfgURL)
+    // 6. 改 serve.json 切到 agy，不重启立即走 agy 且流式正常
+    try ServeConfigStore.save(ServeConfig(backend: .agy, port: port, enabled: true), to: cfgURL)
     try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3)], ofItemAtPath: cfgURL.path)
 
     var streamReq = URLRequest(url: baseURL.appendingPathComponent("v1/chat/completions"))
     streamReq.httpMethod = "POST"
-    streamReq.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     streamReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
     streamReq.httpBody = Data(#"{"messages":[{"role":"user","content":"\#(secretText)"}],"stream":true}"#.utf8)
     let (sseData, sseResp) = try await session.data(for: streamReq)
@@ -489,11 +646,10 @@ final class ServeTests: XCTestCase {
     XCTAssertTrue(sseText.contains(#""finish_reason":"stop""#))
     XCTAssertTrue(sseText.contains("data: [DONE]"))
 
-    // 5. 日志脱敏检查：绝不含原文、译文或 Key
+    // 7. 日志脱敏检查：绝不含原文或译文
     let joinedLogs = logs.all().joined(separator: "\n")
     XCTAssertFalse(joinedLogs.contains(secretText), "日志绝不能包含原文")
     XCTAssertFalse(joinedLogs.contains("译文"), "日志绝不能包含译文")
-    XCTAssertFalse(joinedLogs.contains(key), "日志绝不能包含 Key")
     XCTAssertTrue(joinedLogs.contains("backend=claude"))
     XCTAssertTrue(joinedLogs.contains("backend=agy"))
 
@@ -609,9 +765,8 @@ final class ServeTests: XCTestCase {
 
   func testQueuedRequestSkippedWhenClientDisconnects() async throws {
     let port = Int.random(in: 29001...34000)
-    let key = ServeConfig.generateKey()
     let cfgURL = tempDir.appendingPathComponent("serve-499.json")
-    try ServeConfigStore.save(ServeConfig(backend: .claude, key: key, port: port), to: cfgURL)
+    try ServeConfigStore.save(ServeConfig(backend: .claude, port: port, enabled: true), to: cfgURL)
 
     let store = ServeConfigStore(fileURL: cfgURL)
     let logs = LogBox()
@@ -629,7 +784,6 @@ final class ServeTests: XCTestCase {
     let url = URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
-    req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.httpBody = Data(#"{"messages":[{"role":"user","content":"Hello"}],"stream":false}"#.utf8)
 
@@ -656,7 +810,7 @@ final class ServeTests: XCTestCase {
     }
     XCTAssertEqual(connected, 0)
     let body = #"{"messages":[{"role":"user","content":"Cancel me"}],"stream":false}"#
-    let rawReq = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(key)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+    let rawReq = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
     _ = rawReq.withCString { cstr in
       Darwin.write(fd, cstr, strlen(cstr))
     }

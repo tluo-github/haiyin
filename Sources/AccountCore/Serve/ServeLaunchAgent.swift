@@ -1,7 +1,8 @@
 import Darwin
 import Foundation
+import os
 
-/// 本机翻译服务状态快照（不含完整 Key，适合 CLI 与设置页展示）。
+/// 本机翻译服务状态快照，适合 CLI 与设置页展示。
 public struct ServeStatusInfo: Codable, Equatable, Sendable {
   public let installed: Bool
   public let loaded: Bool
@@ -34,7 +35,9 @@ public struct ServeStatusInfo: Codable, Equatable, Sendable {
 /// 写法对照 `ShotLaunchAgent`（`RunAtLoad` + `KeepAlive`），程序路径固定 `/Applications/海印.app/Contents/MacOS/haiyin`。
 public enum ServeLaunchAgent {
   public static let label = "local.luotao.haiyin.serve"
+  public static let appBundlePath = "/Applications/海印.app"
   public static let program = "/Applications/海印.app/Contents/MacOS/haiyin"
+  private static let logger = Logger(subsystem: "local.luotao.haiyin", category: "serve")
 
   public static var plistPath: String {
     AccountPaths.home.appendingPathComponent("Library/LaunchAgents/\(label).plist").path
@@ -59,13 +62,17 @@ public enum ServeLaunchAgent {
     launchctl(["print", service]).status == 0
   }
 
-  /// 安装开机自启：若 `~/.haiyin/serve.json` 不存在先生成，写 plist 并 `launchctl bootstrap`。
-  public static func install() throws {
-    _ = try ServeConfigStore.ensureExists()
-
+  /// 安装开机自启：若 `~/.haiyin/serve.json` 不存在先生成并写入 `enabled=true`，写 plist 并 `launchctl bootstrap`。
+  public static func install(configURL: URL = ServePaths.configFile) throws {
     guard FileManager.default.isExecutableFile(atPath: program) else {
       throw AccountError("找不到 \(program)，请先安装海印到 /Applications/海印.app")
     }
+    var cfg = try ServeConfigStore.ensureExists(at: configURL)
+    if cfg.enabled != true {
+      cfg.enabled = true
+      try ServeConfigStore.save(cfg, to: configURL)
+    }
+
     if isLoaded {
       _ = launchctl(["bootout", service])
     }
@@ -94,8 +101,8 @@ public enum ServeLaunchAgent {
     }
   }
 
-  /// 停止服务并删除 LaunchAgent plist（不删 `~/.haiyin/serve.json`，保留已有 Key 与后端选择）。
-  public static func uninstall() throws {
+  /// 停止服务、删除 LaunchAgent plist，并把 `serve.json` 的 `enabled` 记为 `false`（后续启动、升级不再自动装）。
+  public static func uninstall(configURL: URL = ServePaths.configFile) throws {
     if isLoaded {
       let r = launchctl(["bootout", service])
       guard r.status == 0 else {
@@ -104,6 +111,72 @@ public enum ServeLaunchAgent {
     }
     if isInstalled {
       try FileManager.default.removeItem(atPath: plistPath)
+    }
+    var cfg = (try? ServeConfigStore.load(from: configURL)) ?? ServeConfig.makeDefault()
+    cfg.enabled = false
+    try ServeConfigStore.save(cfg, to: configURL)
+  }
+
+  /// 判断当前是否运行自正式安装路径 `/Applications/海印.app`。
+  public static func isRunningFromApplicationsApp(_ bundlePath: String) -> Bool {
+    guard !bundlePath.isEmpty else { return false }
+    let normalized = URL(fileURLWithPath: bundlePath).standardizedFileURL.path
+    return normalized == appBundlePath
+  }
+
+  /// 判断 App 启动时是否应自动安装本机翻译服务 LaunchAgent（纯函数，便于单测）。
+  public static func shouldAutoInstall(
+    configEnabled: Bool?,
+    isInstalled: Bool,
+    bundlePath: String,
+    programExists: Bool,
+    hasSupportedCLI: Bool,
+    isRunningTests: Bool,
+    isPreviewInstance: Bool
+  ) -> Bool {
+    guard !isRunningTests, !isPreviewInstance else { return false }
+    guard isRunningFromApplicationsApp(bundlePath) else { return false }
+    guard configEnabled != false else { return false }
+    guard !isInstalled else { return false }
+    guard programExists else { return false }
+    guard hasSupportedCLI else { return false }
+    return true
+  }
+
+  /// 本机是否找得到 `claude` 或 `agy` 可执行文件。
+  public static func hasAvailableBackendCLI() -> Bool {
+    ((try? ClaudeAccounts.binary()) != nil) || ((try? AgyAccounts.binary()) != nil)
+  }
+
+  /// App 启动后在后台按条件自动安装本机翻译服务；失败只写日志，不弹窗、不抛错。
+  public static func autoInstallIfNeeded(
+    bundlePath: String = Bundle.main.bundlePath,
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    configURL: URL = ServePaths.configFile
+  ) {
+    let isTests = NSClassFromString("XCTestCase") != nil
+    let isPreview = !(environment["HAIYIN_PREVIEW_CMD_FILE"] ?? "").isEmpty
+    let configEnabled = (try? ServeConfigStore.load(from: configURL))?.enabled
+    let programExists = FileManager.default.isExecutableFile(atPath: program)
+    let hasCLI = hasAvailableBackendCLI()
+
+    guard shouldAutoInstall(
+      configEnabled: configEnabled,
+      isInstalled: isInstalled,
+      bundlePath: bundlePath,
+      programExists: programExists,
+      hasSupportedCLI: hasCLI,
+      isRunningTests: isTests,
+      isPreviewInstance: isPreview
+    ) else {
+      return
+    }
+
+    do {
+      try install(configURL: configURL)
+      logger.info("已自动安装本机翻译服务 LaunchAgent")
+    } catch {
+      logger.error("自动安装本机翻译服务失败：\(error.localizedDescription, privacy: .public)")
     }
   }
 

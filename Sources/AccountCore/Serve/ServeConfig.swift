@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 /// 本机翻译服务（`haiyin serve`）支持的两家 CLI 后端。
 public enum ServeBackendKind: String, Codable, CaseIterable, Sendable, Equatable {
@@ -18,41 +17,32 @@ public enum ServeBackendKind: String, Codable, CaseIterable, Sendable, Equatable
   }
 }
 
-/// `~/.haiyin/serve.json` 持久化结构（接口约定不可随意改动）。
+/// `~/.haiyin/serve.json` 持久化结构（旧文件里多余的 `key` 字段解码时自动忽略，下次保存自然去掉）。
 public struct ServeConfig: Codable, Equatable, Sendable {
   public static let defaultPort = 19837
   public static let defaultBackend: ServeBackendKind = .claude
 
   public var backend: ServeBackendKind
-  public var key: String
   public var port: Int
+  /// 是否允许 App 启动时自动安装 LaunchAgent；缺省（`nil`）视为 `true`。
+  public var enabled: Bool?
+
+  public var isEnabled: Bool {
+    enabled ?? true
+  }
 
   public init(
     backend: ServeBackendKind = Self.defaultBackend,
-    key: String,
-    port: Int = Self.defaultPort
+    port: Int = Self.defaultPort,
+    enabled: Bool? = nil
   ) {
     self.backend = backend
-    self.key = key
     self.port = port
-  }
-
-  /// 生成 `hy-<32 位随机小写十六进制>` 格式的 API Key。
-  public static func generateKey() -> String {
-    var bytes = [UInt8](repeating: 0, count: 16)
-    let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-    if status != errSecSuccess {
-      // 极低概率退化：用 SystemRandomNumberGenerator 补齐随机字节
-      var rng = SystemRandomNumberGenerator()
-      for i in bytes.indices {
-        bytes[i] = UInt8.random(in: 0...255, using: &rng)
-      }
-    }
-    return "hy-" + bytes.map { String(format: "%02x", $0) }.joined()
+    self.enabled = enabled
   }
 
   public static func makeDefault() -> ServeConfig {
-    ServeConfig(backend: defaultBackend, key: generateKey(), port: defaultPort)
+    ServeConfig(backend: defaultBackend, port: defaultPort, enabled: true)
   }
 }
 
@@ -98,8 +88,8 @@ public final class ServeConfigStore: @unchecked Sendable {
   public static func load(from url: URL = ServePaths.configFile) throws -> ServeConfig {
     let data = try Data(contentsOf: url)
     let config = try JSONDecoder().decode(ServeConfig.self, from: data)
-    guard !config.key.isEmpty, (1...65535).contains(config.port) else {
-      throw AccountError("serve.json 配置字段无效（key 为空或端口超出范围）")
+    guard (1...65535).contains(config.port) else {
+      throw AccountError("serve.json 配置字段无效（端口超出范围）")
     }
     return config
   }
