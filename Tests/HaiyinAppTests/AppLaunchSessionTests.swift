@@ -403,4 +403,33 @@ final class AppLaunchSessionTests: XCTestCase {
     XCTAssertFalse(untitled.contains("set name of targetSession"))
     XCTAssertTrue(untitled.contains("return (unique ID of targetSession) as text"))
   }
+
+  // MARK: - agy 投递失败提示判定
+
+  func testAgyDeliveryFailureMessageDecision() {
+    // 成功且无警告：不提示
+    XCTAssertNil(Terminal.agyDeliveryFailureMessage(for: .init(delivered: true, warning: nil)))
+    XCTAssertNil(Terminal.agyDeliveryFailureMessage(for: .init(delivered: true, warning: "  \n ")))
+
+    // 成功但带警告：提示该警告
+    XCTAssertEqual(
+      Terminal.agyDeliveryFailureMessage(for: .init(delivered: true, warning: "  首次发送超时，已重投送达  ")),
+      "首次发送超时，已重投送达"
+    )
+
+    // 失败带 warning：提示该 warning
+    XCTAssertEqual(
+      Terminal.agyDeliveryFailureMessage(for: .init(delivered: false, warning: "agy 等待启动日志超时")),
+      "agy 等待启动日志超时"
+    )
+
+    // 失败无 warning：使用默认文案且不误导为自动化权限问题
+    let fallbackFromNil = Terminal.agyDeliveryFailureMessage(for: .init(delivered: false, warning: nil))
+    XCTAssertNotNil(fallbackFromNil)
+    XCTAssertFalse(fallbackFromNil?.isEmpty ?? true)
+    XCTAssertFalse(fallbackFromNil?.contains("自动化") ?? true)
+
+    let fallbackFromBlank = Terminal.agyDeliveryFailureMessage(for: .init(delivered: false, warning: "   "))
+    XCTAssertEqual(fallbackFromBlank, fallbackFromNil)
+  }
 }

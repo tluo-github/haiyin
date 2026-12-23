@@ -1404,8 +1404,8 @@ enum CollabTab: String, CaseIterable, Identifiable {
       if normalizedTool == "agy" {
         let memberId = bound?.id ?? ""
         if let deferredPrompt = plan.deferredAgyPrompt, !deferredPrompt.isEmpty {
-          await Task.detached(priority: .userInitiated) {
-            _ = AgyStartupDelivery.deliverOpeningTask(
+          let outcome = await Task.detached(priority: .userInitiated) {
+            AgyStartupDelivery.deliverOpeningTask(
               paneId: sessionId,
               memberId: memberId,
               sessionTitle: explicitTitle,
@@ -1414,6 +1414,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
             )
           }.value
           await refresh()
+          Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
         } else if let explicitTitle {
           await Task.detached(priority: .userInitiated) {
             AgyStartupDelivery.applyTitleAfterStartup(

@@ -18,14 +18,15 @@ extension Haiyin {
       if !prompt.isEmpty {
         Task {
           guard let sessionId = try? await Terminal.openTab(command, in: directory) else { return }
-          await Task.detached(priority: .userInitiated) {
-            _ = AgyStartupDelivery.deliverOpeningTask(
+          let outcome = await Task.detached(priority: .userInitiated) {
+            AgyStartupDelivery.deliverOpeningTask(
               paneId: sessionId,
               openingTask: prompt,
               deadline: Date().addingTimeInterval(60)
             )
           }.value
           await Collab.shared.refresh()
+          Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
         }
       } else {
         Terminal.run(command, in: directory)
