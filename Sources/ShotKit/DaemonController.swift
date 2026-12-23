@@ -57,6 +57,19 @@ final class ShotDaemonController {
     let view = panel.overlay
     view.onFinish = { [weak self] image, output in self?.finish(image, output) }
     view.onCancel = { [weak self] in self?.cancel() }
+    view.onBeforeSystemDialog = { [weak self] in
+      guard let self else { return }
+      for overlay in self.panels { overlay.level = .floating }
+      NSApp.activate()
+    }
+    view.onAfterSystemDialog = { [weak self, weak view] in
+      guard let self else { return }
+      for overlay in self.panels { overlay.level = .screenSaver }
+      if let view, let owner = view.window, owner.isVisible {
+        owner.makeKeyAndOrderFront(nil)
+        owner.makeFirstResponder(view)
+      }
+    }
     view.onClaim = { [weak self, weak view] in
       guard let self, let view else { return }
       selected = view
@@ -355,10 +368,10 @@ final class ShotDaemonController {
     case .download:
       // 先结束鼠标按下时的绘图事务，再进入系统存储框的模态循环。
       DispatchQueue.main.async { [weak self] in self?.saveImage(image) }
-    case .recognize, .translate:
+    case .recognize:
       hide(returnFocus: false)
       let id = UUID()
-      let result = ShotTextWindow(image: image, translate: output == .translate)
+      let result = ShotTextWindow(image: image)
       results[id] = result
       result.onClose = { [weak self] in self?.results[id] = nil }
       NSApp.activate()

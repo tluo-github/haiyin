@@ -56,6 +56,11 @@ let package = Package(
       dependencies: ["haiyin", "HaiyinCore"],
       path: "Tests/HaiyinCLITests"
     ),
+    .testTarget(
+      name: "ShotKitTests",
+      dependencies: ["ShotKit"],
+      path: "Tests/ShotKitTests"
+    ),
   ],
   swiftLanguageModes: [.v5]
 )

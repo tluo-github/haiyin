@@ -18,6 +18,7 @@ final class ShotToolbar {
   var tool: ShotTool?
   var width = 1
   var color = 0
+  var translated = false
   private var targets: [(CGRect, Action)] = []
   private let tip = CATextLayer()
   private let gray = NSColor(white: 0.34, alpha: 1)
@@ -30,7 +31,7 @@ final class ShotToolbar {
   func hover(_ point: CGPoint) {
     let label: String
     switch hit(point) {
-    case .translate: label = "翻译"
+    case .translate: label = translated ? "显示原图" : "翻译"
     case .recognize: label = "识别文字"
     case .download: label = "下载"
     case .finish: label = "完成"
@@ -89,6 +90,7 @@ final class ShotToolbar {
       targets.append((rect, action))
       var ink = gray
       if let tool, action == .tool(tool) { ink = green }
+      if action == .translate && translated { ink = green }
       if action == .undo && !canUndo { ink = gray.withAlphaComponent(0.35) }
       if action == .cancel { ink = Self.colors[0] }
       if action == .finish { ink = green }

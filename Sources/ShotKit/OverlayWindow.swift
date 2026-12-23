@@ -28,6 +28,7 @@ final class ShotOverlayPanel: NSPanel {
     // 文字输入框与承载图层的视图并列，交给系统处理中文输入法。
     let container = NSView(frame: overlay.frame)
     overlay.autoresizingMask = [.width, .height]
+    container.addSubview(overlay.systemTranslatorView)
     container.addSubview(overlay)
     contentView = container
     acceptsMouseMovedEvents = true
@@ -47,13 +48,25 @@ final class ShotOverlayPanel: NSPanel {
 /// 全部用图层画（拖动时只改路径，不重画整张 Retina 大图）。
 @MainActor
 final class ShotOverlayView: NSView {
-  enum Output { case clipboard, download, recognize, translate }
+  enum Output { case clipboard, download, recognize }
   var onFinish: ((CGImage, Output) -> Void)?
   var onCancel: (() -> Void)?
+  var onBeforeSystemDialog: (() -> Void)? {
+    didSet { systemTranslator.onBeforeSystemDialog = onBeforeSystemDialog }
+  }
+  var onAfterSystemDialog: (() -> Void)? {
+    didSet { systemTranslator.onAfterSystemDialog = onAfterSystemDialog }
+  }
 
   var onClaim: (() -> Void)?
   var onClearOrCancel: (() -> Void)?
   var canHover: () -> Bool = { true }
+
+  private enum TranslationState {
+    case idle
+    case translating(token: UUID, task: Task<Void, Never>)
+    case ready(image: CGImage, badge: String, showing: Bool)
+  }
 
   private var image: CGImage?
   private var windows: [CGRect] = []
@@ -63,19 +76,27 @@ final class ShotOverlayView: NSView {
   private var dragging = false
   private let toolbar = ShotToolbar()
   private let marks = ShotAnnotations()
+  private let systemTranslator = ShotSystemTranslatorHost()
+  private var translationState = TranslationState.idle
+  var systemTranslatorView: NSView { systemTranslator.view }
   var canClaim: () -> Bool = { true }
   var locked: Bool { toolbar.tool != nil || marks.hasMarks }
   private let lens = ShotMagnifier()
 
+  private let translationLayer = CALayer()
   private let dimLayer = CAShapeLayer()
   private let borderLayer = CAShapeLayer()
   private let handleLayer = CAShapeLayer()
   private let saveError = CATextLayer()
   private let sizeLayer = CATextLayer()
+  private let statusLayer = CATextLayer()
+  private let badgeLayer = CATextLayer()
 
   /// 微信绿 #07C160
   private static let accent = NSColor(srgbRed: 7 / 255, green: 193 / 255, blue: 96 / 255, alpha: 1)
   private static let sizeFont = NSFont.systemFont(ofSize: 13, weight: .bold)
+  private static let badgeFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+  private static let statusFont = NSFont.systemFont(ofSize: 13, weight: .medium)
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -103,12 +124,41 @@ final class ShotOverlayView: NSView {
     sizeLayer.shadowOpacity = 0.8
     sizeLayer.shadowRadius = 2
     sizeLayer.shadowOffset = .zero
+    translationLayer.contentsGravity = .resize
+    translationLayer.masksToBounds = true
+    translationLayer.isHidden = true
+
+    statusLayer.font = Self.statusFont
+    statusLayer.fontSize = Self.statusFont.pointSize
+    statusLayer.foregroundColor = NSColor.white.cgColor
+    statusLayer.backgroundColor = NSColor(white: 0.1, alpha: 0.86).cgColor
+    statusLayer.alignmentMode = .center
+    statusLayer.cornerRadius = 6
+    statusLayer.isHidden = true
+
+    badgeLayer.font = Self.badgeFont
+    badgeLayer.fontSize = Self.badgeFont.pointSize
+    badgeLayer.foregroundColor = NSColor(white: 0.96, alpha: 0.95).cgColor
+    badgeLayer.backgroundColor = NSColor(white: 0.08, alpha: 0.72).cgColor
+    badgeLayer.alignmentMode = .center
+    badgeLayer.truncationMode = .end
+    badgeLayer.cornerRadius = 4
+    badgeLayer.isHidden = true
+
+    let noAnim: [String: any CAAction] = ["position": NSNull(), "bounds": NSNull(), "path": NSNull(), "contents": NSNull(),
+                                          "string": NSNull(), "hidden": NSNull(), "frame": NSNull()]
     for l in [dimLayer, borderLayer, handleLayer, sizeLayer] as [CALayer] {
-      l.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull(), "contents": NSNull(),
-                   "string": NSNull(), "hidden": NSNull(), "frame": NSNull()]
+      l.actions = noAnim
       root.addSublayer(l)
     }
+    translationLayer.actions = noAnim
+    statusLayer.actions = noAnim
+    badgeLayer.actions = noAnim
+    saveError.actions = noAnim
     root.insertSublayer(marks.layer, below: borderLayer)
+    root.insertSublayer(translationLayer, below: marks.layer)
+    root.addSublayer(badgeLayer)
+    root.addSublayer(statusLayer)
     root.addSublayer(toolbar.layer)
     root.addSublayer(lens.layer)
     root.addSublayer(saveError)
@@ -130,8 +180,8 @@ final class ShotOverlayView: NSView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     layer?.contents = image
-    for l in [dimLayer, borderLayer, handleLayer, sizeLayer] as [CALayer] {
-      l.frame = bounds
+    for l in [dimLayer, borderLayer, handleLayer, sizeLayer, translationLayer, statusLayer, badgeLayer] as [CALayer] {
+      if l !== translationLayer && l !== statusLayer && l !== badgeLayer { l.frame = bounds }
       l.contentsScale = scale
     }
     clearSelection()
@@ -146,19 +196,146 @@ final class ShotOverlayView: NSView {
   }
 
   func showSaveError(_ error: Error) {
-    saveError.frame = CGRect(x: bounds.midX - 240, y: bounds.midY - 30, width: 480, height: 60)
+    showNotice("未能保存截图，可重试或按回车复制\n" + error.localizedDescription)
+  }
+
+  private func showNotice(_ text: String) {
+    let anchor = selection.rect.isEmpty ? bounds : selection.points
+    let maxW = min(480, max(220, bounds.width - 32))
+    let lines = text.components(separatedBy: "\n").count
+    let h: CGFloat = lines > 1 ? 60 : 34
+    let measured = ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width) + 28
+    let w = min(maxW, max(160, measured))
+    let x = min(max(16, anchor.midX - w / 2), bounds.maxX - w - 16)
+    let y = min(max(16, anchor.midY - h / 2), bounds.maxY - h - 16)
+    saveError.frame = CGRect(x: x, y: y, width: w, height: h)
     saveError.contentsScale = selection.scale
     saveError.backgroundColor = NSColor(white: 0.1, alpha: 0.92).cgColor
     saveError.foregroundColor = NSColor.white.cgColor
+    saveError.font = NSFont.systemFont(ofSize: 14)
     saveError.fontSize = 14
     saveError.alignmentMode = .center
     saveError.cornerRadius = 8
     saveError.isWrapped = true
-    saveError.string = "未能保存截图，可重试或按回车复制\n" + error.localizedDescription
+    saveError.string = text
     saveError.isHidden = false
   }
 
+  private func clearTranslation() {
+    if case .translating(_, let task) = translationState {
+      task.cancel()
+      systemTranslator.cancel()
+    }
+    translationState = .idle
+    toolbar.translated = false
+    marks.invalidateMosaicCache()
+    translationLayer.contents = nil
+    translationLayer.isHidden = true
+    statusLayer.isHidden = true
+    badgeLayer.isHidden = true
+  }
+
+  private func isActiveTranslation(_ token: UUID) -> Bool {
+    if case .translating(let current, _) = translationState {
+      return current == token
+    }
+    return false
+  }
+
+  private func activeSelectionCrop() -> CGImage? {
+    if case .ready(let translated, _, showing: true) = translationState {
+      return translated
+    }
+    return image?.cropping(to: selection.crop)
+  }
+
+  private func toggleTranslation() {
+    saveError.isHidden = true
+    switch translationState {
+    case .ready(let translated, let badge, let showing):
+      translationState = .ready(image: translated, badge: badge, showing: !showing)
+      toolbar.translated = !showing
+      marks.invalidateMosaicCache()
+      updateLayers()
+    case .translating:
+      return
+    case .idle:
+      guard !selection.rect.isEmpty, let crop = image?.cropping(to: selection.crop) else { return }
+      let token = UUID()
+      let task = Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          let blocks = try await Task.detached(priority: .userInitiated) {
+            try ShotOCR.readBlocks(crop)
+          }.value
+          guard self.isActiveTranslation(token) else { return }
+          guard !blocks.isEmpty else {
+            self.clearTranslation()
+            self.showNotice("没有识别到文字")
+            self.updateLayers()
+            return
+          }
+
+          let pair = ShotInPlace.languages(for: blocks)
+          let translatableIndices = blocks.indices.filter {
+            ShotInPlace.needsTranslation(blocks[$0].text, target: pair.target)
+          }
+          guard !translatableIndices.isEmpty else {
+            self.clearTranslation()
+            self.showNotice("选区内没有需要翻译的文字")
+            self.updateLayers()
+            return
+          }
+
+          let textsToTranslate = translatableIndices.map { blocks[$0].text }
+          let result = try await ShotTranslator.translate(
+            texts: textsToTranslate,
+            source: pair.source,
+            target: pair.target,
+            systemFallback: { [weak self] texts, source, target in
+              guard let self else { throw CancellationError() }
+              return try await self.systemTranslator.translate(texts: texts, source: source, target: target)
+            }
+          )
+          guard self.isActiveTranslation(token) else { return }
+
+          var translatedMap: [Int: String] = [:]
+          for (offset, blockIndex) in translatableIndices.enumerated() where offset < result.translations.count {
+            translatedMap[blockIndex] = result.translations[offset]
+          }
+          let mergedBlocks = blocks.enumerated().map { idx, block in
+            ShotTranslatedBlock(
+              original: block.text,
+              translated: translatedMap[idx] ?? block.text,
+              rect: block.rect
+            )
+          }
+
+          let rendered = await Task.detached(priority: .userInitiated) {
+            ShotInPlaceRenderer.render(image: crop, blocks: mergedBlocks)
+          }.value
+          guard self.isActiveTranslation(token) else { return }
+
+          self.translationState = .ready(image: rendered, badge: result.sourceLabel, showing: true)
+          self.toolbar.translated = true
+          self.marks.invalidateMosaicCache()
+          self.updateLayers()
+        } catch is CancellationError {
+          return
+        } catch {
+          guard self.isActiveTranslation(token) else { return }
+          self.clearTranslation()
+          self.showNotice("翻译失败：" + error.localizedDescription)
+          self.updateLayers()
+        }
+      }
+      translationState = .translating(token: token, task: task)
+      updateLayers()
+    }
+  }
+
   func clearSelection() {
+    clearTranslation()
     saveError.isHidden = true
     if marks.editing { window?.makeFirstResponder(self) }
     marks.reset()
@@ -216,7 +393,7 @@ final class ShotOverlayView: NSView {
     case .tool(let tool): toolbar.tool = toolbar.tool == tool ? nil : tool
     case .width(let index): toolbar.width = index
     case .color(let index): toolbar.color = index
-    case .translate: finish(.translate); return
+    case .translate: toggleTranslation(); return
     case .recognize: finish(.recognize); return
     case .download: finish(.download); return
     case .undo: marks.undo()
@@ -239,7 +416,8 @@ final class ShotOverlayView: NSView {
     if event.clickCount == 2 && selection.points.contains(p) { finish(); return }
     if locked {
       guard let tool = toolbar.tool, selection.points.contains(p), let image else { return }
-      marks.begin(tool, at: p, style: toolbar, selection: selection, image: image, view: self)
+      marks.begin(tool, at: p, style: toolbar, selection: selection, image: image,
+                  cropped: activeSelectionCrop(), view: self)
       return
     }
     updateHover(p)
@@ -261,6 +439,7 @@ final class ShotOverlayView: NSView {
     let end = selection.pixel(p)
     if case .draw = gesture.mode, !dragging,
        hypot(end.x - gesture.start.x, end.y - gesture.start.y) < 2 * selection.scale { return }
+    if !dragging { clearTranslation() }
     dragging = true
     hover = nil
     selection.adjust(gesture.mode, original: gesture.original, start: gesture.start, end: end)
@@ -313,6 +492,7 @@ final class ShotOverlayView: NSView {
     case 36, 76: finish()
     case 123...126:
       guard !locked, gesture == nil, !selection.rect.isEmpty else { return }
+      clearTranslation()
       let dx = event.keyCode == 123 ? -1 : event.keyCode == 124 ? 1 : 0
       let dy = event.keyCode == 125 ? -1 : event.keyCode == 126 ? 1 : 0
       selection.move(selection.rect, dx: CGFloat(dx), dy: CGFloat(dy))
@@ -324,7 +504,9 @@ final class ShotOverlayView: NSView {
   override func cancelOperation(_ sender: Any?) { onCancel?() }
 
   private func finish(_ output: Output = .clipboard) {
-    guard !selection.rect.isEmpty, let cropped = image?.cropping(to: selection.crop) else { return }
+    guard !selection.rect.isEmpty else { return }
+    let base = output == .recognize ? image?.cropping(to: selection.crop) : activeSelectionCrop()
+    guard let cropped = base else { return }
     commitText()
     if let result = marks.composite(cropped) { onFinish?(result, output) }
   }
@@ -349,6 +531,7 @@ final class ShotOverlayView: NSView {
     borderLayer.isHidden = r.isEmpty
     handleLayer.isHidden = r.isEmpty || hover != nil
     sizeLayer.isHidden = r.isEmpty
+    updateTranslationOverlay()
     guard !r.isEmpty else { return }
     let half = borderLayer.lineWidth / 2
     let border = r.insetBy(dx: -half, dy: -half).intersection(bounds.insetBy(dx: half, dy: half))
@@ -370,5 +553,65 @@ final class ShotOverlayView: NSView {
     if y + h > bounds.maxY { y = r.maxY - h - 5 }
     let x = min(max(r.minX, bounds.minX + 2), bounds.maxX - w)
     sizeLayer.frame = NSRect(x: x, y: y, width: w, height: h)
+  }
+
+  private func updateTranslationOverlay() {
+    let sel = selection.points
+    guard !sel.isEmpty, hover == nil, !dragging else {
+      translationLayer.isHidden = true
+      statusLayer.isHidden = true
+      badgeLayer.isHidden = true
+      return
+    }
+    switch translationState {
+    case .idle:
+      translationLayer.isHidden = true
+      statusLayer.isHidden = true
+      badgeLayer.isHidden = true
+    case .translating:
+      translationLayer.isHidden = true
+      badgeLayer.isHidden = true
+      let text = "正在翻译…"
+      let w: CGFloat = 104
+      let h: CGFloat = 26
+      statusLayer.string = text
+      statusLayer.contentsScale = selection.scale
+      statusLayer.frame = CGRect(
+        x: sel.midX - w / 2,
+        y: sel.midY - h / 2,
+        width: w,
+        height: h
+      )
+      statusLayer.isHidden = false
+    case .ready(let translated, let badge, let showing):
+      statusLayer.isHidden = true
+      if showing {
+        translationLayer.frame = sel
+        translationLayer.contents = translated
+        translationLayer.contentsScale = selection.scale
+        translationLayer.isHidden = false
+        if !badge.isEmpty {
+          let padX: CGFloat = 14
+          let maxW = max(60, sel.width - 12)
+          let textW = ceil((badge as NSString).size(withAttributes: [.font: Self.badgeFont]).width)
+          let w = min(maxW, textW + padX)
+          let h: CGFloat = 18
+          badgeLayer.string = badge
+          badgeLayer.contentsScale = selection.scale
+          badgeLayer.frame = CGRect(
+            x: sel.maxX - w - 6,
+            y: sel.minY + 6,
+            width: w,
+            height: h
+          )
+          badgeLayer.isHidden = false
+        } else {
+          badgeLayer.isHidden = true
+        }
+      } else {
+        translationLayer.isHidden = true
+        badgeLayer.isHidden = true
+      }
+    }
   }
 }

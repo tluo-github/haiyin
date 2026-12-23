@@ -32,8 +32,13 @@ final class ShotAnnotations {
     if !hasMarks { mosaic = nil }
   }
 
+  /// 切换原图/译文底图时清掉马赛克取色缓存，不影响已画出的马赛克图层。
+  func invalidateMosaicCache() {
+    mosaic = nil
+  }
+
   func begin(_ tool: ShotTool, at point: CGPoint, style: ShotToolbar, selection: ShotSelection,
-             image: CGImage, view: NSView) {
+             image: CGImage, cropped: CGImage? = nil, view: NSView) {
     layer.frame = selection.points
     layer.contentsScale = selection.scale
     start = CGPoint(x: point.x - layer.frame.minX, y: point.y - layer.frame.minY)
@@ -60,7 +65,7 @@ final class ShotAnnotations {
     shape.lineJoin = .round
     if tool == .mosaic {
       // 每个选区只缩一次，沿笔迹露出缩小后按最近邻放大的色块。
-      if mosaic == nil, let crop = image.cropping(to: selection.crop) {
+      if mosaic == nil, let crop = cropped ?? image.cropping(to: selection.crop) {
         let w = max(1, Int(layer.bounds.width / 10)), h = max(1, Int(layer.bounds.height / 10))
         let context = Self.bitmap(w, h)
         context?.interpolationQuality = .high
