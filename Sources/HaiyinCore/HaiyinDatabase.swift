@@ -512,6 +512,26 @@ public final class HaiyinDatabase: @unchecked Sendable {
     return "\(dataVer):\(localWriteCounter)"
   }
 
+  /// 仅反映 `members` 表变更的轻量指纹（供群聊轮询使用，避免 mq / events 等高频写入误触发重读）
+  public func membersChangeStamp() -> String {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stmt = try? prepareLocked("""
+      SELECT COUNT(*),
+             COALESCE(MAX(updated_at), ''),
+             COALESCE(SUM(length(id) + length(name) + length(role) + length(COALESCE(project, '')) + length(COALESCE(task, ''))), 0)
+      FROM members;
+      """) else {
+      return ""
+    }
+    defer { sqlite3_finalize(stmt) }
+    guard sqlite3_step(stmt) == SQLITE_ROW else { return "" }
+    let count = sqlite3_column_int64(stmt, 0)
+    let maxUpdated = columnString(stmt, index: 1) ?? ""
+    let checksum = sqlite3_column_int64(stmt, 2)
+    return "\(count):\(maxUpdated):\(checksum)"
+  }
+
   // MARK: - 日期工具
 
   public static func dayString(for date: Date, timeZone: TimeZone = .current) -> String {

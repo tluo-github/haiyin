@@ -28,6 +28,9 @@ import SwiftUI
 
   @ObservationIgnored private var lastSignature = ""
   @ObservationIgnored private var polling = false
+  @ObservationIgnored private var memberNamesCache: [String: [String]] = [:]
+  @ObservationIgnored private var speakerNamesCache: [String: [String]] = [:]
+  @ObservationIgnored private var registeredByExact: [String: MemberRecord] = [:]
 
   static let lastSeenKey = "collabChatLastSeen"
   static let seenInitKey = "collabChatLastSeenInitialized"
@@ -117,23 +120,64 @@ import SwiftUI
     }.value
 
     // 第一次打开：把已有的全部当成已读，免得一上来满屏未读
+    let nextUnread: [String: Int]
     if !initialized {
       for (k, v) in loaded.latest { seen[k] = v }
       UserDefaults.standard.set(seen, forKey: Self.lastSeenKey)
       UserDefaults.standard.set(true, forKey: Self.seenInitKey)
-      unread = [:]
+      nextUnread = [:]
     } else {
-      unread = loaded.unread
+      nextUnread = loaded.unread
     }
+
     lastSignature = sig
-    asks = loaded.asks
-    registered = loaded.members
-    previews = loaded.previews
-    threads = loaded.threads
-    timelines = loaded.timelines
-    lastLoadedAt = Date()
-    isLoading = false
-    version += 1
+    let firstLoad = isLoading
+    var contentChanged = firstLoad
+    if unread != nextUnread { unread = nextUnread }
+    if asks != loaded.asks {
+      asks = loaded.asks
+      contentChanged = true
+    }
+    if registered != loaded.members {
+      registered = loaded.members
+      contentChanged = true
+    }
+    if previews != loaded.previews { previews = loaded.previews }
+    if threads != loaded.threads {
+      threads = loaded.threads
+      contentChanged = true
+    }
+    if timelines != loaded.timelines {
+      timelines = loaded.timelines
+      contentChanged = true
+    }
+    if isLoading { isLoading = false }
+    if contentChanged {
+      rebuildDerivedCaches()
+      lastLoadedAt = Date()
+      version += 1
+    }
+  }
+
+  private func rebuildDerivedCaches() {
+    var byExact: [String: MemberRecord] = [:]
+    byExact.reserveCapacity(registered.count * 2)
+    for m in registered {
+      if byExact[m.name] == nil { byExact[m.name] = m }
+      if byExact[m.id] == nil { byExact[m.id] = m }
+    }
+    registeredByExact = byExact
+
+    var mCache: [String: [String]] = [:]
+    var sCache: [String: [String]] = [:]
+    mCache.reserveCapacity(threads.count)
+    sCache.reserveCapacity(threads.count)
+    for t in threads {
+      mCache[t.id] = computeMemberNames(of: t)
+      sCache[t.id] = Self.speakerNames(in: timelines[t.id] ?? [], registered: registered)
+    }
+    memberNamesCache = mCache
+    speakerNamesCache = sCache
   }
 
   /// 看到了就算已读
@@ -157,25 +201,31 @@ import SwiftUI
   /// 群成员（名单以 members.json 为准，和 haiyin group list 同一套）：
   /// 全局 AI 群取所有非微信流正式成员 + 群记录成员；项目群取所属项目的正式成员和群记录里的成员；跨项目群取 meta 里的成员
   func memberNames(of thread: ChatStore.ChatThread) -> [String] {
+    if let cached = memberNamesCache[thread.id] { return cached }
+    return computeMemberNames(of: thread)
+  }
+
+  private func computeMemberNames(of thread: ChatStore.ChatThread) -> [String] {
     var names: [String] = []
+    var seen = Set<String>()
     if thread.isGlobal {
       let list = registered
         .filter { !$0.isAutoOnly && !($0.project.map(ChatStore.isWechatflowRoom) == true) }
         .sorted { ($0.role == .brain ? 0 : 1, $0.name) < ($1.role == .brain ? 0 : 1, $1.name) }
-      for m in list where !names.contains(m.name) { names.append(m.name) }
+      for m in list where seen.insert(m.name).inserted { names.append(m.name) }
     } else if let p = thread.project {
       let list = registered
         .filter { !$0.isAutoOnly && $0.project == p }
         .sorted { ($0.role == .brain ? 0 : 1, $0.name) < ($1.role == .brain ? 0 : 1, $1.name) }
-      for m in list where !names.contains(m.name) { names.append(m.name) }
+      for m in list where seen.insert(m.name).inserted { names.append(m.name) }
     }
-    for n in thread.meta?.members ?? [] where n != "system" && !names.contains(n) {
+    for n in thread.meta?.members ?? [] where n != "system" && seen.insert(n).inserted {
       names.append(n)
     }
     if thread.isGlobal {
       for item in timelines[thread.id] ?? [] {
         let f = item.message.from
-        if f != "system" && f != "user" && f != "站长" && !names.contains(f) {
+        if f != "system" && f != "user" && f != "站长" && seen.insert(f).inserted {
           names.append(f)
         }
       }
@@ -220,17 +270,58 @@ import SwiftUI
 
   /// 当前群里发过言的不同成员（用于群头人数与右栏「群成员」）
   func speakerNames(of thread: ChatStore.ChatThread) -> [String] {
-    Self.speakerNames(in: timelines[thread.id] ?? [], registered: registered)
+    if let cached = speakerNamesCache[thread.id] { return cached }
+    return Self.speakerNames(in: timelines[thread.id] ?? [], registered: registered)
   }
 
   /// 群成员对上的会话行（members.json 登记过的按 ID 精确对，没登记的按名字对）
   func memberRows(of thread: ChatStore.ChatThread, in rows: [AgentRow]) -> [AgentRow] {
-    memberNames(of: thread).compactMap { name in
-      if let m = registered.first(where: { $0.name == name || $0.id == name }) {
-        return rows.first { $0.id == m.id } ?? rows.first { $0.title == m.name }
-      }
-      return rows.first { $0.title.lowercased() == name.lowercased() || $0.id.lowercased() == name.lowercased() }
+    let names = memberNames(of: thread)
+    guard !names.isEmpty, !rows.isEmpty else { return [] }
+    var byId: [String: Int] = [:]
+    var byTitle: [String: Int] = [:]
+    var byLower: [String: Int] = [:]
+    byId.reserveCapacity(rows.count)
+    byTitle.reserveCapacity(rows.count)
+    byLower.reserveCapacity(rows.count * 2)
+    for (i, r) in rows.enumerated() {
+      if byId[r.id] == nil { byId[r.id] = i }
+      if byTitle[r.title] == nil { byTitle[r.title] = i }
+      let lt = r.title.lowercased()
+      let li = r.id.lowercased()
+      if byLower[lt] == nil { byLower[lt] = i }
+      if byLower[li] == nil { byLower[li] = i }
     }
+    return names.compactMap { name in
+      if let m = registeredByExact[name] ?? registered.first(where: { $0.name == name || $0.id == name }) {
+        if let idx = byId[m.id] ?? byTitle[m.name] { return rows[idx] }
+        return nil
+      }
+      if let idx = byLower[name.lowercased()] { return rows[idx] }
+      return nil
+    }
+  }
+
+  /// 左栏群条目状态指示：利用 Collab 预建字典索引 O(M) 检查是否有 error / waiting，避免构造中间数组
+  func threadAlertFlags(of thread: ChatStore.ChatThread, in collab: Collab) -> (hasError: Bool, hasWaiting: Bool) {
+    let rows = collab.rows
+    guard !rows.isEmpty else { return (false, false) }
+    var hasError = false
+    var hasWaiting = false
+    for name in memberNames(of: thread) {
+      let idx: Int?
+      if let m = registeredByExact[name] ?? registered.first(where: { $0.name == name || $0.id == name }) {
+        idx = collab.rowIndexById[m.id] ?? collab.rowIndexByTitle[m.name]
+      } else {
+        idx = collab.rowIndexByLowerKey[name.lowercased()]
+      }
+      guard let idx, idx < rows.count else { continue }
+      let state = rows[idx].state
+      if state == .error { hasError = true }
+      else if state == .waiting { hasWaiting = true }
+      if hasError && hasWaiting { break }
+    }
+    return (hasError, hasWaiting)
   }
 
   var exporting = false
@@ -311,7 +402,7 @@ import SwiftUI
       stamp(readsDir + "/" + name)
     }
     if let db = try? HaiyinDatabase.shared() {
-      parts.append("db:\(db.changeStamp())")
+      parts.append("members-db:\(db.membersChangeStamp())")
     } else if let m = HaiyinPaths.modifiedDate(of: HaiyinPaths.membersFile) {
       parts.append("members:\(Int64(m.timeIntervalSince1970 * 1000))")
     }

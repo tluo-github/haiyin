@@ -23,14 +23,18 @@ struct GroupChatView: View {
   }
   /// 当前群的时间线（正文、长文判断、时间分隔都已在后台算好）
   @State private var rows: [GroupTimelineRow] = []
+  /// 上次用来构建 `rows` 的原始时间线（没变化时跳过重建，避免无谓后台算力与主线程重绘）
+  @State private var lastBuiltItems: [ChatStore.TimelineItem] = []
+  /// 当前群一次性算好的派生索引与预排序结果（body 只读，不重扫不重排）
+  @State private var derived = GroupChatDerivedState.empty
   /// `rows` 属于哪个群；和选中的群对不上时（首次打开 / 切群中）显示加载菊花，不显示旧群内容也不闪空态
   @State private var loadedThreadId: String?
   /// 尾部优先：只渲染 displayRows[shownFrom...]，打开或切群时先只出最近 30 条，顶部按钮再往上分批加
   @State private var shownFrom = 0
   /// 「加载更早记录」后要留在顶部的那条（不带动画地滚回去，画面不跳）
   @State private var keepTopMessageId: String?
-  /// 贴底滚动状态机（T91）：打开或切群直接停在最底，用户上翻看历史时来新消息绝不拽回底部
-  @State private var scrollPin = ChatScrollPinState()
+  /// 贴底滚动状态机（T91）：放进非 Observable 引用盒，滚动几何回调更新 lastMetrics 时不触发 body 重绘
+  @State private var scrollPinBox = ScrollPinBox()
   @State private var settleTask: Task<Void, Never>?
   @State private var expanded: Set<String> = []
   /// 顶部筛选状态（只影响显示，不改文件）：项目多选胶囊 + 成员下拉
@@ -50,7 +54,10 @@ struct GroupChatView: View {
   /// 右侧滑出的是谁的会话（点工人头像 / 名字时）；找不到会话就退回成员信息卡
   private var sideSessionRow: AgentRow? {
     guard let mid = cardMember else { return nil }
-    return collab.rows.first { $0.id == mid }
+    if let idx = collab.rowIndexById[mid], idx < collab.rows.count {
+      return collab.rows[idx]
+    }
+    return derived.index.agentRow(byId: mid)
   }
 
   /// 群右侧信息栏中「已下线 (N)」折叠开关（默认折叠）
@@ -91,6 +98,18 @@ struct GroupChatView: View {
     .onChange(of: model.version, initial: true) { _, _ in
       syncFromModel()
     }
+    .onChange(of: collab.chatRowsRevision) { _, _ in
+      rebuildDerived()
+    }
+    .onChange(of: collab.boardsRevision) { _, _ in
+      rebuildDerived()
+    }
+    .onChange(of: configStore.config.multiAgentCollab) { _, _ in
+      rebuildDerived()
+    }
+    .onChange(of: configStore.config.workspaces) { _, _ in
+      rebuildDerived()
+    }
     .task {
       await previewHookLoop()
     }
@@ -105,7 +124,9 @@ struct GroupChatView: View {
       imageViewer = nil
       highlightedMessageId = nil
       settleTask?.cancel()
-      scrollPin.resetForNewConversation()
+      scrollPinBox.state.resetForNewConversation()
+      lastBuiltItems = []
+      rebuildDerived(rowsOverride: [])
       Task { await reloadSelected() }
     }
     .onChange(of: desk.pendingChatJump, initial: true) { _, _ in
@@ -135,10 +156,16 @@ struct GroupChatView: View {
     }
   }
 
-  /// 群内带长文正文文件的消息条目（倒序：最新的排前面）。正文和摘要行都在后台算好，这里不读盘
+  /// 群内带长文正文文件的消息条目（倒序：最新的排前面）。正文、摘要和列表都在派生快照里算好
   private var longFileItems: [GroupTimelineRow] {
-    guard loadedThreadId != nil, loadedThreadId == activeThread?.id else { return [] }
-    return rows.reversed().filter { $0.filePath != nil }
+    guard loadedThreadId != nil, loadedThreadId == activeThread?.id, derived.threadId == loadedThreadId else { return [] }
+    return derived.longFileItems
+  }
+
+  /// 当前群对应的派生状态（正常情况下直接命中 @State derived，零计算）
+  private func currentDerived(for thread: ChatStore.ChatThread) -> GroupChatDerivedState {
+    if derived.threadId == thread.id { return derived }
+    return .empty
   }
 
   @ViewBuilder
@@ -195,52 +222,13 @@ struct GroupChatView: View {
     !selectedProjects.isEmpty || selectedMember != nil
   }
 
-  /// 当前群内所有出现过的项目标识（按工作区顺序优先，其余按名字排）
-  private func availableProjects(in thread: ChatStore.ChatThread) -> [String] {
-    var seen = Set<String>()
-    for row in rows {
-      if let p = rawProject(for: row, in: thread) {
-        seen.insert(p)
-      }
-    }
-    let wsOrder = configStore.config.workspaces.map(\.name)
-    return seen.sorted { a, b in
-      let ia = wsOrder.firstIndex(of: a) ?? Int.max
-      let ib = wsOrder.firstIndex(of: b) ?? Int.max
-      if ia != ib { return ia < ib }
-      return a.localizedStandardCompare(b) == .orderedAscending
-    }
-  }
-
-  /// 当前群内出现过的成员（发言人及被 @ 对象，大脑排前）
-  private func availableMembers(in thread: ChatStore.ChatThread) -> [String] {
-    var seen = Set<String>()
-    for row in rows {
-      let msg = row.item.message
-      if msg.from != "system" && !msg.from.isEmpty { seen.insert(msg.from) }
-      for m in msg.mentions ?? [] where !m.isEmpty && m != "system" { seen.insert(m) }
-    }
-    return seen.sorted { a, b in
-      let ba = role(for: a) == .brain ? 0 : 1
-      let bb = role(for: b) == .brain ? 0 : 1
-      if ba != bb { return ba < bb }
-      return a.localizedStandardCompare(b) == .orderedAscending
-    }
-  }
-
   /// 按项目多选 + 成员下拉筛选后的时间线（纯显示层过滤，不改数据）
-  private func filteredRows(in thread: ChatStore.ChatThread) -> [GroupTimelineRow] {
+  private func filteredRows(in thread: ChatStore.ChatThread, state: GroupChatDerivedState) -> [GroupTimelineRow] {
     guard isFiltering else { return rows }
-    let memberAliases: Set<String>? = selectedMember.map { sel in
-      let low = sel.lowercased()
-      if let m = registered.first(where: { $0.name.lowercased() == low || $0.id.lowercased() == low }) {
-        return [m.id.lowercased(), m.name.lowercased(), low]
-      }
-      return [low]
-    }
+    let memberAliases: Set<String>? = selectedMember.map { state.index.memberAliases(for: $0) }
     return rows.filter { row in
       if !selectedProjects.isEmpty {
-        guard let p = rawProject(for: row, in: thread), selectedProjects.contains(p) else {
+        guard let p = state.rowProjectById[row.id], selectedProjects.contains(p) else {
           return false
         }
       }
@@ -261,14 +249,15 @@ struct GroupChatView: View {
   }
 
   private func chatTimelineColumn(_ thread: ChatStore.ChatThread) -> some View {
-    let displayRows = filteredRows(in: thread)
-    let projects = availableProjects(in: thread)
-    let members = availableMembers(in: thread)
+    let state = currentDerived(for: thread)
+    let displayRows = filteredRows(in: thread, state: state)
+    let projects = state.availableProjects
+    let members = state.availableMembers
     let showFilterBar = loadedThreadId == thread.id && (thread.isGlobal || !projects.isEmpty || members.count > 1)
 
     return VStack(spacing: 0) {
       if showFilterBar {
-        filterBar(thread, projects: projects, members: members, matchedCount: displayRows.count)
+        filterBar(thread, state: state, projects: projects, members: members, matchedCount: displayRows.count)
         Rectangle().fill(DS.divider).frame(height: 1)
       }
 
@@ -292,12 +281,12 @@ struct GroupChatView: View {
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-          timelineScroll(thread, displayRows: displayRows)
+          timelineScroll(thread, state: state, displayRows: displayRows)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-      readonlyFooter(thread)
+      readonlyFooter(thread, state: state)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
         .padding(.horizontal, ChatLayout.readingHorizontalMargin)
         .padding(.bottom, 12)
@@ -311,6 +300,7 @@ struct GroupChatView: View {
   /// 顶部筛选条：项目（多选胶囊）+ 成员（下拉），筛选只影响显示
   private func filterBar(
     _ thread: ChatStore.ChatThread,
+    state: GroupChatDerivedState,
     projects: [String],
     members: [String],
     matchedCount: Int
@@ -336,7 +326,7 @@ struct GroupChatView: View {
 
           ForEach(projects, id: \.self) { proj in
             let active = selectedProjects.contains(proj)
-            let tint = projectTint(for: proj)
+            let tint = state.projectTintByName[proj] ?? .indigo
             Button {
               if active {
                 selectedProjects.remove(proj)
@@ -395,7 +385,7 @@ struct GroupChatView: View {
         if !members.isEmpty {
           Divider()
           ForEach(members, id: \.self) { name in
-            let label = MemberLabel.text(name, project: memberProject(for: name, in: thread))
+            let label = MemberLabel.text(name, project: state.memberProjectByName[name])
             Button {
               selectedMember = name
             } label: {
@@ -411,7 +401,7 @@ struct GroupChatView: View {
         HStack(spacing: 4.5) {
           Image(systemName: "person.crop.circle")
             .font(.system(size: 11, weight: .medium))
-          Text(selectedMember.map { MemberLabel.text($0, project: memberProject(for: $0, in: thread)) } ?? "全部成员")
+          Text(selectedMember.map { MemberLabel.text($0, project: state.memberProjectByName[$0]) } ?? "全部成员")
             .font(.system(size: 11, weight: selectedMember == nil ? .medium : .semibold))
             .lineLimit(1)
           Image(systemName: "chevron.up.chevron.down")
@@ -433,11 +423,14 @@ struct GroupChatView: View {
     .background(DS.readingPane)
   }
 
-  private func timelineScroll(_ thread: ChatStore.ChatThread, displayRows: [GroupTimelineRow]) -> some View {
+  private func timelineScroll(
+    _ thread: ChatStore.ChatThread,
+    state: GroupChatDerivedState,
+    displayRows: [GroupTimelineRow]
+  ) -> some View {
     let start = visibleStart(for: displayRows)
     let visible = displayRows[start...]
     let firstId = visible.first?.id
-    let names = memberNames(of: thread)
     return ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 14) {
@@ -455,19 +448,19 @@ struct GroupChatView: View {
                 .id(row.id)
             } else {
               let from = row.item.message.from
-              let mid = memberID(for: from)
-              let proj = rawProject(for: row, in: thread)
+              let mid = state.memberIDByName[from]
+              let proj = state.rowProjectById[row.id]
               BubbleRow(
                 item: row.item,
                 displaySender: MemberLabel.text(from, project: proj),
                 text: row.text,
                 isLong: row.isLong,
-                visual: memberVisual(for: from),
-                roleLabel: roleLabel(for: from),
-                taskTag: taskTag(for: from, in: thread, messageProject: proj),
+                visual: state.memberVisualByName[from] ?? state.index.visual(for: from),
+                roleLabel: state.roleLabelByName[from],
+                taskTag: state.taskTagByRowId[row.id],
                 cardActive: mid != nil && cardMember == mid,
                 onOpenCard: mid.map { id in { toggleCard(id) } },
-                mentions: ChatStore.mentionedNames(of: row.item.message, kind: row.item.kind, members: names),
+                mentions: state.mentionsByRowId[row.id] ?? [],
                 expanded: expanded.contains(row.id),
                 highlighted: highlightedMessageId == row.id,
                 onToggleExpand: {
@@ -492,8 +485,8 @@ struct GroupChatView: View {
       .defaultScrollAnchor(.bottom, for: .initialOffset)
       .onScrollPhaseChange { _, newPhase in
         let userDriven = newPhase == .interacting || newPhase == .tracking || newPhase == .decelerating
-        scrollPin.updateScrollPhase(isUserDriven: userDriven)
-        if !scrollPin.pinnedToBottom {
+        scrollPinBox.state.updateScrollPhase(isUserDriven: userDriven)
+        if !scrollPinBox.state.pinnedToBottom {
           settleTask?.cancel()
         }
       }
@@ -506,16 +499,16 @@ struct GroupChatView: View {
         )
       } action: { _, metrics in
         let suppress = jumpToMessageId != nil || keepTopMessageId != nil || highlightedMessageId != nil
-        if scrollPin.updateGeometry(metrics, suppressAutoScroll: suppress) == .scrollToBottom {
+        if scrollPinBox.state.updateGeometry(metrics, suppressAutoScroll: suppress) == .scrollToBottom {
           proxy.scrollTo("chat-bottom", anchor: .bottom)
-          if !scrollPin.initialSettled {
+          if !scrollPinBox.state.initialSettled {
             bumpGroupSettleTimer(proxy: proxy, threadId: thread.id)
           }
         }
       }
       .onChange(of: displayRows.last?.id) { old, new in
         guard new != nil, jumpToMessageId == nil, highlightedMessageId == nil,
-              scrollPin.shouldScrollOnTailChange(isFirstContent: old == nil, loadingEarlier: keepTopMessageId != nil) else { return }
+              scrollPinBox.state.shouldScrollOnTailChange(isFirstContent: old == nil, loadingEarlier: keepTopMessageId != nil) else { return }
         withAnimation(.easeOut(duration: 0.18)) {
           proxy.scrollTo("chat-bottom", anchor: .bottom)
         }
@@ -523,7 +516,7 @@ struct GroupChatView: View {
       .onChange(of: jumpToMessageId) { _, target in
         guard let target else { return }
         settleTask?.cancel()
-        scrollPin.detachForManualNavigation()
+        scrollPinBox.state.detachForManualNavigation()
         let needSettle = jumpSettledExpand
         jumpSettledExpand = false
         jumpToMessageId = nil
@@ -576,14 +569,14 @@ struct GroupChatView: View {
       try? await Task.sleep(for: .milliseconds(280))
       guard !Task.isCancelled, loadedThreadId == threadId,
             jumpToMessageId == nil, highlightedMessageId == nil else { return }
-      if scrollPin.pinnedToBottom,
-         let m = scrollPin.lastMetrics,
+      if scrollPinBox.state.pinnedToBottom,
+         let m = scrollPinBox.state.lastMetrics,
          m.canScroll && m.distanceFromBottom > 4 {
         proxy.scrollTo("chat-bottom", anchor: .bottom)
         try? await Task.sleep(for: .milliseconds(200))
         guard !Task.isCancelled, loadedThreadId == threadId else { return }
       }
-      scrollPin.initialSettled = true
+      scrollPinBox.state.initialSettled = true
     }
   }
 
@@ -613,11 +606,11 @@ struct GroupChatView: View {
 
   /// 往上多显示一批；把原来最上面那条留在顶部，免得画面一下跳走
   private func loadEarlier(in displayRows: [GroupTimelineRow]? = nil) {
-    let list = displayRows ?? (activeThread.map { filteredRows(in: $0) } ?? rows)
+    let list = displayRows ?? (activeThread.map { filteredRows(in: $0, state: currentDerived(for: $0)) } ?? rows)
     let start = visibleStart(for: list)
     guard start > 0 else { return }
     settleTask?.cancel()
-    scrollPin.detachForManualNavigation()
+    scrollPinBox.state.detachForManualNavigation()
     let keep = list[start].id
     shownFrom = max(0, start - Self.pageSize)
     keepTopMessageId = keep
@@ -626,15 +619,16 @@ struct GroupChatView: View {
   /// 右栏「长文文件」或外部跳转点击定位：目标还在没加载的更早记录里时，先把显示范围展开到它（多带两条上文），再滚过去高亮
   private func locateMessage(_ id: String, expand: Bool = true) {
     guard let active = activeThread, loadedThreadId == active.id else { return }
+    let state = currentDerived(for: active)
     // 如果目标被当前筛选隐藏，先自动清除筛选以免定位失败
-    let current = filteredRows(in: active)
+    let current = filteredRows(in: active, state: state)
     if !current.contains(where: { $0.id == id }) && rows.contains(where: { $0.id == id }) {
       selectedProjects.removeAll()
       selectedMember = nil
     }
-    let list = filteredRows(in: active)
+    let list = filteredRows(in: active, state: state)
     settleTask?.cancel()
-    scrollPin.detachForManualNavigation()
+    scrollPinBox.state.detachForManualNavigation()
     if expand { expanded.insert(id) }
     let thread = loadedThreadId
     if let idx = list.firstIndex(where: { $0.id == id }), idx < visibleStart(for: list) {
@@ -725,8 +719,9 @@ struct GroupChatView: View {
   private func threadHeader(_ thread: ChatStore.ChatThread) -> some View {
     let meta = thread.meta
     let vis = MemberVisual.forThread(thread)
-    let speakers = speakerNames(of: thread)
-    let onlineCount = speakers.filter(isOnline).count
+    let state = currentDerived(for: thread)
+    let speakersCount = state.speakerNames.count
+    let onlineCount = state.onlineSpeakers.count
     let headerTitle: String = {
       if thread.isGlobal { return ChatStore.globalRoomTitle }
       if thread.isWechatflow { return "微信流" }
@@ -749,7 +744,7 @@ struct GroupChatView: View {
             .background(Capsule().fill(DS.subtleFill))
             .overlay(Capsule().strokeBorder(DS.border, lineWidth: 0.75))
         }
-        Text("\(onlineCount) 在线 · 共 \(speakers.count) 人 · \(thread.messageCount) 条")
+        Text("\(onlineCount) 在线 · 共 \(speakersCount) 人 · \(thread.messageCount) 条")
           .font(.system(size: 11.5))
           .foregroundStyle(.secondary)
           .lineLimit(1)
@@ -800,39 +795,14 @@ struct GroupChatView: View {
     return parts.joined(separator: " · ")
   }
 
-  /// 状态排序：error > waiting > working > done > idle（> unknown > off）
-  private static func stateRank(_ s: AgentState) -> Int {
-    switch s {
-    case .error: 0
-    case .waiting: 1
-    case .working: 2
-    case .done: 3
-    case .idle: 4
-    case .unknown: 5
-    case .missing: 6
-    }
-  }
-
-  /// 成员条排序：大脑永远第一个，其余按状态排，同状态按名字
-  private func sortedMembers(_ names: [String]) -> [String] {
-    names.sorted { a, b in
-      let ka = (role(for: a) == .brain ? 0 : 1, Self.stateRank(matchAgentRow(a)?.state ?? .missing), a)
-      let kb = (role(for: b) == .brain ? 0 : 1, Self.stateRank(matchAgentRow(b)?.state ?? .missing), b)
-      return ka < kb
-    }
-  }
-
-  private func isOnline(_ name: String) -> Bool {
-    (matchAgentRow(name)?.state ?? .missing) != .missing
-  }
-
   /// 「AI 讨论」右侧可收起信息栏：
   /// 1) 群成员名单（在线排前、大脑第一，已下线默认折叠为「已下线 (N) ⌄」，点开查看）；
   /// 2) 群内长文文件列表（点击定位到对应消息，或一键预览/访达定位）。
   private func groupInspector(_ thread: ChatStore.ChatThread, tab: InspectorTab) -> some View {
-    let all = speakerNames(of: thread)
-    let online = sortedMembers(all.filter(isOnline))
-    let offline = sortedMembers(all.filter { !isOnline($0) })
+    let state = currentDerived(for: thread)
+    let all = state.speakerNames
+    let online = state.onlineSpeakers
+    let offline = state.offlineSpeakers
     let files = longFileItems
 
     return ScrollView {
@@ -856,7 +826,7 @@ struct GroupChatView: View {
                     .padding(.vertical, 4)
                 } else {
                   ForEach(online, id: \.self) { name in
-                    inspectorMemberRow(name, thread: thread)
+                    inspectorMemberRow(name, state: state)
                   }
                 }
 
@@ -889,7 +859,7 @@ struct GroupChatView: View {
 
                   if offlineMembersExpanded {
                     ForEach(offline, id: \.self) { name in
-                      inspectorMemberRow(name, thread: thread)
+                      inspectorMemberRow(name, state: state)
                     }
                   }
                 }
@@ -909,7 +879,7 @@ struct GroupChatView: View {
               VStack(spacing: 4) {
                 ForEach(files) { entry in
                   let absPath = entry.filePath ?? ""
-                  let entryProj = rawProject(for: entry, in: thread)
+                  let entryProj = state.rowProjectById[entry.id]
                   GroupLongFileRow(
                     filename: entry.fileName ?? "",
                     sender: MemberLabel.text(entry.item.message.from, project: entryProj),
@@ -939,25 +909,27 @@ struct GroupChatView: View {
     .background(DS.listBg)
   }
 
-  private func inspectorMemberRow(_ name: String, thread: ChatStore.ChatThread) -> some View {
-    let row = matchAgentRow(name)
+  private func inspectorMemberRow(_ name: String, state derivedState: GroupChatDerivedState) -> some View {
+    let row = derivedState.index.matchAgentRow(name)
     let state = row?.state ?? .missing
-    let displayName = MemberLabel.text(name, project: memberProject(for: name, in: thread))
+    let displayName = MemberLabel.text(name, project: derivedState.memberProjectByName[name])
+    let memberId = derivedState.memberIDByName[name]
+    let visual = derivedState.memberVisualByName[name] ?? derivedState.index.visual(for: name)
     return HStack(alignment: .center, spacing: 8) {
-      MemberAvatar(visual: memberVisual(for: name), size: 24)
+      MemberAvatar(visual: visual, size: 24)
       VStack(alignment: .leading, spacing: 1.5) {
         HStack(spacing: 4) {
           Text(displayName)
             .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(.primary)
             .lineLimit(1)
-          if let label = roleLabel(for: name) {
-            RoleTag(label: label, tint: roleTint(for: name))
+          if let label = derivedState.roleLabelByName[name] {
+            RoleTag(label: label, tint: derivedState.roleTintByName[name] ?? DS.roleNone)
           }
         }
         HStack(spacing: 4) {
           if state == .missing {
-            Text(lastSeen(name).map { "最后 " + ChatTime.short($0) } ?? "已下线")
+            Text(derivedState.lastSeenByName[name].map { "最后 " + ChatTime.short($0) } ?? "已下线")
               .font(.system(size: 10).monospacedDigit())
               .foregroundStyle(.tertiary)
               .lineLimit(1)
@@ -985,13 +957,13 @@ struct GroupChatView: View {
     )
     .contentShape(Rectangle())
     .onTapGesture {
-      if let id = memberID(for: name) { toggleCard(id) }
+      if let id = memberId { toggleCard(id) }
     }
     .onHover { on in
       if on { NSCursor.pointingHand.push() } else { NSCursor.pop() }
     }
     .contextMenu {
-      if let id = memberID(for: name) {
+      if let id = memberId {
         Button("看成员信息卡") { toggleCard(id) }
       }
       if let sid = row?.paneSessionId {
@@ -1001,20 +973,11 @@ struct GroupChatView: View {
     .help({
       let err = state == .error ? (row?.errorDetail).flatMap { $0.isEmpty ? nil : "（error：\($0)）" } ?? "" : ""
       let tail = row?.paneSessionId != nil ? "；右键可切到 iTerm 分屏" : ""
-      return memberID(for: name) != nil ? "点击看 \(displayName) 的成员信息卡\(err)\(tail)" : "\(displayName)\(err)（members.json 里没登记）"
+      return memberId != nil ? "点击看 \(displayName) 的成员信息卡\(err)\(tail)" : "\(displayName)\(err)（members.json 里没登记）"
     }())
   }
 
   // MARK: 成员信息卡（T28）
-
-  /// 发言人名 → members.json 的成员 ID；站长 / system 以及认不出的人没有信息卡
-  private func memberID(for name: String) -> String? {
-    let low = name.lowercased()
-    guard !["user", "站长", "system"].contains(low) else { return nil }
-    if let m = registered.first(where: { $0.name == name || $0.id == name }) { return m.id }
-    guard let r = matchAgentRow(name), collab.member(r.id) != nil else { return nil }
-    return r.id
-  }
 
   /// 点同一个人第二次收起，点别人换成别人的卡；右栏收着时先展开
   private func toggleCard(_ id: String) {
@@ -1029,27 +992,6 @@ struct GroupChatView: View {
     }
   }
 
-  /// 名字后面带的任务短标题（如「agy · T25」→「T25 · 识别 AI 报错…」里的「识别 AI 报错…」），不点也能看懂它在干什么。
-  /// 名字里已有任务号就只补标题；名字里没有就补「T 编号 · 标题」。只在多 AI 协作模式下显示（TODO 看板是协作功能）
-  private func taskTag(for name: String, in thread: ChatStore.ChatThread, messageProject: String? = nil) -> String? {
-    guard configStore.config.multiAgentCollab, memberID(for: name) != nil else { return nil }
-    let row = matchAgentRow(name)
-    let member = registered.first { $0.name == name || $0.id == name }
-    let registeredTask = member?.task?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let explicitTask = (registeredTask?.isEmpty == false) ? registeredTask : nil
-    let inName = TaskID.first(in: name)
-    guard let raw = explicitTask ?? inName ?? row?.task else { return nil }
-    let id = TaskID.base(raw)
-    let nameShowsSameID = inName.map(TaskID.base) == id
-    let project = [messageProject, row?.project, member?.project, thread.project]
-      .compactMap { $0 }.first { !$0.isEmpty } ?? ""
-    guard let item = collab.board(project)?.items.last(where: { $0.id == id }) else {
-      return nameShowsSameID ? nil : id
-    }
-    let title = Self.compactTitle(item)
-    return nameShowsSameID ? title : "\(id) · \(title)"
-  }
-
   /// 名字旁用的任务标题：去掉括号里的补充说明和反引号，最多 16 个字
   static func compactTitle(_ item: TodoItem) -> String {
     var t = item.title.count <= 5 && !item.detail.isEmpty ? item.title + "：" + item.detail : item.title
@@ -1059,17 +1001,9 @@ struct GroupChatView: View {
     return t.count > 16 ? String(t.prefix(16)) + "…" : t
   }
 
-  /// 最后在线时间：只看文件修改时间（会话文件），没有再退回 members.json 里的更新时间；不读屏幕
-  private func lastSeen(_ name: String) -> Date? {
-    if let d = matchAgentRow(name)?.session?.modified { return d }
-    guard let m = registered.first(where: { $0.name == name || $0.id == name }) else { return nil }
-    if let f = m.sessionFile, !f.isEmpty, let d = HaiyinPaths.modifiedDate(of: f) { return d }
-    return HaiyinTime.parse(m.updatedAt)
-  }
-
-  private func readonlyFooter(_ thread: ChatStore.ChatThread) -> some View {
-    let errorList = thread.isArchived ? [] : errorRows(in: thread)
-    let waitingList = thread.isArchived ? [] : waitingRows(in: thread)
+  private func readonlyFooter(_ thread: ChatStore.ChatThread, state: GroupChatDerivedState) -> some View {
+    let errorList = thread.isArchived ? [] : state.errorRows
+    let waitingList = thread.isArchived ? [] : state.waitingRows
     return HStack(spacing: 10) {
       if let errored = errorList.first {
         Image(systemName: AgentState.error.icon)
@@ -1187,32 +1121,91 @@ struct GroupChatView: View {
   /// 切群时：优先用上次读盘的时间线缓存（不读盘），没有才单独读这个群；正文和长文判断放后台线程
   private func reloadSelected() async {
     guard let thread = activeThread else {
-      rows = []
-      loadedThreadId = nil
+      if !rows.isEmpty { rows = [] }
+      if !lastBuiltItems.isEmpty { lastBuiltItems = [] }
+      if loadedThreadId != nil { loadedThreadId = nil }
+      if !derived.threadId.isEmpty { derived = .empty }
       return
     }
     let cached = model.timelines[thread.id]
+    // 时间线内容完全没变时直接复用现有 rows，只同步派生索引（如成员登记变化），避免无谓后台构建和重绘
+    if loadedThreadId == thread.id, let cached, cached == lastBuiltItems {
+      rebuildDerived()
+      return
+    }
     let slow = Self.previewSlowLoad
-    let built = await Task.detached(priority: .userInitiated) {
+    let sourceItems = cached
+    let builtResult = await Task.detached(priority: .userInitiated) { () -> ([ChatStore.TimelineItem], [GroupTimelineRow]) in
       if slow { try? await Task.sleep(for: .seconds(3)) }
-      return GroupTimelineRow.build(cached ?? ChatStore.timeline(of: thread))
+      let items = sourceItems ?? ChatStore.timeline(of: thread)
+      return (items, GroupTimelineRow.build(items))
     }.value
     // 后台算的这会儿又切走了：丢掉，等新群自己的结果
     guard activeThread?.id == thread.id else { return }
-    applyRows(built, for: thread.id)
+    applyRows(builtResult.1, sourceItems: builtResult.0, for: thread)
   }
 
-  private func applyRows(_ newRows: [GroupTimelineRow], for threadId: String) {
-    if loadedThreadId != threadId {
+  private func applyRows(
+    _ newRows: [GroupTimelineRow],
+    sourceItems: [ChatStore.TimelineItem],
+    for thread: ChatStore.ChatThread
+  ) {
+    let threadChanged = loadedThreadId != thread.id
+    if threadChanged {
       // 新打开或切了群：只先画最近 30 条，直接落在底部最新
       shownFrom = max(0, newRows.count - Self.pageSize)
-      loadedThreadId = threadId
+      loadedThreadId = thread.id
     }
-    rows = newRows
+    if threadChanged || rows != newRows {
+      rows = newRows
+      lastBuiltItems = sourceItems
+    }
+    rebuildDerived(for: thread, rowsOverride: newRows)
     // 看到了就算已读
     if let ts = newRows.last?.item.message.ts {
-      model.markRead(threadId, upTo: ts)
+      model.markRead(thread.id, upTo: ts)
     }
+  }
+
+  /// 一次性重建当前群的全部派生索引、成员排序与筛选项（仅在底层数据变化时调用，body 里零重算）
+  private func rebuildDerived(
+    for threadOverride: ChatStore.ChatThread? = nil,
+    rowsOverride: [GroupTimelineRow]? = nil
+  ) {
+    guard let thread = threadOverride ?? activeThread else {
+      if !derived.threadId.isEmpty { derived = .empty }
+      return
+    }
+    let currentRows = rowsOverride ?? (loadedThreadId == thread.id ? rows : [])
+    let timelineItems: [ChatStore.TimelineItem] = model.timelines[thread.id]
+      ?? (loadedThreadId == thread.id ? currentRows.map(\.item) : [])
+    let memberNames = model.memberNames(of: thread)
+    let speakerNames = model.timelines[thread.id] != nil
+      ? model.speakerNames(of: thread)
+      : ChatThreadsModel.speakerNames(in: timelineItems, registered: registered)
+    let roles = RoleStore.list()
+    let presets = PresetStore.shared.presets
+    let reuseMentions: [String: [String]]? = (derived.threadId == thread.id
+      && derived.rowCount == currentRows.count
+      && derived.lastRowId == currentRows.last?.id
+      && derived.memberNames == memberNames) ? derived.mentionsByRowId : nil
+    let reuseLastSeen: [String: Date]? = (derived.threadId == thread.id) ? derived.lastSeenByName : nil
+    derived = GroupChatDerivedState.build(
+      thread: thread,
+      rows: currentRows,
+      timelineItems: timelineItems,
+      memberNames: memberNames,
+      speakerNames: speakerNames,
+      registered: registered,
+      agentRows: collab.rows,
+      boards: collab.data.boards,
+      workspaces: configStore.config.workspaces,
+      multiAgentCollab: configStore.config.multiAgentCollab,
+      roles: roles,
+      presets: presets,
+      reusedMentionsByRowId: reuseMentions,
+      reusedLastSeenByName: reuseLastSeen
+    )
   }
 
   private func exportFeedback(_ result: Result<ChatStore.ExportResult, Error>) -> some View {
@@ -1313,129 +1306,255 @@ struct GroupChatView: View {
     }
   }
 
-  // MARK: - 成员视觉与匹配辅助
+  // MARK: - 滚动状态机引用盒（不触发 SwiftUI body 重绘）
 
-  /// 群成员（名单以 members.json 为准，和 haiyin group list 同一套）：
-  /// 项目群取所属项目的正式成员和群记录里的成员；跨项目群取 meta 里的成员。
-  /// 状态和点头像切分屏再用 collab.rows 补，补不上就显示 off
-  private func memberNames(of thread: ChatStore.ChatThread) -> [String] {
-    model.memberNames(of: thread)
+  private final class ScrollPinBox {
+    var state = ChatScrollPinState()
+  }
+}
+
+// MARK: - 成员字典索引与派生快照（T204：数据变化时算一次，body 只读结果）
+
+/// 成员名 → 登记记录、会话行、角色、排序的 O(1) 字典索引（独立可单测，行为与原线性扫描 100% 一致）
+struct GroupChatMemberIndex {
+  let agentRows: [AgentRow]
+  let multiAgentCollab: Bool
+  let registeredByExact: [String: MemberRecord]
+  let registeredByLower: [String: MemberRecord]
+  let rowIndexById: [String: Int]
+  let rowIndexByConfId: [String: Int]
+  let rowIndexByTitle: [String: Int]
+  let rowIndexByLowerTitleOrId: [String: Int]
+  let loweredTitles: [(index: Int, lowerTitle: String)]
+  let roleById: [String: RoleRecord]
+  let presetById: [String: LaunchPreset]
+
+  static let empty = GroupChatMemberIndex(
+    registered: [],
+    agentRows: [],
+    multiAgentCollab: true,
+    roles: [],
+    presets: []
+  )
+
+  init(
+    registered: [MemberRecord],
+    agentRows: [AgentRow],
+    multiAgentCollab: Bool,
+    roles: [RoleRecord] = RoleStore.list(),
+    presets: [LaunchPreset] = []
+  ) {
+    self.agentRows = agentRows
+    self.multiAgentCollab = multiAgentCollab
+
+    var regExact: [String: MemberRecord] = [:]
+    var regLower: [String: MemberRecord] = [:]
+    regExact.reserveCapacity(registered.count * 2)
+    regLower.reserveCapacity(registered.count * 2)
+    for m in registered {
+      if regExact[m.name] == nil { regExact[m.name] = m }
+      if regExact[m.id] == nil { regExact[m.id] = m }
+      let ln = m.name.lowercased()
+      let li = m.id.lowercased()
+      if regLower[ln] == nil { regLower[ln] = m }
+      if regLower[li] == nil { regLower[li] = m }
+    }
+    self.registeredByExact = regExact
+    self.registeredByLower = regLower
+
+    var byId: [String: Int] = [:]
+    var byConfId: [String: Int] = [:]
+    var byTitle: [String: Int] = [:]
+    var byLower: [String: Int] = [:]
+    var titles: [(index: Int, lowerTitle: String)] = []
+    byId.reserveCapacity(agentRows.count)
+    byConfId.reserveCapacity(agentRows.count)
+    byTitle.reserveCapacity(agentRows.count)
+    byLower.reserveCapacity(agentRows.count * 2)
+    titles.reserveCapacity(agentRows.count)
+    for (i, r) in agentRows.enumerated() {
+      if byId[r.id] == nil { byId[r.id] = i }
+      if let cid = r.conf?.id, byConfId[cid] == nil { byConfId[cid] = i }
+      if byTitle[r.title] == nil { byTitle[r.title] = i }
+      let lt = r.title.lowercased()
+      let li = r.id.lowercased()
+      if byLower[lt] == nil { byLower[lt] = i }
+      if byLower[li] == nil { byLower[li] = i }
+      titles.append((i, lt))
+    }
+    self.rowIndexById = byId
+    self.rowIndexByConfId = byConfId
+    self.rowIndexByTitle = byTitle
+    self.rowIndexByLowerTitleOrId = byLower
+    self.loweredTitles = titles
+
+    var rMap: [String: RoleRecord] = [:]
+    rMap.reserveCapacity(roles.count)
+    for r in roles where rMap[r.id] == nil { rMap[r.id] = r }
+    self.roleById = rMap
+
+    var pMap: [String: LaunchPreset] = [:]
+    pMap.reserveCapacity(presets.count)
+    for p in presets where pMap[p.id] == nil { pMap[p.id] = p }
+    self.presetById = pMap
   }
 
-  /// 当前群里发过言的不同成员（用于群头人数和右栏「成员」页签，避免把历史全部登记成员都算进来）
-  private func speakerNames(of thread: ChatStore.ChatThread) -> [String] {
-    if let cached = model.timelines[thread.id] {
-      return ChatThreadsModel.speakerNames(in: cached, registered: registered)
+  /// 状态排序：error > waiting > working > done > idle（> unknown > off）
+  static func stateRank(_ s: AgentState) -> Int {
+    switch s {
+    case .error: 0
+    case .waiting: 1
+    case .working: 2
+    case .done: 3
+    case .idle: 4
+    case .unknown: 5
+    case .missing: 6
     }
-    if loadedThreadId == thread.id {
-      return ChatThreadsModel.speakerNames(in: rows.map(\.item), registered: registered)
-    }
-    return []
   }
 
-  /// 单条消息的所属项目标识：优先取消息自带 `project`，否则查成员登记项目；站长/系统无项目时为 nil
-  private func rawProject(for row: GroupTimelineRow, in thread: ChatStore.ChatThread) -> String? {
-    if let p = row.item.message.project?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
-      return p
-    }
-    let from = row.item.message.from
-    let low = from.lowercased()
-    if low == "system" || low == "user" || low == "站长" {
-      if let askProj = row.item.message.ask?.project, !askProj.isEmpty { return askProj }
-      return nil
-    }
-    if let mp = memberProject(for: from, in: thread) {
-      return mp
-    }
-    if let tp = thread.project, !tp.isEmpty, tp != ChatStore.otherProjectName {
-      return tp
-    }
-    return nil
+  func agentRow(byId id: String) -> AgentRow? {
+    guard let idx = rowIndexById[id] else { return nil }
+    return agentRows[idx]
   }
 
-  /// 成员的所属项目标识（右侧成员列表、筛选下拉等用）
-  private func memberProject(for name: String, in thread: ChatStore.ChatThread) -> String? {
-    let low = name.lowercased()
-    guard low != "system" && low != "user" && low != "站长" else { return nil }
-    let member = registered.first { $0.name == name || $0.id == name }
-    let rowProj = matchAgentRow(name)?.project
-    let msgProj: String? = {
-      var aliases: Set<String> = [low]
-      if let m = member {
-        aliases.insert(m.id.lowercased())
-        aliases.insert(m.name.lowercased())
-      }
-      let items = model.timelines[thread.id] ?? (loadedThreadId == thread.id ? rows.map(\.item) : [])
-      for item in items.reversed() {
-        if aliases.contains(item.message.from.lowercased()),
-           let p = item.message.project?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !p.isEmpty {
-          return p
-        }
-      }
-      return nil
-    }()
-    let threadProj = thread.isGlobal ? nil : thread.project
-    return [member?.project, rowProj, thread.meta?.memberProjects?[name], msgProj, threadProj]
-      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .first { !$0.isEmpty && $0 != ChatStore.otherProjectName }
-  }
-
-  /// 项目标签的语义色：复用工作区配置颜色，双主题清晰可读
-  private func projectTint(for project: String) -> Color {
-    if let ws = configStore.config.workspaces.first(where: { $0.name == project }) {
-      return Color.named(ws.color ?? "indigo")
-    }
-    return .indigo
-  }
-
-  private func matchAgentRow(_ memberName: String) -> AgentRow? {
+  /// 返回匹配到的 `agentRows` 下标（避免排序等热路径整份拷贝 `AgentRow`）
+  func matchAgentRowIndex(_ memberName: String) -> Int? {
     // members.json 里登记过的：按成员 id 精确对 collab.rows，对不上就当离线（不做模糊匹配，免得把别人的状态安上来）
-    if let m = registered.first(where: { $0.name == memberName || $0.id == memberName }) {
-      return collab.rows.first { $0.id == m.id } ?? collab.rows.first { $0.title == m.name }
+    if let m = registeredByExact[memberName] {
+      return rowIndexById[m.id] ?? rowIndexByTitle[m.name]
     }
     let low = memberName.lowercased()
-    if let exact = collab.rows.first(where: { $0.title.lowercased() == low || $0.id.lowercased() == low }) {
+    if let exact = rowIndexByLowerTitleOrId[low] {
       return exact
     }
-    return collab.rows.first { $0.title.lowercased().contains(low) }
+    return loweredTitles.first { $0.lowerTitle.contains(low) }?.index
   }
 
-  /// 成员身份：以 members.json 为准，没登记的再看协作配置；多 AI 协作模式关掉时一律当没有身份（不显示标签、不上角色色）
-  private func role(for name: String) -> CollabRole {
-    guard configStore.config.multiAgentCollab else { return .none }
-    if let m = registered.first(where: { $0.name == name || $0.id == name }) { return m.role }
-    guard let row = matchAgentRow(name), row.conf?.role != nil else { return .none }
+  func matchAgentRow(_ memberName: String) -> AgentRow? {
+    guard let idx = matchAgentRowIndex(memberName) else { return nil }
+    return agentRows[idx]
+  }
+
+  func state(for memberName: String) -> AgentState {
+    guard let idx = matchAgentRowIndex(memberName) else { return .missing }
+    return agentRows[idx].state
+  }
+
+  func isOnline(_ memberName: String) -> Bool {
+    state(for: memberName) != .missing
+  }
+
+  /// 成员身份：以 members.json 为准，没登记的再看协作配置；多 AI 协作模式关掉时一律当没有身份
+  func role(for name: String) -> CollabRole {
+    guard multiAgentCollab else { return .none }
+    if let m = registeredByExact[name] { return m.role }
+    guard let idx = matchAgentRowIndex(name) else { return .none }
+    let row = agentRows[idx]
+    guard row.conf?.role != nil else { return .none }
     return MemberVisual.collabRole(for: row, multiCollab: true)
   }
 
-  private func roleLabel(for name: String) -> String? {
-    MemberVisual.roleLabel(role(for: name))
+  /// 发言人名 → members.json 的成员 ID；站长 / system 以及认不出的人没有信息卡
+  func memberID(for name: String) -> String? {
+    let low = name.lowercased()
+    guard low != "user", low != "站长", low != "system" else { return nil }
+    if let m = registeredByExact[name] { return m.id }
+    guard let idx = matchAgentRowIndex(name) else { return nil }
+    let id = agentRows[idx].id
+    guard rowIndexById[id] != nil || rowIndexByConfId[id] != nil || rowIndexByTitle[id] != nil else { return nil }
+    return id
   }
 
-  private func roleTint(for name: String) -> Color {
-    MemberVisual.roleTint(role(for: name))
+  /// 成员条排序：大脑永远第一个，其余按状态排，同状态按名字（先算好键再排）
+  func sortedMembers(_ names: [String]) -> [String] {
+    guard names.count > 1 else { return names }
+    struct Key {
+      var brainRank: Int
+      var stateRank: Int
+      var name: String
+    }
+    var keys: [Key] = []
+    keys.reserveCapacity(names.count)
+    for n in names {
+      keys.append(Key(
+        brainRank: role(for: n) == .brain ? 0 : 1,
+        stateRank: Self.stateRank(state(for: n)),
+        name: n
+      ))
+    }
+    keys.sort { a, b in
+      if a.brainRank != b.brainRank { return a.brainRank < b.brainRank }
+      if a.stateRank != b.stateRank { return a.stateRank < b.stateRank }
+      return a.name < b.name
+    }
+    return keys.map(\.name)
   }
 
-  private func errorRows(in thread: ChatStore.ChatThread) -> [AgentRow] {
-    memberNames(of: thread).compactMap { matchAgentRow($0) }.filter { $0.state == .error }
+  /// 顶部筛选「成员」下拉排序：大脑排前，其余按本地化自然顺序（先算好键再排）
+  func sortedAvailableMembers<S: Sequence>(_ names: S) -> [String] where S.Element == String {
+    var keys: [(brainRank: Int, name: String)] = []
+    for n in names {
+      keys.append((role(for: n) == .brain ? 0 : 1, n))
+    }
+    keys.sort { a, b in
+      if a.brainRank != b.brainRank { return a.brainRank < b.brainRank }
+      return a.name.localizedStandardCompare(b.name) == .orderedAscending
+    }
+    return keys.map(\.name)
   }
 
-  private func waitingRows(in thread: ChatStore.ChatThread) -> [AgentRow] {
-    memberNames(of: thread).compactMap { matchAgentRow($0) }.filter { $0.state == .waiting }
+  func memberAliases(for selectedMember: String) -> Set<String> {
+    let low = selectedMember.lowercased()
+    if let m = registeredByLower[low] {
+      return [m.id.lowercased(), m.name.lowercased(), low]
+    }
+    return [low]
   }
 
-  /// 成员头像（T20）：复用 ChatSharedUI 的 MemberVisual，底色按角色+ 右下角工具角标
-  private func memberVisual(for name: String) -> MemberVisual {
+  func roleIsBrain(_ role: CollabRole) -> Bool {
+    if role == .brain { return true }
+    if role == .none { return false }
+    if let p = presetById[role.rawValue] { return p.isBrain }
+    return roleById[role.rawValue]?.isBrain == true
+  }
+
+  func roleLabel(for role: CollabRole) -> String? {
+    guard role != .none else { return nil }
+    if let name = presetById[role.rawValue]?.name, !name.isEmpty { return name }
+    if let name = roleById[role.rawValue]?.name, !name.isEmpty { return name }
+    switch role {
+    case .brain: return "大脑"
+    case .worker: return "工人"
+    case .qa: return "验收员"
+    default: return role.rawValue
+    }
+  }
+
+  func roleTint(for role: CollabRole) -> Color {
+    if role == .none { return DS.roleNone }
+    if let preset = presetById[role.rawValue] { return preset.tint }
+    if let record = roleById[role.rawValue],
+       let parsed = RoleColor(rawValue: RoleColor.normalize(record.color)) {
+      return parsed.tint
+    }
+    switch role {
+    case .brain: return DS.roleBrain
+    case .worker: return DS.roleWorker
+    case .qa: return DS.roleQA
+    default: return roleIsBrain(role) ? DS.roleBrain : DS.roleWorker
+    }
+  }
+
+  func visual(for name: String) -> MemberVisual {
     let low = name.lowercased()
     if low == "user" || low == "站长" {
       return MemberVisual(symbol: "person.fill", tint: DS.roleNone)
     }
     var tool = ""
-    if let m = registered.first(where: { $0.name == name || $0.id == name }), m.tool != .unknown {
+    if let m = registeredByExact[name], m.tool != .unknown {
       tool = m.tool.rawValue
-    } else if let row = matchAgentRow(name) {
-      tool = row.tool
+    } else if let idx = matchAgentRowIndex(name) {
+      tool = agentRows[idx].tool
     } else if low.contains("claude") {
       tool = "claude"
     } else if low.contains("agy") {
@@ -1443,7 +1562,327 @@ struct GroupChatView: View {
     } else if low.contains("codex") {
       tool = "codex"
     }
-    return MemberVisual.forRole(role(for: name), tool: tool)
+    let r = role(for: name)
+    let badge = MemberVisual.toolSymbol(tool)
+    let help = MemberVisual.toolName(tool)
+    let tint = roleTint(for: r)
+    switch r {
+    case .brain:
+      return MemberVisual(symbol: "brain", tint: tint, badge: badge, badgeHelp: help)
+    case .worker:
+      return MemberVisual(symbol: "hammer.fill", tint: tint, badge: badge, badgeHelp: help)
+    case .qa:
+      return MemberVisual(symbol: "checkmark.seal.fill", tint: tint, badge: badge, badgeHelp: help)
+    case .none:
+      return MemberVisual(symbol: badge ?? "terminal", tint: MemberVisual.toolTint(tool), badgeHelp: help)
+    default:
+      let sym = roleIsBrain(r) ? "brain" : "person.crop.circle"
+      return MemberVisual(symbol: sym, tint: tint, badge: badge, badgeHelp: help)
+    }
+  }
+}
+
+/// 当前选中群的一次性派生快照：数据变化时统一算好，body 只做 O(1) 读取
+private struct GroupChatDerivedState {
+  var threadId: String = ""
+  var rowCount: Int = 0
+  var lastRowId: String? = nil
+  var index: GroupChatMemberIndex = .empty
+  var memberNames: [String] = []
+  var speakerNames: [String] = []
+  var onlineSpeakers: [String] = []
+  var offlineSpeakers: [String] = []
+  var availableProjects: [String] = []
+  var availableMembers: [String] = []
+  var errorRows: [AgentRow] = []
+  var waitingRows: [AgentRow] = []
+  var longFileItems: [GroupTimelineRow] = []
+  var rowProjectById: [String: String] = [:]
+  var memberProjectByName: [String: String] = [:]
+  var memberVisualByName: [String: MemberVisual] = [:]
+  var memberIDByName: [String: String] = [:]
+  var roleLabelByName: [String: String] = [:]
+  var roleTintByName: [String: Color] = [:]
+  var taskTagByRowId: [String: String] = [:]
+  var lastSeenByName: [String: Date] = [:]
+  var mentionsByRowId: [String: [String]] = [:]
+  var projectTintByName: [String: Color] = [:]
+
+  static let empty = GroupChatDerivedState()
+
+  static func build(
+    thread: ChatStore.ChatThread,
+    rows: [GroupTimelineRow],
+    timelineItems: [ChatStore.TimelineItem],
+    memberNames: [String],
+    speakerNames: [String],
+    registered: [MemberRecord],
+    agentRows: [AgentRow],
+    boards: [TodoBoard],
+    workspaces: [HaiyinProject],
+    multiAgentCollab: Bool,
+    roles: [RoleRecord],
+    presets: [LaunchPreset],
+    reusedMentionsByRowId: [String: [String]]? = nil,
+    reusedLastSeenByName: [String: Date]? = nil
+  ) -> GroupChatDerivedState {
+    let index = GroupChatMemberIndex(
+      registered: registered,
+      agentRows: agentRows,
+      multiAgentCollab: multiAgentCollab,
+      roles: roles,
+      presets: presets
+    )
+
+    // 1. 单遍倒扫时间线，按小写发言人记最近一条带非空 project 的 (位置, project)，O(N) 替代原 O(M·N)
+    var lastMsgProjectByLowerFrom: [String: (pos: Int, project: String)] = [:]
+    for (pos, item) in timelineItems.enumerated().reversed() {
+      let fromLow = item.message.from.lowercased()
+      guard lastMsgProjectByLowerFrom[fromLow] == nil else { continue }
+      if let p = item.message.project?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+        lastMsgProjectByLowerFrom[fromLow] = (pos, p)
+      }
+    }
+
+    let threadProjNonGlobal = thread.isGlobal ? nil : thread.project
+    let memberProjectsMeta = thread.meta?.memberProjects
+
+    func computeMemberProject(_ name: String) -> String? {
+      let low = name.lowercased()
+      guard low != "system" && low != "user" && low != "站长" else { return nil }
+      let member = index.registeredByExact[name]
+      if let p = member?.project?.trimmingCharacters(in: .whitespacesAndNewlines),
+         !p.isEmpty, p != ChatStore.otherProjectName {
+        return p
+      }
+      if let idx = index.matchAgentRowIndex(name) {
+        let rp = index.agentRows[idx].project.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rp.isEmpty && rp != ChatStore.otherProjectName { return rp }
+      }
+      if let mp = memberProjectsMeta?[name]?.trimmingCharacters(in: .whitespacesAndNewlines),
+         !mp.isEmpty, mp != ChatStore.otherProjectName {
+        return mp
+      }
+      // 按别名取时间线里最靠后（pos 最大）的非空 project，与原 items.reversed() 完全等价
+      var bestPos = -1
+      var bestProj: String?
+      if let hit = lastMsgProjectByLowerFrom[low], hit.pos > bestPos {
+        bestPos = hit.pos; bestProj = hit.project
+      }
+      if let m = member {
+        let midLow = m.id.lowercased()
+        let mnameLow = m.name.lowercased()
+        if let hit = lastMsgProjectByLowerFrom[midLow], hit.pos > bestPos {
+          bestPos = hit.pos; bestProj = hit.project
+        }
+        if let hit = lastMsgProjectByLowerFrom[mnameLow], hit.pos > bestPos {
+          bestPos = hit.pos; bestProj = hit.project
+        }
+      }
+      if let bp = bestProj, !bp.isEmpty, bp != ChatStore.otherProjectName { return bp }
+      if let tp = threadProjNonGlobal?.trimmingCharacters(in: .whitespacesAndNewlines),
+         !tp.isEmpty, tp != ChatStore.otherProjectName {
+        return tp
+      }
+      return nil
+    }
+
+    // 2. 收集所有需要查属性的成员名，一次性建好成员属性字典
+    var allNames = Set<String>()
+    allNames.reserveCapacity(speakerNames.count + memberNames.count + 16)
+    for n in speakerNames { allNames.insert(n) }
+    for n in memberNames { allNames.insert(n) }
+    var availableMemberSet = Set<String>()
+    for row in rows {
+      let msg = row.item.message
+      if msg.from != "system" && !msg.from.isEmpty {
+        allNames.insert(msg.from)
+        availableMemberSet.insert(msg.from)
+      }
+      for m in msg.mentions ?? [] where !m.isEmpty && m != "system" {
+        allNames.insert(m)
+        availableMemberSet.insert(m)
+      }
+    }
+
+    var memberProjectByName: [String: String] = [:]
+    var memberVisualByName: [String: MemberVisual] = [:]
+    var memberIDByName: [String: String] = [:]
+    var roleLabelByName: [String: String] = [:]
+    var roleTintByName: [String: Color] = [:]
+    memberProjectByName.reserveCapacity(allNames.count)
+    memberVisualByName.reserveCapacity(allNames.count)
+    memberIDByName.reserveCapacity(allNames.count)
+
+    for name in allNames {
+      if let mp = computeMemberProject(name) { memberProjectByName[name] = mp }
+      memberVisualByName[name] = index.visual(for: name)
+      if let mid = index.memberID(for: name) { memberIDByName[name] = mid }
+      let r = index.role(for: name)
+      if let label = index.roleLabel(for: r) { roleLabelByName[name] = label }
+      roleTintByName[name] = index.roleTint(for: r)
+    }
+
+    // 3. 在线 / 离线发言人预排序
+    var onlineRaw: [String] = []
+    var offlineRaw: [String] = []
+    for name in speakerNames {
+      if index.isOnline(name) { onlineRaw.append(name) } else { offlineRaw.append(name) }
+    }
+    let onlineSpeakers = index.sortedMembers(onlineRaw)
+    let offlineSpeakers = index.sortedMembers(offlineRaw)
+
+    // 仅给离线成员预计算 lastSeen（在线成员不显示；可复用上次缓存避免重复 stat 磁盘）
+    var lastSeenByName: [String: Date] = [:]
+    lastSeenByName.reserveCapacity(offlineSpeakers.count)
+    for name in offlineSpeakers {
+      if let d = index.matchAgentRow(name)?.session?.modified {
+        lastSeenByName[name] = d
+      } else if let cached = reusedLastSeenByName?[name] {
+        lastSeenByName[name] = cached
+      } else if let m = index.registeredByExact[name] {
+        if let f = m.sessionFile, !f.isEmpty, let d = HaiyinPaths.modifiedDate(of: f) {
+          lastSeenByName[name] = d
+        } else if let d = HaiyinTime.parse(m.updatedAt) {
+          lastSeenByName[name] = d
+        }
+      }
+    }
+
+    // 4. 看板按项目 + 任务 ID 建索引，供 taskTag O(1) 查表
+    var boardItemByProjectAndId: [String: [String: String]] = [:]
+    if multiAgentCollab {
+      boardItemByProjectAndId.reserveCapacity(boards.count)
+      for b in boards {
+        var map: [String: String] = [:]
+        for item in b.items {
+          // 保留最后一条匹配（与 items.last(where:) 一致）
+          map[item.id] = GroupChatView.compactTitle(item)
+        }
+        boardItemByProjectAndId[b.project] = map
+      }
+    }
+
+    // 5. 遍历时间线行，一次性算出 rowProject / availableProjects / longFileItems / mentions / taskTag
+    var rowProjectById: [String: String] = [:]
+    var availableProjectSet = Set<String>()
+    var longFilesReversed: [GroupTimelineRow] = []
+    var mentionsByRowId: [String: [String]] = reusedMentionsByRowId ?? [:]
+    let needComputeMentions = reusedMentionsByRowId == nil
+    var taskTagByRowId: [String: String] = [:]
+    rowProjectById.reserveCapacity(rows.count)
+    if needComputeMentions { mentionsByRowId.reserveCapacity(rows.count) }
+
+    let fallbackThreadProj: String? = {
+      guard let tp = thread.project, !tp.isEmpty, tp != ChatStore.otherProjectName else { return nil }
+      return tp
+    }()
+
+    for row in rows {
+      let msg = row.item.message
+      let proj: String? = {
+        if let p = msg.project?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+          return p
+        }
+        let low = msg.from.lowercased()
+        if low == "system" || low == "user" || low == "站长" {
+          if let askProj = msg.ask?.project, !askProj.isEmpty { return askProj }
+          return nil
+        }
+        return memberProjectByName[msg.from] ?? fallbackThreadProj
+      }()
+      if let proj {
+        rowProjectById[row.id] = proj
+        availableProjectSet.insert(proj)
+      }
+      if row.filePath != nil {
+        longFilesReversed.append(row)
+      }
+      if msg.from != "system" {
+        if needComputeMentions {
+          let mentions = ChatStore.mentionedNames(of: msg, kind: row.item.kind, members: memberNames, body: row.text)
+          if !mentions.isEmpty {
+            mentionsByRowId[row.id] = mentions
+          }
+        }
+        if multiAgentCollab, memberIDByName[msg.from] != nil {
+          let rowMatch = index.matchAgentRowIndex(msg.from).map { index.agentRows[$0] }
+          let member = index.registeredByExact[msg.from]
+          let regTask = member?.task?.trimmingCharacters(in: .whitespacesAndNewlines)
+          let explicitTask = (regTask?.isEmpty == false) ? regTask : nil
+          let inName = TaskID.first(in: msg.from)
+          if let raw = explicitTask ?? inName ?? rowMatch?.task {
+            let id = TaskID.base(raw)
+            let nameShowsSameID = inName.map(TaskID.base) == id
+            let resolvedProject = [proj, rowMatch?.project, member?.project, thread.project]
+              .compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            if let compact = boardItemByProjectAndId[resolvedProject]?[id] {
+              taskTagByRowId[row.id] = nameShowsSameID ? compact : "\(id) · \(compact)"
+            } else if !nameShowsSameID {
+              taskTagByRowId[row.id] = id
+            }
+          }
+        }
+      }
+    }
+    longFilesReversed.reverse()
+
+    // 6. 可选项目排序 & 颜色索引
+    var wsOrderIndex: [String: Int] = [:]
+    var projectTintByName: [String: Color] = [:]
+    wsOrderIndex.reserveCapacity(workspaces.count)
+    projectTintByName.reserveCapacity(workspaces.count)
+    for (idx, ws) in workspaces.enumerated() {
+      if wsOrderIndex[ws.name] == nil { wsOrderIndex[ws.name] = idx }
+      if projectTintByName[ws.name] == nil { projectTintByName[ws.name] = Color.named(ws.color ?? "indigo") }
+    }
+    let availableProjects = availableProjectSet.sorted { a, b in
+      let ia = wsOrderIndex[a] ?? Int.max
+      let ib = wsOrderIndex[b] ?? Int.max
+      if ia != ib { return ia < ib }
+      return a.localizedStandardCompare(b) == .orderedAscending
+    }
+
+    // 7. 顶部筛选成员排序
+    let availableMembers = index.sortedAvailableMembers(availableMemberSet)
+
+    // 8. 底部 errorRows / waitingRows（归档群或当前无 error/waiting 会话时直接跳过，避免无谓模糊扫描）
+    var errorRows: [AgentRow] = []
+    var waitingRows: [AgentRow] = []
+    if !thread.isArchived, agentRows.contains(where: { $0.state == .error || $0.state == .waiting }) {
+      for name in memberNames {
+        guard let idx = index.matchAgentRowIndex(name) else { continue }
+        let row = index.agentRows[idx]
+        if row.state == .error { errorRows.append(row) }
+        else if row.state == .waiting { waitingRows.append(row) }
+      }
+    }
+
+    return GroupChatDerivedState(
+      threadId: thread.id,
+      rowCount: rows.count,
+      lastRowId: rows.last?.id,
+      index: index,
+      memberNames: memberNames,
+      speakerNames: speakerNames,
+      onlineSpeakers: onlineSpeakers,
+      offlineSpeakers: offlineSpeakers,
+      availableProjects: availableProjects,
+      availableMembers: availableMembers,
+      errorRows: errorRows,
+      waitingRows: waitingRows,
+      longFileItems: longFilesReversed,
+      rowProjectById: rowProjectById,
+      memberProjectByName: memberProjectByName,
+      memberVisualByName: memberVisualByName,
+      memberIDByName: memberIDByName,
+      roleLabelByName: roleLabelByName,
+      roleTintByName: roleTintByName,
+      taskTagByRowId: taskTagByRowId,
+      lastSeenByName: lastSeenByName,
+      mentionsByRowId: mentionsByRowId,
+      projectTintByName: projectTintByName
+    )
   }
 }
 
@@ -1451,7 +1890,7 @@ struct GroupChatView: View {
 
 /// 群时间线的一行：完整正文（长文 .md 已读好）、是否需要折叠、时间分隔、长文文件信息都在后台线程算好，
 /// 界面重绘时不再读盘、不再逐条解析日期。
-private struct GroupTimelineRow: Identifiable, Sendable {
+private struct GroupTimelineRow: Identifiable, Equatable, Sendable {
   var item: ChatStore.TimelineItem
   var text: String
   var isLong: Bool

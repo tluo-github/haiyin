@@ -206,6 +206,8 @@ struct AgentRow: Identifiable, Hashable {
   var account: String?
   /// 在副本（git worktree）里干活时：主仓库、任务号与分支
   var worktree: RepoLocation?
+  /// 预计算的大脑标记（由 buildRows 一次查表填好，避免排序与重绘时反复查库）
+  var roleIsBrain: Bool? = nil
 
   var lastActivity: Date { session?.modified ?? session?.started ?? since ?? .distantPast }
   /// 会话开始 / 派活时间，不随新消息变
@@ -221,6 +223,45 @@ struct AgentRow: Identifiable, Hashable {
     return a.id < b.id
   }
 
+  /// 预计算排序键的一次性左栏排序（Schwartzian 变换，比较闭包零查库、零拷贝 AgentRow）
+  static func sortedForSidebar(_ rows: [AgentRow], roles: [RoleRecord]? = nil) -> [AgentRow] {
+    guard rows.count > 1 else { return rows }
+    let needsRoles = rows.contains { $0.state != .missing && $0.roleIsBrain == nil && $0.role != .brain && $0.role != .none }
+    let resolvedRoles: [RoleRecord]? = roles ?? (needsRoles ? RoleStore.list() : nil)
+    struct Key {
+      var index: Int
+      var online: Bool
+      var isBrain: Bool
+      var sortKey: Date
+      var id: String
+    }
+    var keys: [Key] = []
+    keys.reserveCapacity(rows.count)
+    for (i, r) in rows.enumerated() {
+      let online = r.state != .missing
+      let brain: Bool
+      if !online {
+        brain = false
+      } else if let cached = r.roleIsBrain {
+        brain = cached
+      } else if r.role == .brain {
+        brain = true
+      } else if r.role == .none {
+        brain = false
+      } else {
+        brain = RoleStore.isBrain(r.role, roles: resolvedRoles)
+      }
+      keys.append(Key(index: i, online: online, isBrain: brain, sortKey: r.sortKey, id: r.id))
+    }
+    keys.sort { a, b in
+      if a.online != b.online { return a.online }
+      if a.online, a.isBrain != b.isBrain { return a.isBrain }
+      if a.sortKey != b.sortKey { return a.sortKey > b.sortKey }
+      return a.id < b.id
+    }
+    return keys.map { rows[$0.index] }
+  }
+
   var paneSessionId: String? { pane?.sessionId }
   /// 仅离线且已登记成员允许在左栏右键「从列表移除」（在线会话由关闭分屏/标签结束）
   var canRemoveFromList: Bool { state == .missing && conf != nil }
@@ -230,7 +271,13 @@ struct AgentRow: Identifiable, Hashable {
     return (tool == "claude" && conf != nil) ? .brain : .worker
   }
 
-  var isBrain: Bool { RoleStore.isBrain(role) }
+  var isBrain: Bool {
+    let r = role
+    if r == .brain { return true }
+    if r == .none { return false }
+    if let cached = roleIsBrain { return cached }
+    return RoleStore.isBrain(r)
+  }
   /// Codex 工人（或开启 codexYolo 的角色）必须新开会话（不 resume），以吃到项目级配置和 YOLO mode
   var isCodexWorker: Bool {
     guard tool == "codex" else { return false }
@@ -311,73 +358,179 @@ enum FileTail {
   }
 }
 
+/// 预规范化后的工作区索引：在 buildRows / load 开头算一次，避免每个成员循环反复排序、规范化路径和重复探测 git worktree
+final class PreparedWorkspaces {
+  struct Entry {
+    var name: String
+    var normPath: String
+    var folderName: String
+    var mainNorm: String
+  }
+
+  let entries: [Entry]
+  let nonProjectRoots: [String]
+  let home: String
+  let codePrefix: String
+  private var mainRepoCache: [String: RepoLocation?] = [:]
+  private var autoProjectCache: [String: String?] = [:]
+
+  init(workspaces: [HaiyinProject]) {
+    let homeDir = HaiyinPaths.home
+    self.home = homeDir
+    self.codePrefix = NSHomeDirectory() + "/Code/"
+    func fastNorm(_ raw: String) -> String {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return "" }
+      let expanded: String
+      if trimmed == "~" {
+        expanded = homeDir
+      } else if trimmed.hasPrefix("~/") {
+        expanded = homeDir + "/" + String(trimmed.dropFirst(2))
+      } else {
+        expanded = (trimmed as NSString).expandingTildeInPath
+      }
+      let std = (expanded as NSString).standardizingPath
+      if std.count > 1, std.hasSuffix("/") { return String(std.dropLast()) }
+      return std
+    }
+    let docsDir = HaiyinPaths.documentsDir
+    self.nonProjectRoots = [
+      HaiyinPaths.configDir,
+      HaiyinPaths.groupsDir,
+      docsDir + "/海印助手",
+      docsDir + "/global",
+    ].map { ($0 as NSString).standardizingPath }
+
+    self.entries = workspaces.map { ws in
+      let np = fastNorm(ws.path)
+      let folder = URL(fileURLWithPath: np).lastPathComponent
+      let mainNorm = WorktreeManager.normalize(np)
+      return Entry(name: ws.name, normPath: np, folderName: folder, mainNorm: mainNorm)
+    }.sorted { $0.normPath.count > $1.normPath.count }
+  }
+
+  func normalizePath(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let expanded: String
+    if trimmed == "~" {
+      expanded = home
+    } else if trimmed.hasPrefix("~/") {
+      expanded = home + "/" + String(trimmed.dropFirst(2))
+    } else {
+      expanded = (trimmed as NSString).expandingTildeInPath
+    }
+    let std = (expanded as NSString).standardizingPath
+    if std.count > 1, std.hasSuffix("/") { return String(std.dropLast()) }
+    return std
+  }
+
+  private static let worktreeCacheLock = NSLock()
+  nonisolated(unsafe) private static var worktreeCache: [String: (expires: TimeInterval, loc: RepoLocation?)] = [:]
+
+  func resolveMainRepo(for normOrRaw: String) -> RepoLocation? {
+    if let hit = mainRepoCache[normOrRaw] { return hit }
+    let now = ProcessInfo.processInfo.systemUptime
+    Self.worktreeCacheLock.lock()
+    if let entry = Self.worktreeCache[normOrRaw], entry.expires > now {
+      let cached = entry.loc
+      Self.worktreeCacheLock.unlock()
+      mainRepoCache[normOrRaw] = cached
+      return cached
+    }
+    Self.worktreeCacheLock.unlock()
+
+    let resolved = WorktreeManager.resolveMainRepo(for: normOrRaw)
+    mainRepoCache[normOrRaw] = resolved
+    Self.worktreeCacheLock.lock()
+    if Self.worktreeCache.count > 1024 {
+      Self.worktreeCache.removeAll(keepingCapacity: true)
+    }
+    Self.worktreeCache[normOrRaw] = (now + 60, resolved)
+    Self.worktreeCacheLock.unlock()
+    return resolved
+  }
+
+  func autoProject(path: String, knownDesc: [String], onlyConfiguredWorkspaces: Bool) -> String? {
+    let norm = normalizePath(path)
+    guard !norm.isEmpty else { return nil }
+    let cacheKey = (onlyConfiguredWorkspaces ? "1|" : "0|") + norm
+    if knownDesc.isEmpty, let cached = autoProjectCache[cacheKey] {
+      return cached
+    }
+    let result: String? = {
+      let curFolder = URL(fileURLWithPath: norm).lastPathComponent
+      for ws in entries {
+        if ws.normPath == "/" ? norm.hasPrefix("/") : (norm == ws.normPath || norm.hasPrefix(ws.normPath + "/")) {
+          return ws.name
+        }
+        if !ws.folderName.isEmpty && curFolder.hasPrefix(ws.folderName + "-") {
+          return ws.name
+        }
+      }
+      if let loc = resolveMainRepo(for: norm), loc.isLinkedWorktree {
+        let mainNorm = WorktreeManager.normalize(loc.mainRoot)
+        if let ws = entries.first(where: { $0.mainNorm == mainNorm }) {
+          return ws.name
+        }
+        if !onlyConfiguredWorkspaces { return loc.project }
+      }
+      guard !onlyConfiguredWorkspaces else { return nil }
+      guard norm.hasPrefix(codePrefix),
+            let name = norm.dropFirst(codePrefix.count).split(separator: "/").first.map(String.init) else { return nil }
+      if let k = knownDesc.first(where: { name == $0 || name.hasPrefix($0 + "-") }) { return k }
+      return name
+    }()
+    if knownDesc.isEmpty {
+      autoProjectCache[cacheKey] = result
+    }
+    return result
+  }
+
+  func projectName(of conf: AgentConf, among all: [AgentConf]) -> String {
+    let normPath = normalizePath(conf.path)
+    if nonProjectRoots.contains(where: { normPath == $0 || normPath.hasPrefix($0 + "/") }) {
+      return ""
+    }
+    if let ws = autoProject(path: conf.path, knownDesc: [], onlyConfiguredWorkspaces: true) {
+      return ws
+    }
+    if let p = conf.project, !p.isEmpty {
+      return HaiyinPaths.isUsableProjectName(p) ? p : ""
+    }
+    let name = URL(fileURLWithPath: conf.path).lastPathComponent
+    if !HaiyinPaths.isUsableProjectName(name) { return "" }
+    if name.hasSuffix("-" + conf.id) { return String(name.dropLast(conf.id.count + 1)) }
+    for o in all where o.id != conf.id {
+      let n = URL(fileURLWithPath: o.path).lastPathComponent
+      if name.hasPrefix(n + "-") { return n }
+    }
+    return name
+  }
+}
+
 func projectName(of conf: AgentConf, among all: [AgentConf], workspaces: [HaiyinProject]? = nil) -> String {
-  // 保留目录（config / groups / 历史海印助手 / global）不当作项目，避免侧栏或看板冒出假项目
-  let normPath = (HaiyinPaths.expand(conf.path) as NSString).standardizingPath
-  let nonProjectRoots = [
-    HaiyinPaths.configDir,
-    HaiyinPaths.groupsDir,
-    HaiyinPaths.documentsDir + "/海印助手",
-    HaiyinPaths.documentsDir + "/global",
-  ].map { ($0 as NSString).standardizingPath }
-  if nonProjectRoots.contains(where: { normPath == $0 || normPath.hasPrefix($0 + "/") }) {
-    return ""
-  }
-  // 优先按已配置工作区路径前缀归组（如 ~/Documents/微信流/<聊天名> → wechatflow），再看 members.json 记的旧 project
-  if let ws = autoProject(path: conf.path, known: [], onlyConfiguredWorkspaces: true, workspaces: workspaces) {
-    return ws
-  }
-  if let p = conf.project, !p.isEmpty {
-    return HaiyinPaths.isUsableProjectName(p) ? p : ""
-  }
-  let name = URL(fileURLWithPath: conf.path).lastPathComponent
-  if !HaiyinPaths.isUsableProjectName(name) { return "" }
-  if name.hasSuffix("-" + conf.id) { return String(name.dropLast(conf.id.count + 1)) }
-  for o in all where o.id != conf.id {
-    let n = URL(fileURLWithPath: o.path).lastPathComponent
-    if name.hasPrefix(n + "-") { return n }
-  }
-  return name
+  let prepared = PreparedWorkspaces(workspaces: workspaces ?? ConfigStore.shared.config.workspaces)
+  return prepared.projectName(of: conf, among: all)
 }
 
 /// 按已配置工作区自动归组（任意本地文件夹，不再写死 ~/Code/）；
 /// 当 onlyConfiguredWorkspaces 为 true 时，只匹配 config.json 里已添加的工作区（及其副本目录），不再自动抓取 ~/Code/ 下的其他目录。
 func autoProject(path: String, known: [String], onlyConfiguredWorkspaces: Bool = false, workspaces: [HaiyinProject]? = nil) -> String? {
-  let norm = HaiyinPaths.normalizePath(path)
-  guard !norm.isEmpty else { return nil }
-  // 1. 优先按用户在 config.json 配置的工作区路径前缀匹配（最长的优先；含子目录，如 ~/Documents/微信流/<聊天名> → wechatflow）
-  let workspaces = (workspaces ?? ConfigStore.shared.config.workspaces)
-    .sorted { HaiyinPaths.normalizePath($0.path).count > HaiyinPaths.normalizePath($1.path).count }
-  for ws in workspaces {
-    let wsPath = HaiyinPaths.normalizePath(ws.path)
-    if HaiyinPaths.isPath(norm, inside: wsPath) {
-      return ws.name
-    }
-    let wsFolder = URL(fileURLWithPath: wsPath).lastPathComponent
-    let curFolder = URL(fileURLWithPath: norm).lastPathComponent
-    if !wsFolder.isEmpty && curFolder.hasPrefix(wsFolder + "-") {
-      return ws.name
-    }
-  }
-  // 2. 副本（git worktree，如 ~/Documents/海印/worktrees/<项目>/<任务>-<工具>，旧副本在 ~/.haiyin/worktrees）：按主仓库反查归到原项目下，不看路径前缀（T8 / T11②）
-  if let loc = WorktreeManager.resolveMainRepo(for: norm), loc.isLinkedWorktree {
-    let mainNorm = WorktreeManager.normalize(loc.mainRoot)
-    if let ws = workspaces.first(where: { WorktreeManager.normalize($0.fullPath) == mainNorm }) {
-      return ws.name
-    }
-    if !onlyConfiguredWorkspaces { return loc.project }
-  }
-  guard !onlyConfiguredWorkspaces else { return nil }
-  // 3. 兼容老习惯：~/Code/<项目名>（仅关闭「只显示已配工作区」时启用）
-  let code = NSHomeDirectory() + "/Code/"
-  guard norm.hasPrefix(code), let name = norm.dropFirst(code.count).split(separator: "/").first.map(String.init) else { return nil }
-  if let k = known.sorted(by: { $0.count > $1.count }).first(where: { name == $0 || name.hasPrefix($0 + "-") }) { return k }
-  return name
+  let prepared = PreparedWorkspaces(workspaces: workspaces ?? ConfigStore.shared.config.workspaces)
+  let knownDesc = known.sorted { $0.count > $1.count }
+  return prepared.autoProject(path: path, knownDesc: knownDesc, onlyConfiguredWorkspaces: onlyConfiguredWorkspaces)
 }
 
-func projectRoot(_ project: String, among all: [AgentConf], workspaces: [HaiyinProject]? = nil) -> String? {
+func projectRoot(
+  _ project: String,
+  among all: [AgentConf],
+  workspaces: [HaiyinProject]? = nil,
+  prepared: PreparedWorkspaces? = nil
+) -> String? {
   if let c = all.first(where: { URL(fileURLWithPath: $0.path).lastPathComponent == project }) { return c.path }
-  for c in all where projectName(of: c, among: all, workspaces: workspaces) == project {
+  let ws = prepared ?? PreparedWorkspaces(workspaces: workspaces ?? ConfigStore.shared.config.workspaces)
+  for c in all where ws.projectName(of: c, among: all) == project {
     let p = URL(fileURLWithPath: c.path).deletingLastPathComponent().appendingPathComponent(project).path
     if FileManager.default.fileExists(atPath: p) { return p }
   }
@@ -387,7 +540,7 @@ func projectRoot(_ project: String, among all: [AgentConf], workspaces: [HaiyinP
 // MARK: - 读取（后台，全部走 HaiyinCore）
 
 /// 在截取最近的事件之前记下合并时间。不同项目、T28 和 T28c 各算各的。
-struct MergeTimes {
+struct MergeTimes: Equatable {
   private var dates: [String: [String: Date]] = [:]
 
   mutating func record(_ event: HaiyinEvent) {
@@ -399,7 +552,7 @@ struct MergeTimes {
   subscript(project: String, task: String) -> Date? { dates[project]?[task] }
 }
 
-struct CollabData {
+struct CollabData: Equatable {
   var merges = MergeTimes()
   var agents: [AgentConf] = []
   var presences: [AgentPresence] = []
@@ -542,15 +695,16 @@ actor CollabLoader {
     var projectRoots: [(name: String, root: String)] = []
     var seenProjects = Set<String>()
     let configuredWorkspaces = config.workspaces
+    let preparedWorkspaces = PreparedWorkspaces(workspaces: configuredWorkspaces)
     let workspaceNames = Set(configuredWorkspaces.map(\.name))
+    let onlinePresenceIds = Set(d.presences.lazy.filter { $0.state != .off }.map(\.id))
+    let agentProjects = Dictionary(uniqueKeysWithValues: d.agents.map { ($0.id, preparedWorkspaces.projectName(of: $0, among: d.agents)) })
+    let projectsWithOnlineAgents = Set(d.agents.compactMap { onlinePresenceIds.contains($0.id) ? agentProjects[$0.id] : nil })
     for a in d.agents {
-      let p = projectName(of: a, among: d.agents, workspaces: configuredWorkspaces)
+      let p = agentProjects[a.id] ?? ""
       guard !p.isEmpty, HaiyinPaths.isUsableProjectName(p), !seenProjects.contains(p) else { continue }
-      guard workspaceNames.contains(p) || d.agents.contains(where: { other in
-        projectName(of: other, among: d.agents, workspaces: configuredWorkspaces) == p
-          && d.presences.contains { $0.id == other.id && $0.state != .off }
-      }) else { continue }
-      if let root = projectRoot(p, among: d.agents, workspaces: configuredWorkspaces) {
+      guard workspaceNames.contains(p) || projectsWithOnlineAgents.contains(p) else { continue }
+      if let root = projectRoot(p, among: d.agents, workspaces: configuredWorkspaces, prepared: preparedWorkspaces) {
         seenProjects.insert(p)
         projectRoots.append((p, root))
       }
@@ -636,9 +790,10 @@ actor CollabLoader {
   private func loadReports(agents: [AgentConf], workspaces: [HaiyinProject]) -> [HaiyinEvent] {
     var brainProject: [String: String] = [:]   // 大脑 ID 或名字 → 所属项目
     var senderTask: [String: String] = [:]     // 成员 ID 或名字 → members.json 登记的任务号
+    let preparedWorkspaces = PreparedWorkspaces(workspaces: workspaces)
     for a in agents {
       if a.role == AgentRole.brain.rawValue {
-        let p = projectName(of: a, among: agents, workspaces: workspaces)
+        let p = preparedWorkspaces.projectName(of: a, among: agents)
         brainProject[a.id] = p
         if let l = a.label, !l.isEmpty { brainProject[l] = p }
       }
@@ -760,6 +915,33 @@ enum CollabTab: String, CaseIterable, Identifiable {
   let inspectorEvents = MQInspectorModel()
   var data = CollabData()
   var rows: [AgentRow] = []
+  /// 按左栏规则预排好的会话行（仅在 rows 真正变化时重排一次，左栏直接读）
+  private(set) var sortedRows: [AgentRow] = []
+  /// rows 实质变化版本号（全字段）
+  private(set) var rowsRevision: Int = 0
+  /// 群聊关心的会话字段变化版本号（忽略 stats/steps/modified 等只影响单会话页的高频变动，避免群聊白白重建）
+  private(set) var chatRowsRevision: Int = 0
+  /// boards 实质变化版本号
+  private(set) var boardsRevision: Int = 0
+  @ObservationIgnored private var lastChatRowsSnapshot: [ChatRowSignature] = []
+
+  private struct ChatRowSignature: Equatable {
+    var id: String
+    var title: String
+    var tool: String
+    var project: String
+    var state: AgentState
+    var errorDetail: String?
+    var waitingDetail: String?
+    var paneSessionId: String?
+    var confRole: String?
+    var task: String?
+    var roleIsBrain: Bool?
+  }
+  /// O(1) 行下标索引（仅随 rows 变化重建，不触发多余重绘）
+  @ObservationIgnored private(set) var rowIndexById: [String: Int] = [:]
+  @ObservationIgnored private(set) var rowIndexByTitle: [String: Int] = [:]
+  @ObservationIgnored private(set) var rowIndexByLowerKey: [String: Int] = [:]
   var clixProfiles: [String: [Clix.Profile]] = [:]
   /// 本地磁盘缓存的额度摘要（纯读缓存，零网络、零钥匙串，供卡片和新建会话显示）
   var cachedUsage: [AccountTool: ToolUsageReport] = [:]
@@ -771,33 +953,104 @@ enum CollabTab: String, CaseIterable, Identifiable {
 
   @ObservationIgnored private let loader = CollabLoader()
   @ObservationIgnored private var enrichTask: Task<Void, Never>?
+  @ObservationIgnored private var isRefreshing = false
+
+  /// 统一更新 rows：值完全没变时不触发 @Observable 通知，避免无谓整页重绘
+  private func applyRowsIfChanged(_ next: [AgentRow], roles: [RoleRecord]? = nil) {
+    guard rows != next else { return }
+    rows = next
+    sortedRows = AgentRow.sortedForSidebar(next, roles: roles)
+    var byId: [String: Int] = [:]
+    var byTitle: [String: Int] = [:]
+    var byLower: [String: Int] = [:]
+    byId.reserveCapacity(next.count)
+    byTitle.reserveCapacity(next.count)
+    byLower.reserveCapacity(next.count * 2)
+    for (i, r) in next.enumerated() {
+      if byId[r.id] == nil { byId[r.id] = i }
+      if byTitle[r.title] == nil { byTitle[r.title] = i }
+      let lt = r.title.lowercased()
+      let li = r.id.lowercased()
+      if byLower[lt] == nil { byLower[lt] = i }
+      if byLower[li] == nil { byLower[li] = i }
+    }
+    rowIndexById = byId
+    rowIndexByTitle = byTitle
+    rowIndexByLowerKey = byLower
+    rowsRevision += 1
+    let chatSig = next.map {
+      ChatRowSignature(
+        id: $0.id,
+        title: $0.title,
+        tool: $0.tool,
+        project: $0.project,
+        state: $0.state,
+        errorDetail: $0.errorDetail,
+        waitingDetail: $0.waitingDetail,
+        paneSessionId: $0.paneSessionId,
+        confRole: $0.conf?.role,
+        task: $0.task,
+        roleIsBrain: $0.roleIsBrain
+      )
+    }
+    if chatSig != lastChatRowsSnapshot {
+      lastChatRowsSnapshot = chatSig
+      chatRowsRevision += 1
+    }
+  }
+
+  /// 统一更新 data：无实质变化时不触发 @Observable 通知
+  private func applyDataIfChanged(_ next: CollabData) -> Bool {
+    guard data != next else { return false }
+    let boardsChanged = data.boards != next.boards
+    data = next
+    if boardsChanged { boardsRevision += 1 }
+    return true
+  }
+
+  private static func usageReportsEqual(_ a: [AccountTool: ToolUsageReport], _ b: [AccountTool: ToolUsageReport]) -> Bool {
+    guard a.count == b.count else { return false }
+    for (tool, ra) in a {
+      guard let rb = b[tool],
+            ra.generatedAt == rb.generatedAt,
+            ra.keychainProfile == rb.keychainProfile,
+            ra.accounts.count == rb.accounts.count else { return false }
+    }
+    return true
+  }
 
   /// 只在协作页开着、窗口看得见的时候轮询
   func loop() async {
     var first = true
     while !Task.isCancelled {
-      if first || Collab.windowVisible() { await refresh() }
+      if first || Collab.windowVisible() { await refresh(silent: !first) }
       first = false
       try? await Task.sleep(for: .seconds(5))
     }
   }
 
-  func refresh() async {
-    guard !refreshing else { return }
-    refreshing = true
-    defer { refreshing = false }
+  func refresh(silent: Bool = false) async {
+    guard !isRefreshing else { return }
+    isRefreshing = true
+    let showSpinner = !silent || lastRefresh == nil
+    if showSpinner && !refreshing { refreshing = true }
+    defer {
+      isRefreshing = false
+      if refreshing { refreshing = false }
+    }
     let cfg = ConfigStore.shared.config
 
     // 冷启动首帧：先零 AppleScript、零大文件扫描地把工作区与成员画出来（几十毫秒内出屏）
     if lastRefresh == nil && rows.isEmpty {
       let quickData = await loader.loadQuick(config: cfg)
       if !quickData.presences.isEmpty {
-        let quickRows = await Task.detached(priority: .userInitiated) {
-          Collab.buildRows(quickData, config: cfg)
+        let (quickRows, quickRoles) = await Task.detached(priority: .userInitiated) {
+          let roles = RoleStore.list()
+          return (Collab.buildRows(quickData, config: cfg, roles: roles), roles)
         }.value
         if rows.isEmpty {
-          data = quickData
-          rows = applyPreviewDemoIfNeeded(quickRows)
+          _ = applyDataIfChanged(quickData)
+          applyRowsIfChanged(applyPreviewDemoIfNeeded(quickRows), roles: quickRoles)
         }
       }
     }
@@ -809,19 +1062,28 @@ enum CollabTab: String, CaseIterable, Identifiable {
     }.value
     let d = await loadedData
     let (profiles, usage) = await accountData
-    let builtRows = await Task.detached(priority: .userInitiated) {
-      Collab.buildRows(d, config: cfg)
+    let (builtRows, roles) = await Task.detached(priority: .userInitiated) {
+      let roles = RoleStore.list()
+      return (Collab.buildRows(d, config: cfg, roles: roles), roles)
     }.value
-    data = d
-    clixProfiles = profiles
-    cachedUsage = usage
-    rows = applyPreviewDemoIfNeeded(builtRows)
+    let dataChanged = applyDataIfChanged(d)
+    if clixProfiles != profiles { clixProfiles = profiles }
+    if !Self.usageReportsEqual(cachedUsage, usage) { cachedUsage = usage }
+    let prevRevision = rowsRevision
+    applyRowsIfChanged(applyPreviewDemoIfNeeded(builtRows), roles: roles)
     if previewDemoError,
        let errRow = rows.first(where: { $0.state == .error }),
        rows.first(where: { $0.id == selected })?.state != .error {
       selected = errRow.id
     }
-    lastRefresh = Date()
+    let now = Date()
+    let minuteChanged: Bool = {
+      guard let prev = lastRefresh else { return true }
+      return Int(prev.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60)
+    }()
+    if dataChanged || rowsRevision != prevRevision || minuteChanged {
+      lastRefresh = now
+    }
 
     scheduleOnlineSessionEnrichment(for: d.presences, config: cfg)
   }
@@ -839,19 +1101,22 @@ enum CollabTab: String, CaseIterable, Identifiable {
       var changed = false
       for (file, info) in enriched {
         guard var ref = updated.sessions[file], ref.modified == info.modified else { continue }
-        ref.stats = info.stats
-        ref.steps = info.steps
-        updated.sessions[file] = ref
-        changed = true
+        if ref.stats != info.stats || ref.steps != info.steps {
+          ref.stats = info.stats
+          ref.steps = info.steps
+          updated.sessions[file] = ref
+          changed = true
+        }
       }
       guard changed else { return }
       let snapshot = updated
-      let rebuilt = await Task.detached(priority: .utility) {
-        Collab.buildRows(snapshot, config: cfg)
+      let (rebuilt, roles) = await Task.detached(priority: .utility) {
+        let roles = RoleStore.list()
+        return (Collab.buildRows(snapshot, config: cfg, roles: roles), roles)
       }.value
       guard !Task.isCancelled else { return }
-      self.data = updated
-      self.rows = self.applyPreviewDemoIfNeeded(rebuilt)
+      _ = self.applyDataIfChanged(updated)
+      self.applyRowsIfChanged(self.applyPreviewDemoIfNeeded(rebuilt), roles: roles)
     }
   }
 
@@ -939,8 +1204,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
   func focusProject(_ project: String?) {
     focusedProject = project
     if let p = project {
-      let ms = rows.filter { $0.project == p }
-      let ordered = ms.sorted(by: AgentRow.sidebarOrder)
+      let ordered = sortedRows.filter { $0.project == p }
       if let cur = selected, ordered.contains(where: { $0.id == cur }) { return }
       if let first = ordered.first { selected = first.id }
     }
@@ -957,7 +1221,8 @@ enum CollabTab: String, CaseIterable, Identifiable {
     AgentStore.remove(id: conf.id)
     data.agents.removeAll { $0.id == conf.id }
     data.presences.removeAll { $0.id == conf.id && $0.state == .off }
-    rows = Collab.buildRows(data)
+    let roles = RoleStore.list()
+    applyRowsIfChanged(Collab.buildRows(data, roles: roles), roles: roles)
     if selected == row.id {
       selected = rows.first?.id
     }
@@ -976,7 +1241,8 @@ enum CollabTab: String, CaseIterable, Identifiable {
 
   /// 切换「仅显示已配置工作区」后立即刷新列表
   func rebuildVisibleRows() {
-    rows = applyPreviewDemoIfNeeded(Collab.buildRows(data))
+    let roles = RoleStore.list()
+    applyRowsIfChanged(applyPreviewDemoIfNeeded(Collab.buildRows(data, roles: roles)), roles: roles)
     if let sel = selected, !rows.contains(where: { $0.id == sel }) {
       selected = rows.first?.id
     }
@@ -1080,29 +1346,33 @@ enum CollabTab: String, CaseIterable, Identifiable {
     }
   }
 
-  nonisolated static func buildRows(_ d: CollabData, config: HaiyinConfig? = nil) -> [AgentRow] {
+  nonisolated static func buildRows(_ d: CollabData, config: HaiyinConfig? = nil, roles: [RoleRecord]? = nil) -> [AgentRow] {
     let confById = Dictionary(uniqueKeysWithValues: d.agents.map { ($0.id, $0) })
     let cfg = config ?? ConfigStore.shared.config
     let workspaces = cfg.workspaces
-    let knownProjects = Array(Set(d.agents.map { projectName(of: $0, among: d.agents, workspaces: workspaces) }))
+    let preparedWorkspaces = PreparedWorkspaces(workspaces: workspaces)
+    let resolvedRoles = roles ?? RoleStore.list()
+    let agentProjectById = Dictionary(uniqueKeysWithValues: d.agents.map { ($0.id, preparedWorkspaces.projectName(of: $0, among: d.agents)) })
+    let knownProjectsDesc = Array(Set(agentProjectById.values)).sorted { $0.count > $1.count }
     let onlyConfigured = cfg.onlyShowConfiguredWorkspaces && !workspaces.isEmpty
     let configuredNames = Set(workspaces.map(\.name))
     var rows: [AgentRow] = []
+    rows.reserveCapacity(d.presences.count)
 
     for p in d.presences {
       let conf = confById[p.id]
       let session: SessionRef? = p.sessionFile.flatMap { d.sessions[$0] }
-      let matchedWorkspace = autoProject(path: p.path, known: knownProjects, onlyConfiguredWorkspaces: onlyConfigured, workspaces: workspaces)
+      let matchedWorkspace = preparedWorkspaces.autoProject(path: p.path, knownDesc: knownProjectsDesc, onlyConfiguredWorkspaces: onlyConfigured)
       let project: String = {
         if onlyConfigured {
           if let m = matchedWorkspace { return m }
           if let c = conf {
-            let pn = projectName(of: c, among: d.agents, workspaces: workspaces)
+            let pn = agentProjectById[c.id] ?? preparedWorkspaces.projectName(of: c, among: d.agents)
             if configuredNames.contains(pn) { return pn }
           }
           return ""
         }
-        if let c = conf { return projectName(of: c, among: d.agents, workspaces: workspaces) }
+        if let c = conf { return agentProjectById[c.id] ?? preparedWorkspaces.projectName(of: c, among: d.agents) }
         if let auto = matchedWorkspace { return auto }
         return ""
       }()
@@ -1126,7 +1396,9 @@ enum CollabTab: String, CaseIterable, Identifiable {
         lastReply: p.lastReply,
         account: p.account
       )
-      if let loc = WorktreeManager.resolveMainRepo(for: p.path), loc.isLinkedWorktree {
+      row.roleIsBrain = RoleStore.isBrain(row.role, roles: resolvedRoles)
+      let normPath = preparedWorkspaces.normalizePath(p.path)
+      if let loc = preparedWorkspaces.resolveMainRepo(for: normPath), loc.isLinkedWorktree {
         row.worktree = loc
       }
 
