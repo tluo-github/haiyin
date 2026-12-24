@@ -80,7 +80,8 @@ public sealed class HostedSessionManager : IDisposable
 
     /// <summary>新建会话：确保工作区、（Claude）写目录信任、后台启动 CLI；有开场消息则就绪后投递。</summary>
     /// <param name="title">会话标题；不传则取开场消息开头。</param>
-    public Session StartNew(SessionTool tool, string cwd, string? firstMessage, string? title = null)
+    /// <param name="wechatChat">微信流聊天名（收件开的会话记下来，续聊时排前）。</param>
+    public Session StartNew(SessionTool tool, string cwd, string? firstMessage, string? title = null, string? wechatChat = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cwd);
         if (!Directory.Exists(cwd))
@@ -104,6 +105,7 @@ public sealed class HostedSessionManager : IDisposable
             Cwd = fullCwd,
             CliSessionId = tool == SessionTool.Claude ? Guid.NewGuid().ToString() : null,
             Status = SessionStatus.Idle,
+            WechatChatName = wechatChat,
         });
         try
         {

@@ -50,6 +50,20 @@ public sealed class HaiyinPaths
     public string SendImages => Path.Combine(Root, "state", "sends", "images");
     public string Database => Path.Combine(Root, DatabaseFileName);
 
+    /// <summary>临时目录交来的收件材料复制到这里（长期目录里的材料留原处）。</summary>
+    public string Inbox => Path.Combine(Root, "inbox");
+
+    /// <summary>每单收件追加一行（source、chat、files、meta、skill、workspace…）。</summary>
+    public string InboxLog => Path.Combine(Root, "inbox-log.jsonl");
+
+    /// <summary>本机收件命名管道名：按数据目录区分，测试用的临时数据目录互不干扰。</summary>
+    public string InboxPipeName =>
+        "haiyin-inbox-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(Root.ToUpperInvariant())))[..16].ToLowerInvariant();
+
+    /// <summary>App 启动时写入自己的 exe 路径，CLI 据此在 App 没开时拉起它。</summary>
+    public string AppPathFile => Path.Combine(Root, "state", "app-path.txt");
+
     /// <summary>需要预先建好的全部目录（含根目录）。</summary>
     public IReadOnlyList<string> Directories => [Root, Bin, Hooks, HooksState, HooksPanes, Skills, Cards, Logs];
 

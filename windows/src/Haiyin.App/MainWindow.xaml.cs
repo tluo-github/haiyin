@@ -144,7 +144,60 @@ public sealed partial class MainWindow : Window
         Navigate(typeof(SkillsPage));
 
     private void OnWechatClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(PlaceholderPage), PlaceholderInfo.Wechat);
+        Navigate(typeof(WeChatPage));
+
+    /// <summary>
+    /// 外部（haiyin.exe inbox）交来一单：把窗口提到前台、切到微信流页、弹收件窗。
+    /// 其他对话框开着时先等它关掉，不丢单。
+    /// </summary>
+    internal async void HandleInbox(Haiyin.Core.WeChat.InboxRequest request)
+    {
+        try
+        {
+            BringToFront();
+            var folder = InboxService.FolderOf(request);
+            if (ContentFrame.Content is not WeChatPage)
+            {
+                ContentFrame.Navigate(typeof(WeChatPage), null, new SuppressNavigationTransitionInfo());
+            }
+            if (folder is null || ContentFrame.Content is not WeChatPage page)
+            {
+                return;
+            }
+            // 刚被拉起时页面还没挂到可视树上（XamlRoot 为空），此时弹窗会抛 E_INVALIDARG 让 App 崩溃。
+            for (var i = 0; i < 100 && (page.XamlRoot is null || !page.IsLoaded); i++)
+            {
+                await Task.Delay(100);
+            }
+            for (var i = 0; i < 600 && Ui.IsDialogOpen; i++)
+            {
+                await Task.Delay(500);
+            }
+            if (page.XamlRoot is null)
+            {
+                return;
+            }
+            page.Reload();
+            await page.OpenAsync(request.Chat, folder, request);
+        }
+#pragma warning disable CA1031 // async void 里的异常会直接让 App 崩溃；收件失败时微信流页仍能手动处理
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            System.Diagnostics.Debug.WriteLine($"收件窗打开失败：{ex}");
+        }
+    }
+
+    private void BringToFront()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+        {
+            presenter.Restore();
+        }
+        Activate();
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        _ = NativeMethods.SetForegroundWindow(hwnd);
+    }
 
     private void OnAccountClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(SettingsPage));

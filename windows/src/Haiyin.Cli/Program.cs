@@ -3,6 +3,7 @@ using System.Text;
 using Haiyin.Core;
 using Haiyin.Core.Hooks;
 using Haiyin.Core.Models;
+using Haiyin.Core.WeChat;
 
 namespace Haiyin.Cli;
 
@@ -10,7 +11,7 @@ namespace Haiyin.Cli;
 /// haiyin.exe：轻量 CLI。
 /// <list type="bullet">
 /// <item><c>haiyin hook &lt;claude|agy&gt;</c>：供各家 CLI 的 <c># haiyin-hook</c> 调用、落盘会话状态（W03 实现）。</item>
-/// <item><c>haiyin inbox [路径...]</c>：供微信流唤起收件（W06 实现）。</item>
+/// <item><c>haiyin inbox --chat 群名 -- 文件...</c>：供微信流唤起收件（经命名管道交给 App）。</item>
 /// </list>
 /// </summary>
 internal static class Program
@@ -22,7 +23,9 @@ internal static class Program
           haiyin hook <claude|agy>   由 AI CLI 的 hooks 调用，从标准输入读取事件（不要手动运行）
           haiyin hook install|uninstall|status [claude|agy]
                                      接入 / 移除 / 查看带 # haiyin-hook 标记的 hooks 条目
-          haiyin inbox [路径...]     微信流收件：把文件或文件夹交给海印
+          haiyin inbox --source wechatflow --chat "<群名>" [--agent claude|agy] [--skill <id>]
+                       [--meta <json>] [--json] -- <聊天.md> [附件...]
+                                     微信流收件：把材料交给海印，在收件窗里选择交给谁
           haiyin paths               显示本机数据目录
           haiyin --version           显示版本
           haiyin help                显示本帮助
@@ -139,9 +142,29 @@ internal static class Program
 
     private static int Inbox(string[] args)
     {
-        _ = args;
-        Console.Error.WriteLine("haiyin inbox：微信流收件尚未接入（W06）");
-        return 0;
+        var json = args.Contains("--json");
+        InboxResult result;
+        if (!InboxArgs.TryParse(args, out var parsed, out var error))
+        {
+            result = new InboxResult { Ok = false, Error = error, ExitCode = 2 };
+        }
+        else
+        {
+            result = InboxClient.RunAsync(parsed, HaiyinPaths.Default).GetAwaiter().GetResult();
+        }
+        if (json)
+        {
+            Console.Out.WriteLine(InboxJson.Serialize(result));
+        }
+        else if (result.Ok)
+        {
+            Console.Out.WriteLine($"已交给海印：{parsed.Chat}（在海印的收件窗里选择交给谁）");
+        }
+        if (!result.Ok)
+        {
+            Console.Error.WriteLine("haiyin inbox：" + result.Error);
+        }
+        return result.ExitCode;
     }
 
     private static int ShowPaths()

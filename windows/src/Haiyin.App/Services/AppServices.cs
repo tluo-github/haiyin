@@ -131,6 +131,11 @@ internal sealed class AppServices : IDisposable
     /// <summary>内置卡片 + 本地卡片（<c>~/.haiyin/cards/&lt;分组&gt;/*.json</c>）。</summary>
     public IReadOnlyList<ActionCard> LoadLocalCards() => CardLoader.LoadDirectory(Paths.Cards);
 
+    private InboxService? _inbox;
+
+    /// <summary>微信流收件（数据库不可用时为 null）。</summary>
+    public InboxService? Inbox => _inbox ??= Db is null ? null : new InboxService(this, Db);
+
     /// <summary>左栏分组（隐藏工作区也要传进去，才能把它们的会话正确排除）。</summary>
     public IReadOnlyList<WorkspaceGroup> LoadSidebarGroups()
     {

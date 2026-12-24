@@ -33,6 +33,8 @@
 - App 里弹 ContentDialog 一律走 `Ui.ShowDialogAsync`：WinUI 同时只能开一个，重复 `ShowAsync` 会在 async void 里让整个 App 崩溃（实测崩过）。
 - 文件 / 文件夹选择框用 `Views/Pickers`（`Microsoft.Windows.Storage.Pickers`，按窗口 Id 打开）；选择框挂在主窗口下，UI 自动化要从主窗口子级找，PrintWindow 截图里看不到它。
 - 目录联接只用 `Junction.Remove`（非递归）删除；对含联接的目录做 `Directory.Delete(recursive: true)` 会报拒绝访问（测试清理先摘联接）。
+- 微信流收件接口：`%USERPROFILE%\.haiyin\bin\haiyin.exe inbox --source wechatflow --chat <聊天名> [--agent] [--skill] [--meta] --json -- <md> [附件...]`，参数与 `--json` 字段对齐 Mac 端 T52/T59/T71，只增不删；CLI 经本机命名管道（`HaiyinPaths.InboxPipeName`，CurrentUserOnly）交给 App，App 没开就按 `~/.haiyin/state/app-path.txt` 拉起；退出码 0 / 2 参数错 / 4 海印没开且拉不起来（未复制材料，可重试）/ 1 其他。改接口要通知微信流（`D:\Code\WeChatKB`）。
+- 外部唤起时弹窗前要等页面 `XamlRoot` 就绪：App 刚被拉起就 `ShowAsync` 会抛 E_INVALIDARG，在 async void 里直接崩溃（实测崩过）。
 - 托管会话不解析终端输出；排错时可用 `HostedSessionManager.RecentOutput` 看去掉控制序列后的最近输出。
 - 双主题统一使用 WinUI `ThemeResource`，不写死黑白颜色值。
 - 严禁把任何真实邮箱或本机敏感路径写进代码或测试；做完一项任务更新 `windows/TODO.md` 并做本地提交。

@@ -52,6 +52,9 @@ internal static class Ui
 
     private static bool _dialogOpen;
 
+    /// <summary>当前是否有对话框开着。</summary>
+    public static bool IsDialogOpen => _dialogOpen;
+
     /// <summary>
     /// 弹出对话框：WinUI 同一时间只能开一个 ContentDialog，再开会抛异常并在 async void 里让 App 崩溃；
     /// 已有对话框开着时直接返回 None（相当于取消）。
@@ -68,8 +71,9 @@ internal static class Ui
         {
             return await dialog.ShowAsync();
         }
-        catch (System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException)
         {
+            // 窗口还没就绪（XamlRoot 无效）等情况：当作取消，不让 App 崩溃。
             return ContentDialogResult.None;
         }
         finally
