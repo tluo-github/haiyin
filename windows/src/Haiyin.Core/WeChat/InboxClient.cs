@@ -94,6 +94,9 @@ public static class InboxClient
                 ReceivedAt = time.GetUtcNow(),
             };
 
+            // 微信流在后台调起时，海印自己抢前台会被系统拦下（只闪任务栏）；由调用方先把前台权限让出去。
+            _ = NativeMethods.AllowSetForegroundWindow(NativeMethods.AsfwAny);
+
             using var cts = new CancellationTokenSource(TotalBudget - time.GetElapsedTime(started) is { } left && left > TimeSpan.FromSeconds(1) ? left : TimeSpan.FromSeconds(1));
             InboxReply reply;
             try
@@ -151,4 +154,14 @@ public static class InboxClient
     }
 
     private static InboxResult Fail(int code, string error) => new() { Ok = false, Error = error, ExitCode = code };
+
+    private static class NativeMethods
+    {
+        public const int AsfwAny = -1;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        public static extern bool AllowSetForegroundWindow(int processId);
+    }
 }

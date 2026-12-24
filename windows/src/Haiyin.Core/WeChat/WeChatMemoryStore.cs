@@ -10,6 +10,8 @@ public sealed record WeChatMemory
     public string? SkillId { get; init; }
     public string? SessionId { get; init; }
     public long LastFileOffset { get; init; }
+    /// <summary>已交付的消息条数（按微信流消息头计）；为 null 时只能退回字节偏移。</summary>
+    public int? LastMessageCount { get; init; }
     public IReadOnlyList<string> LastFiles { get; init; } = [];
     public DateTimeOffset UpdatedAt { get; init; }
 }
@@ -23,7 +25,7 @@ public sealed class WeChatMemoryStore(HaiyinDb db, TimeProvider? clock = null)
     {
         using var connection = _db.OpenConnection();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT chat_name, skill_id, session_id, last_file_offset, last_files_json, updated_at FROM wechat_memories WHERE chat_name = $chat";
+        cmd.CommandText = "SELECT chat_name, skill_id, session_id, last_file_offset, last_files_json, updated_at, last_message_count FROM wechat_memories WHERE chat_name = $chat";
         cmd.Parameters.AddWithValue("$chat", chat);
         using var r = cmd.ExecuteReader();
         return r.Read() ? Read(r) : null;
@@ -33,7 +35,7 @@ public sealed class WeChatMemoryStore(HaiyinDb db, TimeProvider? clock = null)
     {
         using var connection = _db.OpenConnection();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT chat_name, skill_id, session_id, last_file_offset, last_files_json, updated_at FROM wechat_memories";
+        cmd.CommandText = "SELECT chat_name, skill_id, session_id, last_file_offset, last_files_json, updated_at, last_message_count FROM wechat_memories";
         using var r = cmd.ExecuteReader();
         var list = new List<WeChatMemory>();
         while (r.Read())
@@ -51,17 +53,18 @@ public sealed class WeChatMemoryStore(HaiyinDb db, TimeProvider? clock = null)
         using var connection = _db.OpenConnection();
         connection.Execute(
             """
-            INSERT INTO wechat_memories (chat_name, skill_id, session_id, last_file_offset, last_files_json, updated_at)
+            INSERT INTO wechat_memories (chat_name, skill_id, session_id, last_file_offset, last_files_json, updated_at, last_message_count)
             VALUES ($chat,
                     (SELECT id FROM skills WHERE id = $skill),
                     (SELECT id FROM sessions WHERE id = $session),
-                    $offset, $files, $updated)
+                    $offset, $files, $updated, $count)
             ON CONFLICT(chat_name) DO UPDATE SET skill_id = excluded.skill_id, session_id = excluded.session_id,
-              last_file_offset = excluded.last_file_offset, last_files_json = excluded.last_files_json, updated_at = excluded.updated_at;
+              last_file_offset = excluded.last_file_offset, last_files_json = excluded.last_files_json, updated_at = excluded.updated_at,
+              last_message_count = excluded.last_message_count;
             """,
             ("$chat", saved.Chat), ("$skill", (object?)saved.SkillId ?? DBNull.Value), ("$session", (object?)saved.SessionId ?? DBNull.Value),
             ("$offset", saved.LastFileOffset), ("$files", JsonSerializer.Serialize(saved.LastFiles)),
-            ("$updated", SqliteExtensions.FormatTime(saved.UpdatedAt)));
+            ("$updated", SqliteExtensions.FormatTime(saved.UpdatedAt)), ("$count", saved.LastMessageCount));
         return Get(saved.Chat) ?? saved;
     }
 
@@ -84,6 +87,7 @@ public sealed class WeChatMemoryStore(HaiyinDb db, TimeProvider? clock = null)
             LastFileOffset = r.GetInt64(3),
             LastFiles = files,
             UpdatedAt = SqliteExtensions.ParseTime(r.GetString(5)),
+            LastMessageCount = r.IsDBNull(6) ? null : r.GetInt32(6),
         };
     }
 }

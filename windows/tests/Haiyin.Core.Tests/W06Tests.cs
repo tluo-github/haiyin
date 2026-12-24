@@ -51,7 +51,7 @@ public sealed class WeChatSliceTests
     public void FirstTimeIsFullAndCountsAllMessages()
     {
         var md = Bytes(Head);
-        var slice = WeChatInbox.Slice(md, null, [], ["a.png"], Utc8);
+        var slice = WeChatInbox.Slice(md, null, null, [], ["a.png"], Utc8);
 
         Assert.True(slice.IsFull);
         Assert.Equal(2, slice.MessageCount);
@@ -70,7 +70,7 @@ public sealed class WeChatSliceTests
         var oldPng = Path.Combine(dir.Path, "附件", "截图1.png");
         var newPng = Path.Combine(dir.Path, "附件", "截图2.png");
 
-        var slice = WeChatInbox.Slice(after, before.Length, [oldPng], [oldPng, newPng], Utc8);
+        var slice = WeChatInbox.Slice(after, before.Length, null, [oldPng], [oldPng, newPng], Utc8);
 
         Assert.False(slice.IsFull);
         Assert.Equal(2, slice.MessageCount);
@@ -84,7 +84,7 @@ public sealed class WeChatSliceTests
     public void UnchangedFileHasNoNews()
     {
         var md = Bytes(Head);
-        var slice = WeChatInbox.Slice(md, md.Length, ["a.png"], ["A.PNG"], Utc8);
+        var slice = WeChatInbox.Slice(md, md.Length, 2, ["a.png"], ["A.PNG"], Utc8);
         Assert.False(slice.IsFull);
         Assert.Equal(0, slice.MessageCount);
         Assert.Empty(slice.NewAttachments);
@@ -95,10 +95,46 @@ public sealed class WeChatSliceTests
     public void ShrunkOrRewrittenFileFallsBackToFull()
     {
         var md = Bytes(Head);
-        var slice = WeChatInbox.Slice(md, md.Length + 500, ["a.png"], ["a.png"], Utc8);
+        var slice = WeChatInbox.Slice(md, md.Length + 500, null, ["a.png"], ["a.png"], Utc8);
         Assert.True(slice.IsFull);
         Assert.Equal(2, slice.MessageCount);
         Assert.Equal(["a.png"], slice.NewAttachments);
+    }
+
+    [Fact]
+    public void MessageCountSlicingSurvivesFrontMatterAndRedPacketEdits()
+    {
+        // 微信流合并时会改 md 前部：front matter 的 messages 位数变化、[微信红包] 行尾补实际金额。
+        var before = Bytes(Head.Replace("title: \"测试群\"", "title: \"测试群\"\nmessages: 9", StringComparison.Ordinal));
+        var edited = Head.Replace("title: \"测试群\"", "title: \"测试群\"\nmessages: 10\nchat: 测试群", StringComparison.Ordinal)
+            .Replace("早上好", "早上好 [微信红包]（红包实际金额：¥1.00）", StringComparison.Ordinal);
+
+        var noNews = WeChatInbox.Slice(Bytes(edited), before.Length, 2, [], [], Utc8);
+        Assert.False(noNews.IsFull);
+        Assert.Equal(0, noNews.MessageCount);
+        Assert.False(noNews.HasNews);
+
+        var withTail = WeChatInbox.Slice(Bytes(edited + Tail), before.Length, 2, [], [], Utc8);
+        Assert.Equal(2, withTail.MessageCount);
+        Assert.Equal(4, withTail.TotalMessages);
+        Assert.Equal(new DateTimeOffset(2026, 12, 24, 10, 30, 0, TimeSpan.FromHours(8)), withTail.Start);
+    }
+
+    [Fact]
+    public void FewerMessagesThanDeliveredFallsBackToFull()
+    {
+        var slice = WeChatInbox.Slice(Bytes(Head), 99999, 5, ["a.png"], ["a.png"], Utc8);
+        Assert.True(slice.IsFull);
+        Assert.Equal(2, slice.MessageCount);
+    }
+
+    [Fact]
+    public void ByteOffsetInsideMultiByteCharFallsBackToFull()
+    {
+        var md = Bytes("没有消息头的普通笔记，中文内容");
+        var slice = WeChatInbox.Slice(md, 1, null, [], [], Utc8); // 落在「没」的第 2 个字节
+        Assert.True(slice.IsFull);
+        Assert.False(WeChatInbox.Slice(md, 3, null, [], [], Utc8).IsFull);
     }
 
     [Fact]
@@ -150,7 +186,7 @@ public sealed class WeChatFolderAndPromptTests
         using var dir = new TempDir();
         var chat = MakeChat(dir, "测试群", "截图2.png");
         var z = TimeSpan.FromHours(8);
-        var slice = new WeChatSlice(false, 100, 3, new(2026, 12, 24, 10, 30, 0, z), new(2026, 12, 24, 11, 0, 0, z),
+        var slice = new WeChatSlice(false, 100, 5, 3, new(2026, 12, 24, 10, 30, 0, z), new(2026, 12, 24, 11, 0, 0, z),
             [Path.Combine(chat.Directory, "附件", "截图2.png")]);
 
         var prompt = WeChatInbox.ContinuationPrompt("测试群", chat, slice, null, chat.Directory);
@@ -163,7 +199,7 @@ public sealed class WeChatFolderAndPromptTests
     {
         using var dir = new TempDir();
         var chat = MakeChat(dir, "测试群");
-        var slice = new WeChatSlice(false, 100, 1, null, null, []);
+        var slice = new WeChatSlice(false, 100, 1, 1, null, null, []);
         var meta = new WeChatMeta { MessageCount = 7 };
 
         var prompt = WeChatInbox.ContinuationPrompt("测试群", chat, slice, meta, chat.Directory);
@@ -176,7 +212,7 @@ public sealed class WeChatFolderAndPromptTests
     {
         using var dir = new TempDir();
         var chat = MakeChat(dir, "测试群", "a b.png");
-        var slice = WeChatInbox.Slice(File.ReadAllBytes(chat.MarkdownPath), null, [], chat.Attachments);
+        var slice = WeChatInbox.Slice(File.ReadAllBytes(chat.MarkdownPath), null, null, [], chat.Attachments);
 
         var prompt = WeChatInbox.FirstPrompt("测试群", chat, slice, new WeChatMeta { Senders = ["张三", "李四"] }, "meeting-notes", chat.Directory);
 
@@ -192,7 +228,7 @@ public sealed class WeChatFolderAndPromptTests
     {
         using var dir = new TempDir();
         var chat = MakeChat(dir, "测试群");
-        var slice = new WeChatSlice(false, 1, 1, null, null, []);
+        var slice = new WeChatSlice(false, 1, 1, 1, null, null, []);
         var prompt = WeChatInbox.ContinuationPrompt("测试群", chat, slice, null, Path.Combine(dir.Path, "别处"));
         Assert.Contains(CodeSpanOf(chat.MarkdownPath), prompt, StringComparison.Ordinal);
     }
@@ -420,9 +456,11 @@ public sealed class WeChatMemoryTests
         Assert.Equal([@"C:\a.png", @"C:\b c.png"], saved.LastFiles);
 
         new SkillStore(db.Db).Upsert(new SkillRecord { Id = "notes", Name = "纪要", Path = @"C:\skills\notes" });
-        store.Upsert(saved with { SkillId = "notes", LastFileOffset = 2000 });
+        Assert.Null(saved.LastMessageCount);
+        store.Upsert(saved with { SkillId = "notes", LastFileOffset = 2000, LastMessageCount = 12 });
         var again = store.Get("测试群")!;
         Assert.Equal("notes", again.SkillId);
+        Assert.Equal(12, again.LastMessageCount);
         Assert.Equal(2000, again.LastFileOffset);
         Assert.Single(store.List());
         Assert.Null(store.Get("别的群"));

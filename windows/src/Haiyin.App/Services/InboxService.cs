@@ -141,7 +141,7 @@ internal sealed class InboxService(AppServices services, HaiyinDb db)
             }
             var entry = choice.SkillId is null ? null : context.Skills.FirstOrDefault(s => s.Record.Id == choice.SkillId);
             workspace = entry?.Workspace is { } ws && Directory.Exists(ws) ? ws : context.Folder.Directory;
-            var full = WeChatInbox.Slice(File.ReadAllBytes(context.Folder.MarkdownPath), null, [], context.Folder.Attachments);
+            var full = WeChatInbox.Slice(File.ReadAllBytes(context.Folder.MarkdownPath), null, null, [], context.Folder.Attachments);
             var prompt = WeChatInbox.FirstPrompt(context.Chat, context.Folder, full, context.Meta, choice.SkillId, workspace);
             sessionId = hosting.StartNew(choice.Tool, workspace, prompt, title: $"微信流：{context.Chat}", wechatChat: context.Chat).Id;
             mode = "new";
@@ -154,6 +154,7 @@ internal sealed class InboxService(AppServices services, HaiyinDb db)
             SkillId = skill,
             SessionId = sessionId,
             LastFileOffset = context.Slice.NewOffset,
+            LastMessageCount = context.Slice.TotalMessages,
             LastFiles = context.Folder.Attachments,
         });
         var skillSource = choice.ContinueSessionId is not null ? null
@@ -183,6 +184,6 @@ internal sealed class InboxService(AppServices services, HaiyinDb db)
         {
             bytes = [];
         }
-        return WeChatInbox.Slice(bytes, memory?.LastFileOffset, memory?.LastFiles ?? [], folder.Attachments);
+        return WeChatInbox.Slice(bytes, memory?.LastFileOffset, memory?.LastMessageCount, memory?.LastFiles ?? [], folder.Attachments);
     }
 }

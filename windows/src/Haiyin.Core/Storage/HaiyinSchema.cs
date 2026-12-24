@@ -76,6 +76,10 @@ internal static class HaiyinSchema
               value TEXT NOT NULL
             );
             """),
+        // v2：微信流增量改按「已交付消息条数」切片（md 前部的 front matter / 红包金额会变，字节偏移不可靠）。
+        new(2, """
+            ALTER TABLE wechat_memories ADD COLUMN last_message_count INTEGER;
+            """),
     ];
 
     public static int LatestVersion => Migrations[^1].Version;

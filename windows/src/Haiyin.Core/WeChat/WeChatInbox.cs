@@ -46,6 +46,7 @@ public sealed record WeChatTimeRange(string? Start, string? End);
 public sealed record WeChatSlice(
     bool IsFull,
     long NewOffset,
+    int TotalMessages,
     int MessageCount,
     DateTimeOffset? Start,
     DateTimeOffset? End,
@@ -120,24 +121,44 @@ public static partial class WeChatInbox
     // ---------------- 增量切片 ----------------
 
     /// <summary>
-    /// 纯函数：按上次记下的字节偏移与文件清单算增量。没有记忆、或文件比上次短（被重写）时回退为全量。
-    /// 消息按微信流的消息头 <c>**发送人** · yyyy-MM-dd HH:mm</c> 计数。
+    /// 纯函数：算本次相对上次交付的增量。
+    /// 主要按「已交付消息条数」切：微信流每次合并会改 md 前部（front matter 的 exported / messages、
+    /// 补红包实际金额），字节偏移不可靠；消息头 <c>**发送人** · yyyy-MM-dd HH:mm</c> 的条数只随新消息增长。
+    /// 没有消息头（不是微信流格式）时才退回字节偏移，且偏移落在 UTF-8 字符中间时按全量处理。
+    /// 没有记忆、消息条数变少、文件变短（被重写）都回退为全量。
     /// </summary>
-    public static WeChatSlice Slice(byte[] markdown, long? previousOffset, IReadOnlyCollection<string> previousFiles, IReadOnlyList<string> currentAttachments, TimeZoneInfo? timeZone = null)
+    public static WeChatSlice Slice(byte[] markdown, long? previousOffset, int? previousMessageCount, IReadOnlyCollection<string> previousFiles, IReadOnlyList<string> currentAttachments, TimeZoneInfo? timeZone = null)
     {
         ArgumentNullException.ThrowIfNull(markdown);
         ArgumentNullException.ThrowIfNull(previousFiles);
         ArgumentNullException.ThrowIfNull(currentAttachments);
-        var full = previousOffset is not { } offset || offset < 0 || offset > markdown.Length;
-        var start = full ? 0 : (int)previousOffset!.Value;
-        var text = Encoding.UTF8.GetString(markdown, start, markdown.Length - start);
-
         var zone = timeZone ?? TimeZoneInfo.Local;
-        var times = new List<DateTimeOffset>();
-        var count = 0;
-        foreach (Match m in MessageHeaderRegex().Matches(text))
+        var all = MessageHeaderRegex().Matches(Encoding.UTF8.GetString(markdown)).ToList();
+
+        bool full;
+        IEnumerable<Match> fresh;
+        if (previousMessageCount is { } count && all.Count > 0)
         {
-            count++;
+            full = count > all.Count;
+            fresh = full ? all : all.Skip(count);
+        }
+        else if (previousOffset is { } offset && offset >= 0 && offset <= markdown.Length
+                 && (offset == markdown.Length || (markdown[offset] & 0xC0) != 0x80))
+        {
+            full = false;
+            fresh = MessageHeaderRegex().Matches(Encoding.UTF8.GetString(markdown, (int)offset, markdown.Length - (int)offset));
+        }
+        else
+        {
+            full = true;
+            fresh = all;
+        }
+
+        var times = new List<DateTimeOffset>();
+        var newCount = 0;
+        foreach (var m in fresh)
+        {
+            newCount++;
             if (DateTime.TryParseExact(m.Groups["time"].Value, "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
             {
                 times.Add(new DateTimeOffset(local, zone.GetUtcOffset(local)));
@@ -146,7 +167,7 @@ public static partial class WeChatInbox
 
         var known = full ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : previousFiles.Select(Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var newAttachments = currentAttachments.Where(a => !known.Contains(Normalize(a))).ToList();
-        return new WeChatSlice(full, markdown.Length, count, times.Count > 0 ? times.Min() : null, times.Count > 0 ? times.Max() : null, newAttachments);
+        return new WeChatSlice(full, markdown.Length, all.Count, newCount, times.Count > 0 ? times.Min() : null, times.Count > 0 ? times.Max() : null, newAttachments);
     }
 
     private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
