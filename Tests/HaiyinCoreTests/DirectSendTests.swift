@@ -217,4 +217,123 @@ final class DirectSendTests: XCTestCase {
     XCTAssertEqual(got, "站长：先合 T165")
     assertNoChatWritten()
   }
+
+  // MARK: - T211：--cancel-prompt 方案 B 取消询问弹窗后投递
+
+  func testCancelPromptStopsEscapingOnceDismissedAndDeliversRawReply() throws {
+    var escCalls = 0
+    var deliveredText: String?
+    var deliveredState: SessionState?
+    let reply = "回答上述询问：\n\n1. **选哪个方案？**\n- 选择：方案 B"
+
+    let out = try HaiyinCoordinator.sendWithPresences(
+      member: "agy-t211",
+      body: reply,
+      presences: [presence(id: "agy-t211", tool: .agy, state: .waiting, paneId: "PANE-ASK")],
+      cancelPrompt: true,
+      store: store,
+      pressEscape: { paneId, _ in
+        XCTAssertEqual(paneId, "PANE-ASK")
+        escCalls += 1
+      },
+      waitPromptDismissed: { _, _, _ in
+        // 模拟多题询问：前 2 下 Esc 只是 Skip，第 3 下才真正退出弹窗
+        escCalls >= 3
+      },
+      deliver: { target, paneId, text, _ in
+        XCTAssertEqual(paneId, "PANE-ASK")
+        deliveredState = target.state
+        deliveredText = text
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+
+    XCTAssertEqual(out.status, .delivered)
+    XCTAssertEqual(escCalls, 3, "收到取消信号后必须立即停止按 Esc")
+    XCTAssertEqual(deliveredText, reply)
+    XCTAssertEqual(deliveredState, .idle, "取消后应以非 waiting 态投递")
+    XCTAssertTrue(store.readEvents(topic: MQStore.defaultTopic).isEmpty, "--cancel-prompt 直接执行不入排队")
+    assertNoChatWritten()
+  }
+
+  func testCancelPromptTimeoutThrowsClearErrorAndNeverBlindsSends() throws {
+    var escCalls = 0
+    var deliverCalls = 0
+
+    XCTAssertThrowsError(try HaiyinCoordinator.cancelPromptAndDeliver(
+      target: presence(id: "agy-t211", tool: .agy, state: .waiting, paneId: "PANE-STUCK"),
+      paneId: "PANE-STUCK",
+      text: "我的回答",
+      store: store,
+      maxEscapes: 6,
+      escapeInterval: 0.01,
+      cancelTimeout: 0.2,
+      postCancelDelay: 0,
+      sleep: { _ in },
+      pressEscape: { _, _ in escCalls += 1 },
+      waitPromptDismissed: { _, _, _ in false },
+      deliver: { target, _, _, _ in
+        deliverCalls += 1
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )) { err in
+      XCTAssertTrue(
+        err.localizedDescription.contains("未能取消终端里的询问弹窗，请点「去 iTerm」直接作答"),
+        err.localizedDescription
+      )
+    }
+
+    XCTAssertEqual(escCalls, 6, "最多尝试按 Esc 6 次")
+    XCTAssertEqual(deliverCalls, 0, "取消失败绝不能盲发文本破坏终端状态")
+  }
+
+  func testCancelPromptDetectsHookPostToolUseSignalFromEventsLog() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-cancel").path
+    let now = Date()
+    let env = ["ITERM_SESSION_ID": "w0t0p0:PANE-HOOK-ASK"]
+
+    // 先写入 PreToolUse(ask_question) 进入 waiting 态
+    let pre = try JSONSerialization.data(withJSONObject: [
+      "hookEventName": "PreToolUse",
+      "conversationId": "conv-cancel-1",
+      "toolCall": ["name": "ask_question", "args": ["questions": [["question": "继续吗？", "options": ["是"]]]]]
+    ])
+    _ = HookStore.ingest(tool: .agy, stdinData: pre, env: env, now: now, hooksDir: hooksDir)
+
+    var escCalls = 0
+    var deliveredText: String?
+    let out = try HaiyinCoordinator.cancelPromptAndDeliver(
+      target: presence(id: "agy-t211", tool: .agy, state: .waiting, paneId: "PANE-HOOK-ASK"),
+      paneId: "PANE-HOOK-ASK",
+      text: "回答：继续",
+      store: store,
+      hooksDir: hooksDir,
+      now: now,
+      maxEscapes: 6,
+      escapeInterval: 0.05,
+      cancelTimeout: 1.0,
+      postCancelDelay: 0,
+      sleep: { _ in },
+      pressEscape: { _, _ in
+        escCalls += 1
+        if escCalls == 2 {
+          // 第 2 次 Esc 触发 agy PostToolUse，标示询问弹窗已关闭
+          let post = try JSONSerialization.data(withJSONObject: [
+            "hookEventName": "PostToolUse",
+            "conversationId": "conv-cancel-1",
+            "toolCall": ["name": "ask_question", "args": [:]]
+          ])
+          _ = HookStore.ingest(tool: .agy, stdinData: post, env: env, now: now.addingTimeInterval(1), hooksDir: hooksDir)
+        }
+      },
+      deliver: { target, _, text, _ in
+        deliveredText = text
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+
+    XCTAssertEqual(out.status, .delivered)
+    XCTAssertEqual(escCalls, 2)
+    XCTAssertEqual(deliveredText, "回答：继续")
+  }
 }

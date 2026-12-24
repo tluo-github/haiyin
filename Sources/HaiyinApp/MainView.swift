@@ -459,9 +459,18 @@ struct MainView: View {
             if let row = collab.rows.first(where: { $0.unrecognized }) {
               collab.selected = row.id
             }
+          } else if opt == "demo=question" {
+            if let qFile = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_QUESTION_FILE"], !qFile.isEmpty {
+              desk.chatThread = nil
+              desk.showingAsks = false
+              collab.previewDemoQuestionFile = qFile
+              collab.rebuildVisibleRows()
+              collab.selected = "preview-agy-question"
+            }
           } else if opt == "demo=off" {
             collab.previewDemoError = false
             collab.previewDemoUnhooked = false
+            collab.previewDemoQuestionFile = nil
             collab.rebuildVisibleRows()
           } else if opt.hasPrefix("tab=") {
             let t = String(opt.dropFirst(4))

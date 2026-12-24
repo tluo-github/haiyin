@@ -43,6 +43,19 @@ extension HaiyinCoordinator {
   /// 立即投递钩子：返回投递回执（单测注入，默认走 iTerm2）
   typealias DirectDeliver = (_ target: AgentPresence, _ paneId: String, _ text: String, _ deadline: Date) -> DeliveryReport
 
+  /// 发送一次 Esc 钩子（单测注入，默认走 ITermBridge.pressEscape）
+  typealias EscapePresser = (_ paneId: String, _ timeout: TimeInterval) throws -> Void
+
+  /// 等待询问弹窗关闭的探测钩子：在单轮等待窗口内检查是否收到关闭信号（单测注入）
+  typealias PromptDismissWaiter = (_ target: AgentPresence, _ paneId: String, _ deadline: Date) -> Bool
+
+  /// 方案 B 取消终端询问弹窗的参数：最多按 6 次 Esc、间隔 0.35s、总等待上限 4s、取消后短等 0.3s 回到输入态
+  static let cancelPromptMaxEscapes = 6
+  static let cancelPromptEscapeInterval: TimeInterval = 0.35
+  static let cancelPromptTimeout: TimeInterval = 4.0
+  static let cancelPromptPostDelay: TimeInterval = 0.3
+  static let cancelPromptTimeoutError = "未能取消终端里的询问弹窗，请点「去 iTerm」直接作答"
+
   /// 超过这个字数或含换行的排队正文落盘，事件只带摘要与 `file`
   static let inputInlineMaxChars = 500
 
@@ -53,10 +66,18 @@ extension HaiyinCoordinator {
     member: String,
     body: String,
     force: Bool = false,
-    dropQueuedSeq: UInt64? = nil
+    dropQueuedSeq: UInt64? = nil,
+    cancelPrompt: Bool = false
   ) throws -> DirectSendOutcome {
     let presences = try who()
-    return try sendWithPresences(member: member, body: body, presences: presences, force: force, dropQueuedSeq: dropQueuedSeq)
+    return try sendWithPresences(
+      member: member,
+      body: body,
+      presences: presences,
+      force: force,
+      dropQueuedSeq: dropQueuedSeq,
+      cancelPrompt: cancelPrompt
+    )
   }
 
   /// 便于单测注入在线快照、MQ 目录与投递钩子（不依赖真实 iTerm2）。
@@ -67,9 +88,13 @@ extension HaiyinCoordinator {
     from: String = "user",
     force: Bool = false,
     dropQueuedSeq: UInt64? = nil,
+    cancelPrompt: Bool = false,
     store: MQStore = .shared,
     topic: String = MQStore.defaultTopic,
+    hooksDir: String = HaiyinPaths.hooksDir,
     now: Date = Date(),
+    pressEscape: EscapePresser? = nil,
+    waitPromptDismissed: PromptDismissWaiter? = nil,
     deliver: DirectDeliver? = nil
   ) throws -> DirectSendOutcome {
     let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -82,6 +107,22 @@ extension HaiyinCoordinator {
     }
     guard target.state != .off, let pane = target.pane, !pane.sessionId.isEmpty else {
       throw HaiyinError.invalidArgument("对方已离线（\(target.name) 没有分屏），未投递")
+    }
+
+    if cancelPrompt {
+      return try cancelPromptAndDeliver(
+        target: target,
+        paneId: pane.sessionId,
+        text: text,
+        dropQueuedSeq: dropQueuedSeq,
+        store: store,
+        topic: topic,
+        hooksDir: hooksDir,
+        now: now,
+        pressEscape: pressEscape,
+        waitPromptDismissed: waitPromptDismissed,
+        deliver: deliver
+      )
     }
 
     switch target.state {
@@ -98,6 +139,150 @@ extension HaiyinCoordinator {
         dropQueuedInput(seq: dropQueuedSeq, target: target, store: store, topic: topic, now: now)
       }
       return DirectSendOutcome(target: target.id, name: target.name, status: .delivered, state: target.state, note: report.note)
+    }
+  }
+
+  /// T211 方案 B：发 Esc 取消终端询问弹窗，通过 hooks 事件流确认关闭后再原文投递回答；
+  /// 超时未收到取消信号时返回明确中文错误，绝不盲发文本。
+  static func cancelPromptAndDeliver(
+    target: AgentPresence,
+    paneId: String,
+    text: String,
+    dropQueuedSeq: UInt64? = nil,
+    store: MQStore = .shared,
+    topic: String = MQStore.defaultTopic,
+    hooksDir: String = HaiyinPaths.hooksDir,
+    now: Date = Date(),
+    maxEscapes: Int = cancelPromptMaxEscapes,
+    escapeInterval: TimeInterval = cancelPromptEscapeInterval,
+    cancelTimeout: TimeInterval = cancelPromptTimeout,
+    postCancelDelay: TimeInterval = cancelPromptPostDelay,
+    sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+    pressEscape: EscapePresser? = nil,
+    waitPromptDismissed: PromptDismissWaiter? = nil,
+    deliver: DirectDeliver? = nil
+  ) throws -> DirectSendOutcome {
+    // 若终端本就处于空闲 / 完成态，无需发 Esc，直接投递即可
+    if target.state != .idle && target.state != .done {
+      let sendEsc: EscapePresser = pressEscape ?? { sid, timeout in
+        try ITermBridge.pressEscape(sessionId: sid, timeout: timeout)
+      }
+      var probe = waitPromptDismissed == nil
+        ? PromptDismissProbe(paneId: paneId, tool: target.tool, hooksDir: hooksDir, now: now)
+        : nil
+
+      let cancelStart = Date()
+      let cancelDeadline = cancelStart.addingTimeInterval(max(0.05, cancelTimeout))
+      var dismissed = false
+      let attempts = max(1, maxEscapes)
+
+      for _ in 0..<attempts {
+        let remaining = cancelDeadline.timeIntervalSinceNow
+        if remaining <= 0 { break }
+        try sendEsc(paneId, min(5, max(1, remaining)))
+
+        let stepDeadline = min(cancelDeadline, Date().addingTimeInterval(max(0, escapeInterval)))
+        if let customWaiter = waitPromptDismissed {
+          if customWaiter(target, paneId, stepDeadline) {
+            dismissed = true
+            break
+          }
+        } else if probe != nil {
+          while true {
+            if probe!.isDismissed(now: Date()) {
+              dismissed = true
+              break
+            }
+            let left = stepDeadline.timeIntervalSinceNow
+            if left <= 0 { break }
+            sleep(min(0.05, left))
+          }
+          if dismissed { break }
+        }
+      }
+
+      // Esc 次数用尽后如离总超时还有余量，继续监听至总超时
+      if !dismissed, let customWaiter = waitPromptDismissed, cancelDeadline.timeIntervalSinceNow > 0 {
+        dismissed = customWaiter(target, paneId, cancelDeadline)
+      } else if !dismissed, probe != nil {
+        while cancelDeadline.timeIntervalSinceNow > 0 {
+          if probe!.isDismissed(now: Date()) {
+            dismissed = true
+            break
+          }
+          let left = cancelDeadline.timeIntervalSinceNow
+          if left <= 0 { break }
+          sleep(min(0.05, left))
+        }
+      }
+
+      guard dismissed else {
+        throw HaiyinError.invalidArgument(cancelPromptTimeoutError)
+      }
+      if postCancelDelay > 0 {
+        sleep(postCancelDelay)
+      }
+    }
+
+    var deliveryTarget = target
+    if deliveryTarget.state == .waiting {
+      deliveryTarget.state = .idle
+    }
+    let deadline = Date().addingTimeInterval(sayTimeLimit)
+    let report = (deliver ?? deliverDirect)(deliveryTarget, paneId, text, deadline)
+    guard report.delivered else {
+      throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
+    }
+    if let dropQueuedSeq {
+      dropQueuedInput(seq: dropQueuedSeq, target: target, store: store, topic: topic, now: now)
+    }
+    return DirectSendOutcome(target: target.id, name: target.name, status: .delivered, state: deliveryTarget.state, note: report.note)
+  }
+
+  /// 探测目标分屏的询问弹窗是否已关闭（基于 hooks 事件流与最新状态快照，绝不读屏幕）。
+  struct PromptDismissProbe {
+    private let paneId: String
+    private let tool: AITool
+    private let hooksDir: String
+    private let startDate: Date
+    private var offsets: [String: UInt64] = [:]
+    private let initialStateEpoch: Double
+
+    init(paneId: String, tool: AITool, hooksDir: String = HaiyinPaths.hooksDir, now: Date = Date()) {
+      self.paneId = paneId
+      self.tool = tool
+      self.hooksDir = hooksDir
+      self.startDate = now
+      let todayPath = HookStore.eventsFilePath(date: now, hooksDir: hooksDir)
+      offsets[todayPath] = DeliveryProbe.completeLineEndOffset(of: todayPath)
+      let states = HookStore().loadStates(hooksDir: hooksDir)
+      let latest = HookStore.matchRecord(paneId: paneId, tool: tool, processStartDate: nil, in: states)
+      initialStateEpoch = latest?.updatedAtEpoch ?? 0
+    }
+
+    /// 收到本分屏的 PostToolUse / Stop 或状态切离 waiting，即确认询问弹窗已关闭。
+    mutating func isDismissed(now: Date = Date()) -> Bool {
+      guard !paneId.isEmpty else { return false }
+      for path in DeliveryProbe.eventFilesToScan(since: startDate, now: now, hooksDir: hooksDir) {
+        let from = offsets[path] ?? 0
+        let (lines, newOffset) = DeliveryProbe.readNewLines(of: path, from: from)
+        offsets[path] = newOffset
+        for line in lines {
+          guard line.nested != true, line.paneId == paneId else { continue }
+          if tool != .unknown && line.tool != tool { continue }
+          if line.event == "PostToolUse" || line.event == "Stop" || line.state != .waiting {
+            return true
+          }
+        }
+      }
+      // 兜底检查 state 快照（防止事件文件与快照写入存在跨天边界）
+      let states = HookStore().loadStates(hooksDir: hooksDir)
+      if let latest = HookStore.matchRecord(paneId: paneId, tool: tool, processStartDate: nil, in: states),
+         latest.updatedAtEpoch > initialStateEpoch,
+         (latest.event == "PostToolUse" || latest.event == "Stop" || latest.state != .waiting) {
+        return true
+      }
+      return false
     }
   }
 

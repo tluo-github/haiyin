@@ -132,6 +132,7 @@ enum HaiyinHelp {
         haiyin send <成员> --file <路径> [--json]
         haiyin send <成员> - [--json]
         haiyin send <成员> "<内容>" --now [--drop-queued <seq>] [--json]
+        haiyin send <成员> "<内容>" --cancel-prompt [--json]
 
       原文直发给某个成员的分屏，效果等同在 iTerm 那个分屏里敲字回车。
 
@@ -139,6 +140,7 @@ enum HaiyinHelp {
         --file <路径>        从文件读取正文
         --now                不看对方状态，working / waiting 也立即投递
         --drop-queued <seq>  配合 --now：投递成功后销掉这条已排队的消息（seq 即排队时返回的 mqSeq），免得停下后重复补推
+        --cancel-prompt      先向分屏发 Esc 取消终端询问弹窗并等待 hooks 确认关闭，再原文投递（超时未取消时报错不盲发）
         --json               以 JSON 输出结果（status：delivered / queued；排队时带 mqSeq）
 
       说明与注意：

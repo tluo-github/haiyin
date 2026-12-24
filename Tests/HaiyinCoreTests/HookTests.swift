@@ -1372,4 +1372,124 @@ final class HookTests: XCTestCase {
     XCTAssertEqual(msgs[1].tools[0].name, "shell")
     XCTAssertEqual(msgs[1].tools[0].status, "completed")
   }
+
+  // MARK: - T211：ask_question / AskUserQuestion 识别为 waiting
+
+  func testAgyAskQuestionPreToolUseSetsWaitingAndPostToolUseClearsIt() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-ask").path
+    let env = ["ITERM_SESSION_ID": "w0t1p0:PANE-AGY-ASK"]
+    let t0 = Date(timeIntervalSince1970: 1_765_100_000)
+
+    let preJSON: [String: Any] = [
+      "hookEventName": "PreToolUse",
+      "conversationId": "agy-ask-1",
+      "toolCall": [
+        "id": "call_q1",
+        "name": "ask_question",
+        "args": [
+          "questions": [
+            [
+              "question": "采用哪种回传方案？\n请确认",
+              "options": ["(Recommended) 方案 B", "方案 A"],
+              "is_multi_select": false
+            ],
+            [
+              "question": "第二题不会盖掉第一题",
+              "options": ["甲", "乙"]
+            ]
+          ]
+        ]
+      ]
+    ]
+    let preData = try JSONSerialization.data(withJSONObject: preJSON)
+    let waitingRec = try XCTUnwrap(HookStore.ingest(tool: .agy, stdinData: preData, env: env, now: t0, hooksDir: hooksDir))
+    XCTAssertEqual(waitingRec.state, .waiting)
+    XCTAssertEqual(waitingRec.waitingDetail, "采用哪种回传方案？ 请确认")
+    XCTAssertEqual(waitingRec.detail, waitingRec.waitingDetail)
+
+    // 缺少 questions 时用缺省提示，超长标题截断到 maxDetailLength
+    let fallbackData = try JSONSerialization.data(withJSONObject: [
+      "hookEventName": "PreToolUse",
+      "conversationId": "agy-ask-fallback",
+      "toolCall": ["name": "ask_question", "args": [:]]
+    ])
+    let fallbackRec = try XCTUnwrap(HookParser.parse(tool: .agy, data: fallbackData, env: env, now: t0))
+    XCTAssertEqual(fallbackRec.state, .waiting)
+    XCTAssertEqual(fallbackRec.waitingDetail, "等待回答询问")
+    XCTAssertEqual(fallbackRec.detail, "等待回答询问")
+
+    let longTitle = String(repeating: "问", count: HookParser.maxDetailLength + 30)
+    let longData = try JSONSerialization.data(withJSONObject: [
+      "hookEventName": "PreToolUse",
+      "conversationId": "agy-ask-long",
+      "toolCall": [
+        "name": "ask_question",
+        "args": ["questions": [["question": longTitle, "options": ["好"]]]]
+      ]
+    ])
+    let longRec = try XCTUnwrap(HookParser.parse(tool: .agy, data: longData, env: env, now: t0))
+    XCTAssertEqual(longRec.state, .waiting)
+    XCTAssertEqual(longRec.waitingDetail?.count, HookParser.maxDetailLength + 1)
+    XCTAssertTrue(longRec.waitingDetail?.hasSuffix("…") == true)
+
+    // PostToolUse 切回 working 并自动清掉 waitingDetail
+    let postData = try JSONSerialization.data(withJSONObject: [
+      "hookEventName": "PostToolUse",
+      "conversationId": "agy-ask-1",
+      "toolCall": ["id": "call_q1", "name": "ask_question", "args": [:]]
+    ])
+    let workingRec = try XCTUnwrap(HookStore.ingest(tool: .agy, stdinData: postData, env: env, now: t0.addingTimeInterval(3), hooksDir: hooksDir))
+    XCTAssertEqual(workingRec.state, .working)
+    XCTAssertNil(workingRec.waitingDetail)
+  }
+
+  func testClaudeAskUserQuestionPreToolUseSetsWaitingAndPostToolUseClearsIt() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-claude-ask").path
+    let env = ["ITERM_SESSION_ID": "w0t1p0:PANE-CLAUDE-ASK"]
+    let t0 = Date(timeIntervalSince1970: 1_765_200_000)
+
+    let preJSON: [String: Any] = [
+      "hook_event_name": "PreToolUse",
+      "session_id": "claude-ask-1",
+      "tool_name": "AskUserQuestion",
+      "tool_input": [
+        "questions": [
+          [
+            "question": "默认启用哪套主题？",
+            "options": [
+              ["label": "(Recommended) 跟随系统", "description": "按 macOS 外观自动切换"],
+              ["label": "固定暗夜", "description": "始终深色背景"]
+            ],
+            "multiSelect": false
+          ]
+        ]
+      ]
+    ]
+    let preData = try JSONSerialization.data(withJSONObject: preJSON)
+    let waitingRec = try XCTUnwrap(HookStore.ingest(tool: .claude, stdinData: preData, env: env, now: t0, hooksDir: hooksDir))
+    XCTAssertEqual(waitingRec.state, .waiting)
+    XCTAssertEqual(waitingRec.waitingDetail, "默认启用哪套主题？")
+    XCTAssertEqual(waitingRec.detail, "默认启用哪套主题？")
+
+    // 无题干时兜底
+    let emptyData = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "PreToolUse",
+      "session_id": "claude-ask-empty",
+      "tool_name": "AskUserQuestion",
+      "tool_input": [:]
+    ])
+    let emptyRec = try XCTUnwrap(HookParser.parse(tool: .claude, data: emptyData, env: env, now: t0))
+    XCTAssertEqual(emptyRec.state, .waiting)
+    XCTAssertEqual(emptyRec.waitingDetail, "等待回答询问")
+
+    // PostToolUse 切回 working 且清掉 waitingDetail
+    let postData = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "PostToolUse",
+      "session_id": "claude-ask-1",
+      "tool_name": "AskUserQuestion"
+    ])
+    let workingRec = try XCTUnwrap(HookStore.ingest(tool: .claude, stdinData: postData, env: env, now: t0.addingTimeInterval(2), hooksDir: hooksDir))
+    XCTAssertEqual(workingRec.state, .working)
+    XCTAssertNil(workingRec.waitingDetail)
+  }
 }

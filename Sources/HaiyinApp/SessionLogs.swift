@@ -594,7 +594,7 @@ struct ToolStep: Hashable, Identifiable {
         roundOutputTokens += item.outputTokens
       }
       if activeToolLabel == nil && item.role == .tools {
-        if let pending = item.tools.last(where: { $0.status == .pending }) {
+        if let pending = item.tools.last(where: { $0.status == .pending && !AgentQuestionParser.isQuestionToolName($0.name) }) {
           if let note = pending.note, !note.isEmpty {
             activeToolLabel = note
           } else if !pending.name.isEmpty {
@@ -796,9 +796,9 @@ struct ToolStep: Hashable, Identifiable {
   }
 }
 
-/// 会话时间线的一项：用户指令、思考过程、正式回复、一串工具调用（默认折叠、可展开）
+/// 会话时间线的一项：用户指令、思考过程、正式回复、一串工具调用（默认折叠、可展开）或 AI 询问卡片
 struct TimelineItem: Identifiable, Hashable {
-  enum Role { case user, thinking, reply, tools }
+  enum Role { case user, thinking, reply, tools, question }
   var id: Int
   var role: Role
   var text: String
@@ -818,6 +818,8 @@ struct TimelineItem: Identifiable, Hashable {
   var fromQueuedCommand = false
   /// 该条目在会话 JSONL 文件中的起始行字节偏移（OpenCode SQLite 为 nil），用于缓存裁剪时同步推进 Page.start
   var byteOffset: UInt64? = nil
+  /// 当 `role == .question` 时携带的结构化询问卡片内容
+  var questionPrompt: AgentQuestionPrompt? = nil
 }
 
 /// 会话中出现或产出的 Markdown 文档
@@ -1093,14 +1095,21 @@ enum SessionReader {
 
   private static func parse(_ s: SessionRef, baseDir: String, lines: [(offset: UInt64, text: String)],
                             last: TimelineItem?) -> [TimelineItem] {
+    enum PendingAgyRef {
+      case activeTool(Int)
+      case flushedTool(itemIdx: Int, stepIdx: Int)
+      case question(itemIdx: Int)
+    }
+
     var items = last.map { [$0] } ?? []
     var toolSteps: [ToolStep] = []
     var toolDate: Date?
     var toolOffset: UInt64?
     var toolOutputTokens = 0
     var orphanOutputTokens = 0
-    var pendingAgyIndices: [Int] = []
+    var pendingAgyRefs: [PendingAgyRef] = []
     var activeCallIndex: [String: Int] = [:]
+    var questionCallIndex: [String: Int] = [:]
     if last?.role == .tools {
       let previous = items.removeLast()
       toolSteps = previous.tools
@@ -1113,11 +1122,19 @@ enum SessionReader {
       if s.tool == "agy" {
         // 增量读取时，尾部尚未收到结果的步骤可继续与新增 GENERIC 顺序对应
         var idx = toolSteps.count - 1
+        var pending: [PendingAgyRef] = []
         while idx >= 0 && toolSteps[idx].status == .pending {
-          pendingAgyIndices.append(idx)
+          pending.append(.activeTool(idx))
           idx -= 1
         }
-        pendingAgyIndices.reverse()
+        pendingAgyRefs = pending.reversed()
+      }
+    } else if last?.role == .question, let qPrompt = last?.questionPrompt {
+      if s.tool == "agy" && !qPrompt.isResolved {
+        pendingAgyRefs.append(.question(itemIdx: 0))
+      }
+      if let cid = qPrompt.callId, !cid.isEmpty {
+        questionCallIndex[cid] = 0
       }
     }
     let baseDirs = [baseDir, s.folder].compactMap { $0 }.filter { !$0.isEmpty }
@@ -1126,6 +1143,7 @@ enum SessionReader {
       guard !toolSteps.isEmpty else { return }
       let summary = ToolStep.summaryText(toolSteps)
       let tokens = toolOutputTokens + orphanOutputTokens
+      let newItemIdx = items.count
       items.append(TimelineItem(
         id: (last?.id ?? 0) + items.count,
         role: .tools,
@@ -1136,12 +1154,17 @@ enum SessionReader {
         outputTokens: tokens,
         byteOffset: toolOffset
       ))
+      pendingAgyRefs = pendingAgyRefs.map { ref in
+        if case .activeTool(let stepIdx) = ref {
+          return .flushedTool(itemIdx: newItemIdx, stepIdx: stepIdx)
+        }
+        return ref
+      }
       toolSteps = []
       toolDate = nil
       toolOffset = nil
       toolOutputTokens = 0
       orphanOutputTokens = 0
-      pendingAgyIndices = []
       activeCallIndex = [:]
     }
 
@@ -1289,6 +1312,49 @@ enum SessionReader {
       }
     }
 
+    func appendQuestion(_ prompt: AgentQuestionPrompt, date: Date?, outputTokens: Int = 0) -> Int {
+      flushTools()
+      let addedTokens = max(0, outputTokens) + orphanOutputTokens
+      orphanOutputTokens = 0
+      let idx = items.count
+      let summary = prompt.questions.first?.question ?? "AI 询问"
+      items.append(TimelineItem(
+        id: (last?.id ?? 0) + items.count,
+        role: .question,
+        text: summary,
+        date: date,
+        outputTokens: addedTokens,
+        byteOffset: currentLineOffset,
+        questionPrompt: prompt
+      ))
+      if let cid = prompt.callId, !cid.isEmpty {
+        questionCallIndex[cid] = idx
+      }
+      return idx
+    }
+
+    func resolveQuestion(at itemIdx: Int, status: String?, content: Any?, isError: Bool) {
+      guard itemIdx >= 0, itemIdx < items.count, var prompt = items[itemIdx].questionPrompt else { return }
+      prompt.isResolved = true
+      prompt.answerSummary = AgentQuestionParser.summarizeResult(status: status, content: content, isError: isError)
+      items[itemIdx].questionPrompt = prompt
+    }
+
+    func resolveQuestion(callId: String, content: Any?, isError: Bool) -> Bool {
+      guard !callId.isEmpty else { return false }
+      if let idx = questionCallIndex[callId], idx < items.count, items[idx].role == .question {
+        resolveQuestion(at: idx, status: nil, content: content, isError: isError)
+        return true
+      }
+      for idx in stride(from: items.count - 1, through: 0, by: -1) where items[idx].role == .question {
+        if items[idx].questionPrompt?.callId == callId {
+          resolveQuestion(at: idx, status: nil, content: content, isError: isError)
+          return true
+        }
+      }
+      return false
+    }
+
     switch s.tool {
     case "agy":
       for (offset, line) in lines {
@@ -1314,25 +1380,54 @@ enum SessionReader {
           for t in (o["tool_calls"] as? [[String: Any]]) ?? [] {
             let name = (t["name"] as? String) ?? "工具"
             let rawArgs = t["args"] ?? t["arguments"] ?? t["input"]
-            let idx = tool(name, rawArgs: rawArgs, date)
-            pendingAgyIndices.append(idx)
-            if pendingOut > 0 {
-              toolOutputTokens += pendingOut
+            let callId = t["id"] as? String
+            if let qPrompt = AgentQuestionParser.parse(toolName: name, callId: callId, rawArgs: rawArgs) {
+              let qIdx = appendQuestion(qPrompt, date: date, outputTokens: pendingOut)
               pendingOut = 0
+              pendingAgyRefs.append(.question(itemIdx: qIdx))
+            } else {
+              let idx = tool(name, rawArgs: rawArgs, date, callId: callId)
+              pendingAgyRefs.append(.activeTool(idx))
+              if pendingOut > 0 {
+                toolOutputTokens += pendingOut
+                pendingOut = 0
+              }
             }
           }
           if pendingOut > 0 {
             attachOrphanOutputTokens(pendingOut)
           }
         case "GENERIC":
-          guard !pendingAgyIndices.isEmpty else { break }
-          let idx = pendingAgyIndices.removeFirst()
-          if idx < toolSteps.count,
-             let st = ToolStep.parseAgyGenericStatus(
-              status: o["status"] as? String,
-              content: o["content"] as? String
-             ) {
-            toolSteps[idx].status = st
+          guard !pendingAgyRefs.isEmpty else { break }
+          let statusStr = o["status"] as? String
+          let content = o["content"]
+          switch pendingAgyRefs[0] {
+          case .question(let itemIdx):
+            let upper = statusStr?.uppercased() ?? ""
+            if upper == "RUNNING" || upper == "PENDING" {
+              break
+            }
+            pendingAgyRefs.removeFirst()
+            resolveQuestion(at: itemIdx, status: statusStr, content: content, isError: upper == "ERROR")
+          case .activeTool(let idx):
+            pendingAgyRefs.removeFirst()
+            if idx < toolSteps.count,
+               let st = ToolStep.parseAgyGenericStatus(
+                status: statusStr,
+                content: content as? String
+               ) {
+              toolSteps[idx].status = st
+            }
+          case .flushedTool(let itemIdx, let stepIdx):
+            pendingAgyRefs.removeFirst()
+            if itemIdx < items.count, stepIdx < items[itemIdx].tools.count,
+               let st = ToolStep.parseAgyGenericStatus(
+                status: statusStr,
+                content: content as? String
+               ) {
+              items[itemIdx].tools[stepIdx].status = st
+              items[itemIdx].text = ToolStep.summaryText(items[itemIdx].tools)
+            }
           }
         default:
           break
@@ -1405,6 +1500,9 @@ enum SessionReader {
             for item in arr where (item["type"] as? String) == "tool_result" {
               guard let useId = item["tool_use_id"] as? String else { continue }
               let isError = (item["is_error"] as? Bool) == true
+              if resolveQuestion(callId: useId, content: item["content"], isError: isError) {
+                continue
+              }
               if isError {
                 let code = extractClaudeErrorExitCode(item["content"])
                 updateToolStatus(callId: useId, status: .failed(exitCode: code))
@@ -1445,10 +1543,15 @@ enum SessionReader {
             case "tool_use":
               let name = (b["name"] as? String) ?? "工具"
               let callId = b["id"] as? String
-              _ = tool(name, rawArgs: b["input"], lineDate(), callId: callId)
-              if pendingOut > 0 {
-                toolOutputTokens += pendingOut
+              if let qPrompt = AgentQuestionParser.parse(toolName: name, callId: callId, rawArgs: b["input"]) {
+                _ = appendQuestion(qPrompt, date: lineDate(), outputTokens: pendingOut)
                 pendingOut = 0
+              } else {
+                _ = tool(name, rawArgs: b["input"], lineDate(), callId: callId)
+                if pendingOut > 0 {
+                  toolOutputTokens += pendingOut
+                  pendingOut = 0
+                }
               }
             default: break
             }

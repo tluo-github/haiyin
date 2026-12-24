@@ -1007,6 +1007,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
   /// 仅用于隔离截图预览（需同时存在 HAIYIN_PREVIEW_CMD_FILE 环境变量），日常运行恒为 false
   var previewDemoError = false
   var previewDemoUnhooked = false
+  var previewDemoQuestionFile: String? = nil
 
   @ObservationIgnored private let loader = CollabLoader()
   @ObservationIgnored private var enrichTask: Task<Void, Never>?
@@ -1132,6 +1133,11 @@ enum CollabTab: String, CaseIterable, Identifiable {
        let errRow = rows.first(where: { $0.state == .error }),
        rows.first(where: { $0.id == selected })?.state != .error {
       selected = errRow.id
+    }
+    if previewDemoQuestionFile != nil,
+       rows.contains(where: { $0.id == "preview-agy-question" }),
+       selected != "preview-agy-question" {
+      selected = "preview-agy-question"
     }
     let now = Date()
     let minuteChanged: Bool = {
@@ -1308,12 +1314,27 @@ enum CollabTab: String, CaseIterable, Identifiable {
   /// 仅在隔离截图预览模式下（设置了 HAIYIN_PREVIEW_CMD_FILE 且收到 demo=error / demo=unhooked 指令），
   /// 注入或标记演示行供浅色/暗夜双主题视觉验收，不改动任何真实文件。
   private func applyPreviewDemoIfNeeded(_ list: [AgentRow]) -> [AgentRow] {
-    guard (previewDemoError || previewDemoUnhooked),
+    guard (previewDemoError || previewDemoUnhooked || previewDemoQuestionFile != nil),
           let env = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"],
           !env.isEmpty else {
       return list
     }
     var mutated = list
+    if let qFile = previewDemoQuestionFile, !qFile.isEmpty,
+       !mutated.contains(where: { $0.id == "preview-agy-question" }) {
+      mutated.insert(AgentRow(
+        id: "preview-agy-question",
+        conf: AgentConf(id: "agy-t211", tool: "agy", role: "worker", label: "agy-t211", path: "/tmp/haiyin-demo", project: "haiyin"),
+        pane: ITermPane(window: 1, tab: 2, pane: 1, sessionId: "PREVIEW-QUESTION-PANE", tty: "/dev/ttys098", path: "/tmp/haiyin-demo", name: "agy"),
+        session: SessionRef(tool: "agy", id: "preview-question", file: qFile),
+        tool: "agy",
+        path: "/tmp/haiyin-demo",
+        project: "haiyin",
+        task: "T211",
+        state: .waiting,
+        waitingDetail: "新版本默认主题策略怎么定？"
+      ), at: 0)
+    }
     if previewDemoUnhooked && !mutated.contains(where: { $0.unrecognized && $0.state != .missing }) {
       mutated.append(AgentRow(
         id: "preview-codex-unhooked",

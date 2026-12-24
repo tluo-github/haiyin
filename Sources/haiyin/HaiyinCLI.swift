@@ -399,9 +399,10 @@ enum HaiyinCLI {
   // MARK: - send（T166：原文直投某一个成员，对方忙时入队）
 
   private static func handleSend(_ args: [String]) throws {
-    let parsed = parseOptions(args, valueFlags: ["--file", "--drop-queued"], boolFlags: ["--json", "--now"])
-    let usage = "用法：haiyin send <成员> \"<内容>\"（正文也可 --file <文件> 或 - 从标准输入读；--now 不看状态立即投递，可配 --drop-queued <seq>；--json 输出结果）"
+    let parsed = parseOptions(args, valueFlags: ["--file", "--drop-queued"], boolFlags: ["--json", "--now", "--cancel-prompt"])
+    let usage = "用法：haiyin send <成员> \"<内容>\"（正文也可 --file <文件> 或 - 从标准输入读；--now 不看状态立即投递，可配 --drop-queued <seq>；--cancel-prompt 先按 Esc 取消终端询问弹窗再投递；--json 输出结果）"
     let force = parsed.flags.contains("--now")
+    let cancelPrompt = parsed.flags.contains("--cancel-prompt")
     var dropQueuedSeq: UInt64?
     if let raw = parsed.values["--drop-queued"] {
       guard force, let seq = UInt64(raw) else {
@@ -427,7 +428,13 @@ enum HaiyinCLI {
       throw HaiyinError.invalidArgument("请提供发送内容\n" + usage)
     }
 
-    let outcome = try HaiyinCoordinator.send(member: member, body: body, force: force, dropQueuedSeq: dropQueuedSeq)
+    let outcome = try HaiyinCoordinator.send(
+      member: member,
+      body: body,
+      force: force,
+      dropQueuedSeq: dropQueuedSeq,
+      cancelPrompt: cancelPrompt
+    )
     if parsed.flags.contains("--json") {
       try printJSON(outcome)
     } else {
