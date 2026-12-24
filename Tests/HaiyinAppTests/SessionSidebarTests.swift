@@ -253,26 +253,55 @@ final class SessionSidebarTests: XCTestCase {
     XCTAssertEqual(decoded.sidebarOrder, ["zhiliang", "haiyin"])
   }
 
-  // MARK: - T212 工作区活跃胶囊、静止压淡与战时筛选
+  // MARK: - T212 / T214 工作区活跃胶囊、静止压淡与战时筛选
 
   func testProjectActivityBadgePriorityAndLabels() {
-    // 优先级：error > waiting > working > nil
-    let err = ProjectActivityBadge.make(errorCount: 2, waitingCount: 3, workingCount: 4)
+    // 优先级：error > waiting > online > nil
+    let err = ProjectActivityBadge.make(
+      errorCount: 2, waitingCount: 3, workingCount: 4, doneCount: 1, onlineCount: 10
+    )
     XCTAssertEqual(err, ProjectActivityBadge(kind: .error, count: 2))
     XCTAssertEqual(err?.text, "2 出错")
+    XCTAssertEqual(err?.color, AgentState.error.color)
     XCTAssertEqual(err?.isPulsing, false)
 
-    let waiting = ProjectActivityBadge.make(errorCount: 0, waitingCount: 1, workingCount: 5)
+    let waiting = ProjectActivityBadge.make(
+      errorCount: 0, waitingCount: 1, workingCount: 5, doneCount: 1, onlineCount: 7
+    )
     XCTAssertEqual(waiting, ProjectActivityBadge(kind: .waiting, count: 1))
     XCTAssertEqual(waiting?.text, "1 等回复")
+    XCTAssertEqual(waiting?.color, AgentState.waiting.color)
     XCTAssertEqual(waiting?.isPulsing, false)
 
-    let working = ProjectActivityBadge.make(errorCount: 0, waitingCount: 0, workingCount: 3)
-    XCTAssertEqual(working, ProjectActivityBadge(kind: .working, count: 3))
-    XCTAssertEqual(working?.text, "3 在跑")
-    XCTAssertEqual(working?.isPulsing, true)
+    // 有在跑会话：文案「N 在线」，橙色脉冲
+    let workingOnline = ProjectActivityBadge.make(
+      errorCount: 0, waitingCount: 0, workingCount: 2, doneCount: 1, onlineCount: 4
+    )
+    XCTAssertEqual(workingOnline, ProjectActivityBadge(kind: .online(hasWorking: true, hasDone: true), count: 4))
+    XCTAssertEqual(workingOnline?.text, "4 在线")
+    XCTAssertEqual(workingOnline?.color, AgentState.working.color)
+    XCTAssertEqual(workingOnline?.isPulsing, true)
 
-    XCTAssertNil(ProjectActivityBadge.make(errorCount: 0, waitingCount: 0, workingCount: 0))
+    // 无在跑、有 done：文案仍为「N 在线」，绿色静点（不随单轮结束消失）
+    let doneOnline = ProjectActivityBadge.make(
+      errorCount: 0, waitingCount: 0, workingCount: 0, doneCount: 2, onlineCount: 3
+    )
+    XCTAssertEqual(doneOnline, ProjectActivityBadge(kind: .online(hasWorking: false, hasDone: true), count: 3))
+    XCTAssertEqual(doneOnline?.text, "3 在线")
+    XCTAssertEqual(doneOnline?.color, AgentState.done.color)
+    XCTAssertEqual(doneOnline?.isPulsing, false)
+
+    // 纯 idle 在线：文案仍为「N 在线」，次要灰静点
+    let idleOnline = ProjectActivityBadge.make(
+      errorCount: 0, waitingCount: 0, workingCount: 0, onlineCount: 2
+    )
+    XCTAssertEqual(idleOnline, ProjectActivityBadge(kind: .online(hasWorking: false, hasDone: false), count: 2))
+    XCTAssertEqual(idleOnline?.text, "2 在线")
+    XCTAssertEqual(idleOnline?.color, .secondary)
+    XCTAssertEqual(idleOnline?.isPulsing, false)
+
+    // 无在线会话返回 nil
+    XCTAssertNil(ProjectActivityBadge.make(errorCount: 0, waitingCount: 0, workingCount: 0, onlineCount: 0))
   }
 
   func testQuietWorkspaceDimmingOnlyWhenNoOnlineSessions() {
@@ -289,23 +318,25 @@ final class SessionSidebarTests: XCTestCase {
 
   func testFilterSidebarProjectsKeepsFixedOrderAndFiltersByState() {
     // 固定工作区顺序故意与活跃状态交错，验证筛选后严格保持相对顺序不重排
-    let fixedOrder = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+    let fixedOrder = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]
     let groups: [String: [AgentRow]] = [
       "alpha": [row("a-off", .missing, 1, project: "alpha")],
       "beta": [row("b-work", .working, 2, project: "beta"), row("b-idle", .idle, 1, project: "beta")],
       "gamma": [row("g-wait", .waiting, 3, project: "gamma")],
       "delta": [row("d-done", .done, 4, project: "delta")],
       "epsilon": [row("e-err", .error, 5, project: "epsilon"), row("e-work", .working, 4, project: "epsilon")],
-      "zeta": [row("z-work", .working, 6, project: "zeta")],
+      "zeta": [row("z-idle", .idle, 6, project: "zeta")],
+      "eta": [row("h-off", .missing, 7, project: "eta")],
     ]
 
     XCTAssertEqual(
       CollabView.filterSidebarProjects(fixedOrder, groups: groups, filter: .all),
       fixedOrder
     )
+    // .online 保留全部含在线会话的工作区（working/waiting/done/error/idle），排除纯离线 alpha / eta，顺序不变
     XCTAssertEqual(
-      CollabView.filterSidebarProjects(fixedOrder, groups: groups, filter: .working),
-      ["beta", "epsilon", "zeta"]
+      CollabView.filterSidebarProjects(fixedOrder, groups: groups, filter: .online),
+      ["beta", "gamma", "delta", "epsilon", "zeta"]
     )
     XCTAssertEqual(
       CollabView.filterSidebarProjects(fixedOrder, groups: groups, filter: .waiting),
@@ -316,7 +347,40 @@ final class SessionSidebarTests: XCTestCase {
       ["epsilon"]
     )
 
+    // 非工作区其他会话同步支持 .online / .waiting / .error 筛选
+    let miscRows = [
+      row("m-off", .missing, 1, project: ""),
+      row("m-idle", .idle, 2, project: ""),
+      row("m-work", .working, 3, project: ""),
+      row("m-wait", .waiting, 4, project: ""),
+      row("m-err", .error, 5, project: ""),
+    ]
+    XCTAssertEqual(
+      CollabView.filterMiscRows(miscRows, filter: .all).map(\.id),
+      ["m-off", "m-idle", "m-work", "m-wait", "m-err"]
+    )
+    XCTAssertEqual(
+      CollabView.filterMiscRows(miscRows, filter: .online).map(\.id),
+      ["m-idle", "m-work", "m-wait", "m-err"]
+    )
+    XCTAssertEqual(
+      CollabView.filterMiscRows(miscRows, filter: .waiting).map(\.id),
+      ["m-wait"]
+    )
+    XCTAssertEqual(
+      CollabView.filterMiscRows(miscRows, filter: .error).map(\.id),
+      ["m-err"]
+    )
+
     // 计数归零时返回空数组（触发空态与返回全部按钮）
+    let offlineOnlyGroups: [String: [AgentRow]] = [
+      "alpha": [row("a-off", .missing, 1, project: "alpha")],
+      "eta": [row("h-off", .missing, 7, project: "eta")],
+    ]
+    XCTAssertEqual(
+      CollabView.filterSidebarProjects(fixedOrder, groups: offlineOnlyGroups, filter: .online),
+      []
+    )
     let noErrorsGroups = groups.filter { $0.key != "epsilon" }
     XCTAssertEqual(
       CollabView.filterSidebarProjects(fixedOrder, groups: noErrorsGroups, filter: .error),

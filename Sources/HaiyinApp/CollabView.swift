@@ -62,23 +62,23 @@ struct CollabView: View {
 /// 左栏顶部状态栏「战时筛选」状态（仅会话内局部生效，不持久化）
 enum SidebarActivityFilter: String, Equatable, Hashable {
   case all
-  case working
+  case online
   case waiting
   case error
 
-  var targetState: AgentState? {
+  func matches(_ state: AgentState) -> Bool {
     switch self {
-    case .all: nil
-    case .working: .working
-    case .waiting: .waiting
-    case .error: .error
+    case .all: true
+    case .online: state != .missing
+    case .waiting: state == .waiting
+    case .error: state == .error
     }
   }
 
   var title: String {
     switch self {
     case .all: "全部"
-    case .working: "在跑"
+    case .online: "在线"
     case .waiting: "等回复"
     case .error: "出错"
     }
@@ -87,19 +87,19 @@ enum SidebarActivityFilter: String, Equatable, Hashable {
   var tint: Color {
     switch self {
     case .all: .accentColor
-    case .working: AgentState.working.color
+    case .online: AgentState.done.color
     case .waiting: AgentState.waiting.color
     case .error: AgentState.error.color
     }
   }
 }
 
-/// 工作区标题行右侧的常驻活跃胶囊摘要（按 error > waiting > working 优先级计算）
+/// 工作区标题行右侧的常驻活跃胶囊摘要（按 error > waiting > online 优先级计算）
 struct ProjectActivityBadge: Equatable {
   enum Kind: Equatable {
     case error
     case waiting
-    case working
+    case online(hasWorking: Bool, hasDone: Bool = false)
   }
 
   var kind: Kind
@@ -109,7 +109,7 @@ struct ProjectActivityBadge: Equatable {
     switch kind {
     case .error: "\(count) 出错"
     case .waiting: "\(count) 等回复"
-    case .working: "\(count) 在跑"
+    case .online: "\(count) 在线"
     }
   }
 
@@ -117,23 +117,42 @@ struct ProjectActivityBadge: Equatable {
     switch kind {
     case .error: AgentState.error.color
     case .waiting: AgentState.waiting.color
-    case .working: AgentState.working.color
+    case .online(let hasWorking, let hasDone):
+      if hasWorking {
+        AgentState.working.color
+      } else if hasDone {
+        AgentState.done.color
+      } else {
+        .secondary
+      }
     }
   }
 
   var isPulsing: Bool {
-    kind == .working
+    if case .online(let hasWorking, _) = kind {
+      return hasWorking
+    }
+    return false
   }
 
-  static func make(errorCount: Int, waitingCount: Int, workingCount: Int) -> ProjectActivityBadge? {
+  static func make(
+    errorCount: Int,
+    waitingCount: Int,
+    workingCount: Int,
+    doneCount: Int = 0,
+    onlineCount: Int
+  ) -> ProjectActivityBadge? {
     if errorCount > 0 {
       return ProjectActivityBadge(kind: .error, count: errorCount)
     }
     if waitingCount > 0 {
       return ProjectActivityBadge(kind: .waiting, count: waitingCount)
     }
-    if workingCount > 0 {
-      return ProjectActivityBadge(kind: .working, count: workingCount)
+    if onlineCount > 0 {
+      return ProjectActivityBadge(
+        kind: .online(hasWorking: workingCount > 0, hasDone: doneCount > 0),
+        count: onlineCount
+      )
     }
     return nil
   }
@@ -151,11 +170,20 @@ extension CollabView {
     groups: [String: [AgentRow]],
     filter: SidebarActivityFilter
   ) -> [String] {
-    guard let target = filter.targetState else { return projects }
+    guard filter != .all else { return projects }
     return projects.filter { project in
       guard let rows = groups[project] else { return false }
-      return rows.contains { $0.state == target }
+      return rows.contains { filter.matches($0.state) }
     }
+  }
+
+  /// 按战时筛选条件过滤非工作区其他会话
+  static func filterMiscRows(
+    _ rows: [AgentRow],
+    filter: SidebarActivityFilter
+  ) -> [AgentRow] {
+    guard filter != .all else { return rows }
+    return rows.filter { filter.matches($0.state) }
   }
 }
 
@@ -340,7 +368,7 @@ struct CollabLiveView: View {
     }
   }
 
-  /// 隔离截图自测专用：仅在设置了 HAIYIN_PREVIEW_CMD_FILE 时监听 s-filter=<all|working|waiting|error>，平时零开销
+  /// 隔离截图自测专用：仅在设置了 HAIYIN_PREVIEW_CMD_FILE 时监听 s-filter=<all|online|waiting|error>，平时零开销
   private func previewSidebarHookLoop() async {
     guard let file = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !file.isEmpty else { return }
     var last = ""
@@ -465,7 +493,7 @@ struct CollabLiveView: View {
             workspaceSectionHeader(currentSidebar: Set(allProjects))
             if isFiltered && projects.isEmpty {
               VStack(spacing: 8) {
-                Text("当前没有「\(activityFilter.title)」中的工作区")
+                Text("当前没有「\(activityFilter.title)」工作区")
                   .font(.system(size: 12))
                   .foregroundStyle(.secondary)
                 Button {
@@ -530,9 +558,7 @@ struct CollabLiveView: View {
               }
             }
 
-            let filteredMiscRows = activityFilter.targetState.map { target in
-              miscRows.filter { $0.state == target }
-            } ?? miscRows
+            let filteredMiscRows = CollabView.filterMiscRows(miscRows, filter: activityFilter)
             if !filteredMiscRows.isEmpty {
               if !projects.isEmpty || !brains.isEmpty {
                 Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
@@ -563,11 +589,13 @@ struct CollabLiveView: View {
   }
 
   private func summaryHeader(_ rows: [AgentRow]) -> some View {
+    var onlineCount = 0
     var errorCount = 0
     var workingCount = 0
     var waitingCount = 0
     var doneCount = 0
     for r in rows {
+      if r.state != .missing { onlineCount += 1 }
       switch r.state {
       case .error: errorCount += 1
       case .working: workingCount += 1
@@ -577,9 +605,15 @@ struct CollabLiveView: View {
       }
     }
     let showErrorChip = errorCount > 0 || activityFilter == .error
-    let showWorkingChip = workingCount > 0 || activityFilter == .working
+    let showOnlineChip = onlineCount > 0 || activityFilter == .online
     let showWaitingChip = waitingCount > 0 || activityFilter == .waiting
-    let hasAnyIndicator = showErrorChip || showWorkingChip || showWaitingChip || doneCount > 0
+    let hasAnyIndicator = showErrorChip || showOnlineChip || showWaitingChip
+    let onlineChipColor: Color = workingCount > 0
+      ? AgentState.working.color
+      : (doneCount > 0 ? AgentState.done.color : .secondary)
+    let onlineDetailTooltip: String? = onlineCount > 0
+      ? "其中 \(workingCount) 在跑 · \(doneCount) 刚完成"
+      : nil
 
     return HStack(spacing: 6) {
       if collab.focusedProject != nil {
@@ -614,14 +648,15 @@ struct CollabLiveView: View {
               toggleActivityFilter(.error)
             }
           }
-          if showWorkingChip {
+          if showOnlineChip {
             SidebarFilterChip(
-              label: "\(workingCount) 在跑",
-              color: AgentState.working.color,
-              active: activityFilter == .working,
-              pulsing: workingCount > 0
+              label: "\(onlineCount) 在线",
+              color: onlineChipColor,
+              active: activityFilter == .online,
+              pulsing: workingCount > 0,
+              detailTooltip: onlineDetailTooltip
             ) {
-              toggleActivityFilter(.working)
+              toggleActivityFilter(.online)
             }
           }
           if showWaitingChip {
@@ -634,18 +669,8 @@ struct CollabLiveView: View {
               toggleActivityFilter(.waiting)
             }
           }
-          if doneCount > 0 {
-            HStack(spacing: 4) {
-              Circle().fill(AgentState.done.color).frame(width: 5.5, height: 5.5)
-              Text("\(doneCount) 刚完成")
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(AgentState.done.color)
-            }
-            .padding(.horizontal, 2)
-            .fixedSize()
-          }
           if !hasAnyIndicator {
-            Text(rows.isEmpty ? "无活动标签" : "idle")
+            Text(rows.isEmpty ? "无活动标签" : "无在线会话")
               .font(.caption)
               .foregroundStyle(.secondary)
           }
@@ -702,7 +727,9 @@ struct CollabLiveView: View {
     let activityBadge = ProjectActivityBadge.make(
       errorCount: errored,
       waitingCount: waiting,
-      workingCount: working
+      workingCount: working,
+      doneCount: done,
+      onlineCount: online.count
     )
     let isQuiet = ProjectActivityBadge.isQuietWorkspace(onlineCount: online.count)
     let countText = working > 0 ? "\(working)/\(ms.count)" : "\(ms.count)"
@@ -836,7 +863,7 @@ struct CollabLiveView: View {
   }
 
   /// 左栏「工作区」标题行：右侧直接提供 + 入口（选新文件夹，或把已配置但暂未显示的工作区放回左栏）；
-  /// 战时筛选激活时显示「仅看在跑/等回复/出错 · 显示全部」轻提示。
+  /// 战时筛选激活时显示「仅看在线/等回复/出错 · 显示全部」轻提示。
   @ViewBuilder
   private func workspaceSectionHeader(currentSidebar: Set<String>) -> some View {
     let availableExisting = configStore.config.workspaces.filter { !currentSidebar.contains($0.name) }
@@ -1159,8 +1186,17 @@ private struct SidebarFilterChip: View {
   var color: Color
   var active: Bool
   var pulsing: Bool
+  var detailTooltip: String? = nil
   var action: () -> Void
   @State private var hover = false
+
+  private var helpText: String {
+    let base = active
+      ? "正在筛选「\(label)」 · 再次点击显示全部工作区"
+      : "点击只看「\(label)」的工作区"
+    guard let detailTooltip, !detailTooltip.isEmpty else { return base }
+    return "\(detailTooltip)\n\(base)"
+  }
 
   var body: some View {
     Button(action: action) {
@@ -1191,7 +1227,7 @@ private struct SidebarFilterChip: View {
     .buttonStyle(.plain)
     .fixedSize()
     .onHover { hover = $0 }
-    .help(active ? "正在筛选「\(label)」 · 再次点击显示全部工作区" : "点击只看「\(label)」的工作区")
+    .help(helpText)
   }
 }
 
@@ -1289,7 +1325,7 @@ private struct ProjectHeaderRow: View {
               .lineLimit(1)
               .truncationMode(.tail)
               .layoutPriority(1)
-            if hasDoneDot {
+            if hasDoneDot && activityBadge == nil {
               Circle()
                 .fill(AgentState.done.color)
                 .frame(width: 5, height: 5)
