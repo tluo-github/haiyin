@@ -27,6 +27,7 @@
 - 手动跑 App / CLI 自测时设 `HAIYIN_BASE_DIR=<临时目录>`（与 Mac 端同名），不要动真实的 `%USERPROFILE%\.haiyin`。
 - 国内网络：nuget.org 会把国内 IP 302 到镜像 `nuget.azure.cn`，直连很快、走代理很慢；.NET 在没有代理环境变量时会退回系统代理，所以有代理时要设 `NO_PROXY=api.nuget.org,nuget.azure.cn,.azure.cn`。
 - 实测结论（Claude Code 2.1.358，Windows 11）：hook 命令由 **Git Bash** 执行，所以命令写成 `'C:/…/haiyin.exe' hook claude   # haiyin-hook`；新目录首启会弹信任框（见上方特例）；`claude auth status` 输出 JSON 可判登录。agy 本机未装，其 hooks 路径与行为沿用 Mac 端、尚未在 Windows 实测。
+- `haiyin.exe` 必须**自带 .NET 运行时**（`SelfContained`）：hooks 在用户任意环境里被调用，依赖框架的版本在没有 `DOTNET_ROOT` 时以退出码 131 失败，Claude Code 会刷屏「hook failed」（2026-12-24 踩过，回归测试 `HookCliRunsWithoutDotnetOnMachineAndStaysSilent`）。
 - 托管会话不解析终端输出；排错时可用 `HostedSessionManager.RecentOutput` 看去掉控制序列后的最近输出。
 - 双主题统一使用 WinUI `ThemeResource`，不写死黑白颜色值。
 - 严禁把任何真实邮箱或本机敏感路径写进代码或测试；做完一项任务更新 `windows/TODO.md` 并做本地提交。

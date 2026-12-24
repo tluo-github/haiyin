@@ -15,6 +15,8 @@
     <!-- 非打包桌面应用，Windows App SDK 运行时随 App 自带，用户无需另装 -->
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- 只为编译顺序引用自带运行时的 haiyin.exe，不加载其程序集 -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>
 
   <!-- 未指定平台（如直接 dotnet build 解决方案）时按 x64 构建 -->
@@ -36,12 +38,23 @@
   <ItemGroup>
     <ProjectReference Include="..\Haiyin.Core\Haiyin.Core.csproj" />
     <!-- haiyin.exe 随 App 一起打包到 cli\，启动时部署到 %USERPROFILE%\.haiyin\bin\ 供 hooks 调用 -->
+  </ItemGroup>
+
+  <!--
+    CLI 自带运行时，架构跟随 App。x64 用 CLI 默认的 win-x64，不额外传全局属性，
+    免得编译解决方案时同一个 CLI 被当成两个实例并行编译、抢同一个输出文件。
+  -->
+  <ItemGroup Condition="'$(HaiyinArch)' == 'x64'">
     <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" SetPlatform="Platform=AnyCPU" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(HaiyinArch)' != 'x64'">
+    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" SetPlatform="Platform=AnyCPU"
+                      AdditionalProperties="RuntimeIdentifier=win-$(HaiyinArch)" />
   </ItemGroup>
 
   <Target Name="CopyHaiyinCli" AfterTargets="Build">
     <PropertyGroup>
-      <HaiyinCliOut>$(MSBuildThisFileDirectory)..\Haiyin.Cli\bin\$(Configuration)\$(HaiyinTargetFramework)\</HaiyinCliOut>
+      <HaiyinCliOut>$(MSBuildThisFileDirectory)..\Haiyin.Cli\bin\$(Configuration)\$(HaiyinTargetFramework)\win-$(HaiyinArch)\</HaiyinCliOut>
     </PropertyGroup>
     <ItemGroup>
       <HaiyinCliFiles Include="$(HaiyinCliOut)**\*" />

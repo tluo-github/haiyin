@@ -4,6 +4,8 @@
     <TargetFramework>$(HaiyinTargetFramework)</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- 只为编译顺序引用自带运行时的 haiyin.exe，不加载其程序集 -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>
 
   <ItemGroup>

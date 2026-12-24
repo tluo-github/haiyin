@@ -199,7 +199,7 @@ public class HostedSessionManagerTests
         var config = parts[^2];
         var tfm = parts[^1];
         var windowsRoot = Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", ".."));
-        return Path.Combine(windowsRoot, "src", "Haiyin.Cli", "bin", config, tfm, "haiyin.exe");
+        return Path.Combine(windowsRoot, "src", "Haiyin.Cli", "bin", config, tfm, "win-x64", "haiyin.exe");
     }
 
     private static string WriteFakeClaude(TempDir dir, HaiyinPaths paths)
@@ -261,6 +261,43 @@ public class HostedSessionManagerTests
         await WaitUntil(() => sessions.Get(session.Id)!.Status == SessionStatus.Offline, TimeSpan.FromSeconds(5));
         Assert.Equal(SessionStatus.Offline, sessions.Get(session.Id)!.Status);
         Assert.True(Volatile.Read(ref changes) >= 3);
+    }
+
+    /// <summary>
+    /// 回归：hook 在用户任意环境里被调用（可能没有 DOTNET_ROOT、本机也可能没装 .NET），
+    /// haiyin.exe 必须自带运行时，静默且以 0 退出；否则 Claude Code 会刷屏「hook failed」。
+    /// </summary>
+    [Fact]
+    public async Task HookCliRunsWithoutDotnetOnMachineAndStaysSilent()
+    {
+        using var t = new TestDb();
+        var psi = new System.Diagnostics.ProcessStartInfo(CliExe())
+        {
+            ArgumentList = { "hook", "claude", "#", "haiyin-hook" },
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var key in new[] { "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_HOST_PATH" })
+        {
+            psi.Environment.Remove(key);
+        }
+        psi.Environment["PATH"] = Environment.SystemDirectory;
+        psi.Environment["HAIYIN_BASE_DIR"] = t.Paths.Root;
+
+        using var process = System.Diagnostics.Process.Start(psi)!;
+        await process.StandardInput.WriteAsync("""{"hook_event_name":"Stop","session_id":"regress","last_assistant_message":"ok"}""");
+        process.StandardInput.Close();
+        var stdout = await process.StandardOutput.ReadToEndAsync();
+        var stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+
+        Assert.Equal(0, process.ExitCode);
+        Assert.Equal("", stdout);
+        Assert.Equal("", stderr);
+        Assert.Equal(HookState.Done, HookStore.ReadState(HookStore.StateFilePath(t.Paths, "claude", "regress"))!.State);
     }
 
     [Fact]

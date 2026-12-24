@@ -5,6 +5,13 @@
     <TargetFramework>$(HaiyinTargetFramework)</TargetFramework>
     <RootNamespace>Haiyin.Cli</RootNamespace>
     <AssemblyName>haiyin</AssemblyName>
+    <!--
+      自带 .NET 运行时：hooks 由各家 CLI 在任意环境里调用（可能没有 DOTNET_ROOT、本机也可能根本没装 .NET），
+      依赖框架的版本会以退出码 131 失败，Claude Code 显示「hook failed」。
+    -->
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
   </PropertyGroup>
 
   <ItemGroup>
