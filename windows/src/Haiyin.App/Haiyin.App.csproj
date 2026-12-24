@@ -45,12 +45,25 @@
     免得编译解决方案时同一个 CLI 被当成两个实例并行编译、抢同一个输出文件。
   -->
   <ItemGroup Condition="'$(HaiyinArch)' == 'x64'">
-    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" SetPlatform="Platform=AnyCPU" />
+    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" Private="false" SetPlatform="Platform=AnyCPU" />
   </ItemGroup>
   <ItemGroup Condition="'$(HaiyinArch)' != 'x64'">
-    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" SetPlatform="Platform=AnyCPU"
+    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" Private="false" SetPlatform="Platform=AnyCPU"
                       AdditionalProperties="RuntimeIdentifier=win-$(HaiyinArch)" />
   </ItemGroup>
+
+  <!--
+    守卫：引用 Exe 项目时 SDK 默认会把被引用程序的 runtimeconfig / deps.json 复制过来，
+    而 haiyin.runtimeconfig.json 与 Haiyin.runtimeconfig.json 在 Windows 上同名，会覆盖 App 自己的配置，
+    导致 App 启动报「hostpolicy.dll not found」。引用已加 Private="false" 阻止复制，这里再兜底检查一次。
+  -->
+  <Target Name="CheckAppRuntimeConfig" AfterTargets="Build" Condition="Exists('$(ProjectRuntimeConfigFilePath)')">
+    <ReadLinesFromFile File="$(ProjectRuntimeConfigFilePath)">
+      <Output TaskParameter="Lines" ItemName="_HaiyinRuntimeConfigLines" />
+    </ReadLinesFromFile>
+    <Error Condition="'$(SelfContained)' != 'true' and $([System.String]::Copy('@(_HaiyinRuntimeConfigLines)').Contains('includedFrameworks'))"
+           Text="App 的 runtimeconfig 被替换成了自带运行时程序（haiyin.exe）的配置，App 会启动失败：$(ProjectRuntimeConfigFilePath)" />
+  </Target>
 
   <Target Name="CopyHaiyinCli" AfterTargets="Build">
     <PropertyGroup>

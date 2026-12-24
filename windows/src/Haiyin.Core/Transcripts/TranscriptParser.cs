@@ -211,8 +211,23 @@ public sealed partial class TranscriptParser(SessionTool tool)
 
     // ---------- 公共 ----------
 
+    /// <summary>海印询问卡片投递的回答以这句开头（见 <see cref="AgentQuestionFormatter"/>）。</summary>
+    internal const string AnswerPrefix = "回答上述询问：";
+
     private void AddUser(string text, DateTimeOffset? ts)
     {
+        // Claude 在用户按 Esc 中断时写的系统标记，不是用户说的话。
+        if (text.StartsWith("[Request interrupted by user", StringComparison.Ordinal))
+        {
+            return;
+        }
+        // 方案 B：询问先在终端被取消，紧接着投递的回答回填到那张卡片上。
+        if (text.StartsWith(AnswerPrefix, StringComparison.Ordinal) &&
+            _items.FindLastIndex(i => i.Kind == TranscriptItemKind.Question) is var qi and >= 0 &&
+            _items[qi].Question is { IsResolved: true, AnswerSummary: AgentQuestionParser.CanceledSummary } canceled)
+        {
+            _items[qi] = _items[qi] with { Question = canceled with { AnswerSummary = "已在海印作答：" + SummarizeAnswer(text) } };
+        }
         _items.Add(new TranscriptItem { Kind = TranscriptItemKind.User, Text = text, Timestamp = ts });
         _turnOutput.Clear();
         TurnStartedAt = ts;
@@ -292,6 +307,18 @@ public sealed partial class TranscriptParser(SessionTool tool)
             JsonValueKind.Array => string.Join("\n", c.EnumerateArray().Select(e => HookParser.Str(e, "text")).OfType<string>()),
             _ => c.GetRawText(),
         };
+    }
+
+    /// <summary>把格式化的回答压成一行：只留每题的「选择 / 补充」内容。</summary>
+    internal static string SummarizeAnswer(string text)
+    {
+        var parts = text[AnswerPrefix.Length..]
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(l => l.StartsWith("- ", StringComparison.Ordinal))
+            .Select(l => l[2..].Replace("**", "", StringComparison.Ordinal))
+            .ToList();
+        var flat = parts.Count > 0 ? string.Join("；", parts) : text[AnswerPrefix.Length..].Trim();
+        return flat.Length <= 220 ? flat : string.Concat(flat.AsSpan(0, 220), "…");
     }
 
     internal static string AgyRequest(string content)

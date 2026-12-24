@@ -186,6 +186,26 @@ public class AgentQuestionTests
     }
 
     [Fact]
+    public void CanceledQuestionPicksUpAnswerDeliveredFromHaiyin()
+    {
+        var parser = new TranscriptParser(SessionTool.Claude);
+        parser.Feed(
+        [
+            """{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[{"question":"A 还是 B？","options":[{"label":"A"},{"label":"B"}]}]}}]}}""",
+            """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"q1","is_error":true,"content":"The user doesn't want to proceed with this tool use."}]}}""",
+            """{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}""",
+        ]);
+        Assert.Equal(AgentQuestionParser.CanceledSummary, parser.Items[0].Question!.AnswerSummary);
+        Assert.Single(parser.Items);
+
+        parser.Feed("""{"type":"user","message":{"content":"<pasted_content id=\"x\">\n回答上述询问：\n\n1. **A 还是 B？**\n- 选择：A\n- 补充：先做 A\n</pasted_content id=\"x\">"}}""");
+
+        Assert.Equal("已在海印作答：选择：A；补充：先做 A", parser.Items[0].Question!.AnswerSummary);
+        Assert.Equal(TranscriptItemKind.User, parser.Items[1].Kind);
+        Assert.StartsWith("回答上述询问：", parser.Items[1].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AgyQuestionResolvesFromGeneric()
     {
         var parser = new TranscriptParser(SessionTool.Agy);

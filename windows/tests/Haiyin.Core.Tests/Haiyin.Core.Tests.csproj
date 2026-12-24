@@ -21,7 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Haiyin.Core\Haiyin.Core.csproj" />
     <!-- 托管会话集成测试要调用真实的 haiyin.exe hook：只保证先编译 CLI，不引用它的程序集 -->
-    <ProjectReference Include="..\..\src\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
 </Project>
