@@ -146,4 +146,116 @@ final class ComposerImagesTests: XCTestCase {
       XCTAssertTrue(types.contains(t), t.rawValue)
     }
   }
+
+  // MARK: T217 沙箱与临时目录图片自动拷贝
+
+  func testNeedsLocalCopySandboxAndTempPaths() {
+    let home = "/Users/tester"
+    let customTemp = "/custom/sandbox-temp/"
+
+    let shouldCopy = [
+      "~/Library/Containers/com.example.chat/Data/temp/RWTemp/a.png",
+      "/Users/tester/Library/Containers/com.example.chat/Data/a.jpg",
+      "~/Library/Group Containers/group.example/shared/b.png",
+      "/Users/tester/Library/Group Containers/group.example/b.webp",
+      "~/Library/Caches/com.example.app/c.jpeg",
+      "/Users/tester/Library/Caches/com.example.app/c.png",
+      "/var/folders/ab/cdef/T/d.png",
+      "/private/var/folders/ab/cdef/T/d.png",
+      "/tmp/e.png",
+      "/private/tmp/e.png",
+      "/custom/sandbox-temp/f.gif",
+      "/Users/tester/Desktop/../Library/Containers/com.example.app/g.png",
+    ]
+    for path in shouldCopy {
+      XCTAssertTrue(
+        ComposerImages.needsLocalCopy(path, home: home, tempDir: customTemp),
+        "应判定需要本地拷贝: \(path)"
+      )
+    }
+
+    let shouldKeep = [
+      "~/Desktop/shot.png",
+      "/Users/tester/Desktop/shot.png",
+      "~/Downloads/photo.jpg",
+      "/Users/tester/Downloads/photo.jpg",
+      "~/Code/demo/preview.png",
+      "/Users/tester/Code/demo/preview.png",
+      "/Users/tester/Library/ContainersExtra/a.png",
+      "/custom/sandbox-temp2/f.gif",
+    ]
+    for path in shouldKeep {
+      XCTAssertFalse(
+        ComposerImages.needsLocalCopy(path, home: home, tempDir: customTemp),
+        "普通目录不应触发拷贝: \(path)"
+      )
+    }
+  }
+
+  func testMaterializeCopiesSandboxAndKeepsNormalPaths() throws {
+    let root = (tmp as NSString).deletingLastPathComponent
+    let sandboxDir = root + "/fake-home/Library/Containers/com.example.chat/Data/temp"
+    try FileManager.default.createDirectory(atPath: sandboxDir, withIntermediateDirectories: true)
+
+    let sandboxImg = sandboxDir + "/chat-photo.JPG"
+    let secondSandboxImg = sandboxDir + "/chat-photo-2.JPG"
+    let normalImg = "/Users/tester/Desktop/local.png"
+    let sampleBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03, 0x04])
+    let sampleBytes2 = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x05, 0x06, 0x07, 0x08])
+    try sampleBytes.write(to: URL(fileURLWithPath: sandboxImg))
+    try sampleBytes2.write(to: URL(fileURLWithPath: secondSandboxImg))
+
+    let now = Date(timeIntervalSince1970: 1_766_300_000.456)
+    let result = ComposerImages.materialize(
+      paths: [sandboxImg, normalImg, secondSandboxImg],
+      in: tmp,
+      home: "/Users/tester",
+      tempDir: "/nonexistent/temp",
+      now: now
+    )
+
+    XCTAssertEqual(result.count, 3)
+    XCTAssertTrue(result[0].hasPrefix(tmp + "/"))
+    XCTAssertEqual((result[0] as NSString).pathExtension, "jpg")
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: result[0])), sampleBytes)
+    XCTAssertEqual(result[1], normalImg)
+    XCTAssertTrue(result[2].hasPrefix(tmp + "/"))
+    XCTAssertTrue(result[2].hasSuffix("-2.jpg"))
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: result[2])), sampleBytes2)
+  }
+
+  func testMaterializeFallsBackToPasteboardWhenSandboxFileUnreadable() throws {
+    let missingPath = "/Users/tester/Library/Containers/com.example.chat/Data/temp/missing.png"
+    let pb = makePasteboard()
+    defer { pb.releaseGlobally() }
+    pb.clearContents()
+    let png = try pngData()
+    XCTAssertTrue(pb.setData(png, forType: .png))
+
+    let now = Date(timeIntervalSince1970: 1_766_300_001.789)
+    let result = ComposerImages.materialize(
+      paths: [missingPath],
+      pasteboard: pb,
+      in: tmp,
+      home: "/Users/tester",
+      tempDir: "/nonexistent/temp",
+      now: now
+    )
+
+    XCTAssertEqual(result.count, 1)
+    XCTAssertTrue(result[0].hasPrefix(tmp + "/"))
+    XCTAssertEqual((result[0] as NSString).pathExtension, "png")
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: result[0])), png)
+
+    // 无剪贴板降级时回退保留原路径，不静默丢图
+    let withoutPb = ComposerImages.materialize(
+      paths: [missingPath],
+      pasteboard: nil,
+      in: tmp,
+      home: "/Users/tester",
+      tempDir: "/nonexistent/temp",
+      now: now
+    )
+    XCTAssertEqual(withoutPb, [missingPath])
+  }
 }
