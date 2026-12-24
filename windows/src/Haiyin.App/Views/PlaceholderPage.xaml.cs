@@ -14,9 +14,6 @@ internal sealed record PlaceholderInfo(string Title, string Glyph, string Descri
 
     public static readonly PlaceholderInfo Wechat = new(
         "微信流", "", "识别「文档\\微信流」里的聊天导出，按群名记住技能，同一聊天增量续聊。", "W06 接入");
-
-    public static readonly PlaceholderInfo Account = new(
-        "总持账号", "", "登录后与知量共用账号，并同步每日 Token 统计；不登录时海印完全离线运行。", "W02 接入");
 }
 
 public sealed partial class PlaceholderPage : Page

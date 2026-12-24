@@ -31,6 +31,8 @@ public sealed partial class MainWindow : Window
         ApplyAppearance(App.Services.Appearance);
         SetRightPaneOpen(App.Services.RightPaneOpen);
         RefreshSidebar();
+        App.Services.Account.Changed += (_, _) => RefreshAccount();
+        RefreshAccount();
 
         var error = App.Services.StartupError;
         StartupInfoBar.Title = "本地数据不可用";
@@ -67,6 +69,12 @@ public sealed partial class MainWindow : Window
         var online = WorkspaceGroups.TotalOnline(groups);
         TotalOnlineText.Text = string.Format(CultureInfo.CurrentCulture, "{0} 在线", online);
         TotalOnlinePill.Visibility = online > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RefreshAccount()
+    {
+        var account = App.Services.Account;
+        AccountButtonText.Text = account.IsSignedIn ? $"总持 · {account.Credential!.DisplayName}" : "总持账号（未登录）";
     }
 
     private void SizeAndCenter()
@@ -121,7 +129,7 @@ public sealed partial class MainWindow : Window
         Navigate(typeof(PlaceholderPage), PlaceholderInfo.Wechat);
 
     private void OnAccountClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(PlaceholderPage), PlaceholderInfo.Account);
+        Navigate(typeof(SettingsPage));
 
     private void OnSettingsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(SettingsPage));

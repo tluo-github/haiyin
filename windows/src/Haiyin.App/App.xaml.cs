@@ -22,5 +22,6 @@ public partial class App : Application
         _window = new MainWindow();
         _window.Closed += (_, _) => Services.Dispose();
         _window.Activate();
+        Services.Account.Start();
     }
 }

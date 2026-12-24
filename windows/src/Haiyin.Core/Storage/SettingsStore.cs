@@ -13,6 +13,12 @@ public static class SettingKeys
 {
     public const string Appearance = "appearance";
     public const string RightPaneOpen = "ui.right_pane_open";
+    /// <summary>总持服务地址（空则用默认线上地址）。</summary>
+    public const string ZongchiBaseUrl = "zongchi.base_url";
+    /// <summary>每日 Token 同步游标：已上报行的最大 updated_at。</summary>
+    public const string ZongchiSyncCursor = "zongchi.sync_cursor";
+    /// <summary>最近一次同步成功的时间。</summary>
+    public const string ZongchiLastSyncAt = "zongchi.last_sync_at";
 }
 
 /// <summary>简单键值设置（<c>settings</c> 表）。</summary>

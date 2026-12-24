@@ -1,4 +1,5 @@
 using Haiyin.Core;
+using Haiyin.Core.Auth;
 using Haiyin.Core.Models;
 using Haiyin.Core.Sidebar;
 using Haiyin.Core.Storage;
@@ -8,6 +9,8 @@ namespace Haiyin.App.Services;
 /// <summary>App 级共享服务：数据目录、数据库与各 Store。数据库打不开时 App 照常启动并提示原因。</summary>
 internal sealed class AppServices : IDisposable
 {
+    private static readonly HttpClient Http = CreateHttpClient();
+
     private AppServices(HaiyinPaths paths, HaiyinDb? db, string? startupError)
     {
         Paths = paths;
@@ -18,10 +21,14 @@ internal sealed class AppServices : IDisposable
             Settings = new SettingsStore(db);
             Workspaces = new WorkspaceStore(db);
             Sessions = new SessionStore(db);
+            DailyTokens = new DailyTokenStore(db);
         }
+        Account = new AccountService(Http, new DpapiTokenStore(paths), MachineIdentity.ForThisMachine(paths), Settings, DailyTokens);
     }
 
     public HaiyinPaths Paths { get; }
+    public DailyTokenStore? DailyTokens { get; }
+    public AccountService Account { get; }
     public HaiyinDb? Db { get; }
     public SettingsStore? Settings { get; }
     public WorkspaceStore? Workspaces { get; }
@@ -66,5 +73,17 @@ internal sealed class AppServices : IDisposable
         return WorkspaceGroups.Build(workspaces, Sessions.List());
     }
 
-    public void Dispose() => Db?.Dispose();
+    public void Dispose()
+    {
+        Account.Dispose();
+        Db?.Dispose();
+    }
+
+    /// <summary>只用于连总持（未登录时不会发请求）；走系统代理设置。</summary>
+    private static HttpClient CreateHttpClient()
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"Haiyin-Windows/{AppInfo.Version}");
+        return http;
+    }
 }

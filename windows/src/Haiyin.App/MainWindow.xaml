@@ -133,7 +133,7 @@
                     <Button Style="{StaticResource NavButtonStyle}" Click="OnAccountClick">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon Glyph="&#xE77B;" FontSize="14" />
-                            <TextBlock Text="总持账号（未登录）" />
+                            <TextBlock x:Name="AccountButtonText" Text="总持账号（未登录）" TextTrimming="CharacterEllipsis" MaxWidth="180" />
                         </StackPanel>
                     </Button>
                     <Button Style="{StaticResource NavButtonStyle}" Click="OnSettingsClick">
