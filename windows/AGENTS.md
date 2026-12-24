@@ -3,7 +3,7 @@
 站长是资深开发：全程中文、精简、照实汇报。先读总架构 `../docs/windows-plan.md`、总持对接契约 `../docs/zongchi-ai-gateway.md` 与任务单 `TODO.md`。
 
 ## 定位与红线
-- **订阅路线 + 小白无黑框壳**：WinUI 3 + C# / .NET 9 原生桌面端，本机通过 **Win32 ConPTY 后台无黑框托管**用户自己订阅的官方 **Claude Code / agy CLI**（跳过已停用的 Codex），平时不弹出黑框 Windows Terminal。
+- **订阅路线 + 小白无黑框壳**：WinUI 3 + C# / .NET 10 原生桌面端，本机通过 **Win32 ConPTY 后台无黑框托管**用户自己订阅的官方 **Claude Code / agy CLI**（跳过已停用的 Codex），平时不弹出黑框 Windows Terminal。
 - **凭据不出本机**：**绝不抽取、读取或中转**各家 AI CLI 的登录凭据与 OAuth token；总持登录令牌必须用 Windows DPAPI（`ProtectedData.Protect`）加密保存，绝不明文落盘或打印日志。
 - **AI CLI 零破坏配置**：不写 MCP、不覆盖各家原有设置；仅允许合并写入带 `# haiyin-hook` 标记的 hooks 条目与技能目录联接（Junction，`mklink /J`，无需管理员权限）。
 - **只读文件、不读屏幕**：状态只认 hooks 上报（`haiyin.exe hook`），对话内容与 token 统计只读各家本机 JSONL 会话文件；不解析终端 ANSI 屏幕内容来猜状态。
@@ -11,7 +11,7 @@
 - **不碰 Mac 代码**：只改 `windows/` 目录，不改动上层 `Sources/`、`Tests/`、`Package.swift`、`app/`；装新 NuGet 包先说明；不擅自 `git push`。
 
 ## 技术栈与工程结构
-- 解决方案：`windows/Haiyin.sln`（.NET 9，WinUI 3 / Windows App SDK 1.6+）
+- 解决方案：`windows/Haiyin.sln`（.NET 10，WinUI 3 / Windows App SDK 2.7+）
   - `src/Haiyin.Core`：SQLite WAL 存储、总持 PKCE 登录/DPAPI/`PUT /api/ingest/daily` 同步、Win32 ConPTY 无黑框托管、Hooks 状态读写、Claude/agy JSONL 解析、技能/卡片与 Junction 分发、微信流增量收件。
   - `src/Haiyin.Cli`（`haiyin.exe`）：轻量 CLI（`hook` / `inbox`）。
   - `src/Haiyin.App`：WinUI 3 原生桌面端（一键安装登录引导、对话工作台、技能与卡片、微信流收件、设置）。
@@ -22,5 +22,8 @@
 - 常用命令（在 `windows/` 下运行）：
   - `dotnet test tests/Haiyin.Core.Tests`（零错误零警告）
   - `dotnet build src/Haiyin.App -p:Platform=x64`（零错误零警告）
+- `Directory.Build.props` 开了 `TreatWarningsAsErrors`，警告即错误；NuGet 版本统一在 `Directory.Packages.props`。
+- 手动跑 App / CLI 自测时设 `HAIYIN_BASE_DIR=<临时目录>`（与 Mac 端同名），不要动真实的 `%USERPROFILE%\.haiyin`。
+- 国内网络：nuget.org 会把国内 IP 302 到镜像 `nuget.azure.cn`，直连很快、走代理很慢；.NET 在没有代理环境变量时会退回系统代理，所以有代理时要设 `NO_PROXY=api.nuget.org,nuget.azure.cn,.azure.cn`。
 - 双主题统一使用 WinUI `ThemeResource`，不写死黑白颜色值。
 - 严禁把任何真实邮箱或本机敏感路径写进代码或测试；做完一项任务更新 `windows/TODO.md` 并做本地提交。

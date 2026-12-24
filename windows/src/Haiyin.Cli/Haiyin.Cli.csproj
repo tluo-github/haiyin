@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(HaiyinTargetFramework)</TargetFramework>
+    <RootNamespace>Haiyin.Cli</RootNamespace>
+    <AssemblyName>haiyin</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Haiyin.Core\Haiyin.Core.csproj" />
+  </ItemGroup>
+
+</Project>

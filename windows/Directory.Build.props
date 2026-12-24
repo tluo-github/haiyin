@@ -1,0 +1,17 @@
+<Project>
+  <!-- 海印 Windows 版统一构建设置：.NET 10，可空引用、隐式 using、零警告 -->
+  <PropertyGroup>
+    <HaiyinTargetFramework>net10.0-windows10.0.19041.0</HaiyinTargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+    <Company>海印</Company>
+    <Product>海印</Product>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+</Project>

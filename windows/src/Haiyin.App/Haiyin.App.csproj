@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>$(HaiyinTargetFramework)</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>Haiyin.App</RootNamespace>
+    <AssemblyName>Haiyin</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\haiyin.ico</ApplicationIcon>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- 非打包桌面应用，Windows App SDK 运行时随 App 自带，用户无需另装 -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+  </PropertyGroup>
+
+  <!-- 未指定平台（如直接 dotnet build 解决方案）时按 x64 构建 -->
+  <PropertyGroup>
+    <HaiyinArch Condition="'$(Platform)' == 'ARM64'">arm64</HaiyinArch>
+    <HaiyinArch Condition="'$(HaiyinArch)' == ''">x64</HaiyinArch>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$(HaiyinArch)</RuntimeIdentifier>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Haiyin.Core\Haiyin.Core.csproj" />
+  </ItemGroup>
+
+</Project>
