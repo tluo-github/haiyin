@@ -6,6 +6,7 @@
 - **订阅路线 + 小白无黑框壳**：WinUI 3 + C# / .NET 10 原生桌面端，本机通过 **Win32 ConPTY 后台无黑框托管**用户自己订阅的官方 **Claude Code / agy CLI**（跳过已停用的 Codex），平时不弹出黑框 Windows Terminal。
 - **凭据不出本机**：**绝不抽取、读取或中转**各家 AI CLI 的登录凭据与 OAuth token；总持登录令牌必须用 Windows DPAPI（`ProtectedData.Protect`）加密保存，绝不明文落盘或打印日志。
 - **AI CLI 零破坏配置**：不写 MCP、不覆盖各家原有设置；仅允许合并写入带 `# haiyin-hook` 标记的 hooks 条目与技能目录联接（Junction，`mklink /J`，无需管理员权限）。
+  - **站长授权特例（2026-12-24，同 Mac「启动免信任弹窗」）**：海印托管启动 Claude Code 前，只把 `~/.claude.json` 里 `projects["<工作目录>"].hasTrustDialogAccepted` 置为 true，其他键值原样保留（`ClaudeWorkspaceTrust`）。原因：「Trust this folder?」默认选中「No, exit」，后台托管看不到画面会直接退出。
 - **只读文件、不读屏幕**：状态只认 hooks 上报（`haiyin.exe hook`），对话内容与 token 统计只读各家本机 JSONL 会话文件；不解析终端 ANSI 屏幕内容来猜状态。
 - **联网边界**：未登录总持账号时 App 100% 本地运行不联网；登录总持账号后仅连 `https://app.quotlet.com` 做账号校验与每日 Token 统计同步（只传项目短名，不传完整路径与聊天正文）。
 - **不碰 Mac 代码**：只改 `windows/` 目录，不改动上层 `Sources/`、`Tests/`、`Package.swift`、`app/`；装新 NuGet 包先说明；不擅自 `git push`。
@@ -25,5 +26,7 @@
 - `Directory.Build.props` 开了 `TreatWarningsAsErrors`，警告即错误；NuGet 版本统一在 `Directory.Packages.props`。
 - 手动跑 App / CLI 自测时设 `HAIYIN_BASE_DIR=<临时目录>`（与 Mac 端同名），不要动真实的 `%USERPROFILE%\.haiyin`。
 - 国内网络：nuget.org 会把国内 IP 302 到镜像 `nuget.azure.cn`，直连很快、走代理很慢；.NET 在没有代理环境变量时会退回系统代理，所以有代理时要设 `NO_PROXY=api.nuget.org,nuget.azure.cn,.azure.cn`。
+- 实测结论（Claude Code 2.1.358，Windows 11）：hook 命令由 **Git Bash** 执行，所以命令写成 `'C:/…/haiyin.exe' hook claude   # haiyin-hook`；新目录首启会弹信任框（见上方特例）；`claude auth status` 输出 JSON 可判登录。agy 本机未装，其 hooks 路径与行为沿用 Mac 端、尚未在 Windows 实测。
+- 托管会话不解析终端输出；排错时可用 `HostedSessionManager.RecentOutput` 看去掉控制序列后的最近输出。
 - 双主题统一使用 WinUI `ThemeResource`，不写死黑白颜色值。
 - 严禁把任何真实邮箱或本机敏感路径写进代码或测试；做完一项任务更新 `windows/TODO.md` 并做本地提交。

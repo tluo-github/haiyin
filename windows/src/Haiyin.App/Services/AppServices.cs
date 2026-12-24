@@ -1,39 +1,61 @@
 using Haiyin.Core;
 using Haiyin.Core.Auth;
+using Haiyin.Core.Hosting;
 using Haiyin.Core.Models;
+using Haiyin.Core.Setup;
 using Haiyin.Core.Sidebar;
 using Haiyin.Core.Storage;
+using Haiyin.Core.Transcripts;
 
 namespace Haiyin.App.Services;
 
-/// <summary>App 级共享服务：数据目录、数据库与各 Store。数据库打不开时 App 照常启动并提示原因。</summary>
+/// <summary>App 级共享服务：数据目录、数据库与各 Store、CLI 环境、托管会话。数据库打不开时 App 照常启动并提示原因。</summary>
 internal sealed class AppServices : IDisposable
 {
     private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly TimeSpan TokenIndexInterval = TimeSpan.FromMinutes(1);
+
+    private readonly Timer? _tokenTimer;
+    private int _indexing;
 
     private AppServices(HaiyinPaths paths, HaiyinDb? db, string? startupError)
     {
         Paths = paths;
         Db = db;
         StartupError = startupError;
+        UserProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        CliEnvironment = new CliEnvironmentService(UserProfile);
         if (db is not null)
         {
             Settings = new SettingsStore(db);
             Workspaces = new WorkspaceStore(db);
             Sessions = new SessionStore(db);
             DailyTokens = new DailyTokenStore(db);
+            Hosting = new HostedSessionManager(paths, Sessions, Workspaces, CurrentHostingEnvironment);
+            TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile);
+            _tokenTimer = new Timer(_ => IndexTokensInBackground(), null, TimeSpan.FromSeconds(5), TokenIndexInterval);
         }
         Account = new AccountService(Http, new DpapiTokenStore(paths), MachineIdentity.ForThisMachine(paths), Settings, DailyTokens);
     }
 
     public HaiyinPaths Paths { get; }
-    public DailyTokenStore? DailyTokens { get; }
-    public AccountService Account { get; }
+    public string UserProfile { get; }
     public HaiyinDb? Db { get; }
     public SettingsStore? Settings { get; }
     public WorkspaceStore? Workspaces { get; }
     public SessionStore? Sessions { get; }
+    public DailyTokenStore? DailyTokens { get; }
+    public AccountService Account { get; }
+    public CliEnvironmentService CliEnvironment { get; }
+    public HostedSessionManager? Hosting { get; }
+    public TokenUsageIndexer? TokenIndexer { get; }
     public string? StartupError { get; }
+
+    /// <summary>最近一次环境检测结果（未检测过为 null）。</summary>
+    public CliEnvironmentReport? LastEnvironment { get; private set; }
+
+    /// <summary>环境检测结果更新（可能在后台线程触发）。</summary>
+    public event EventHandler? EnvironmentChanged;
 
     public static AppServices Create()
     {
@@ -62,6 +84,20 @@ internal sealed class AppServices : IDisposable
         set => Settings?.SetBool(SettingKeys.RightPaneOpen, value);
     }
 
+    /// <summary>App 自带的 haiyin.exe 所在目录（编译 / 安装时放在 App 旁边的 cli\）。</summary>
+    public static string BundledCliDir => Path.Combine(AppContext.BaseDirectory, "cli");
+
+    /// <summary>把随 App 打包的 haiyin.exe 部署到数据目录的 bin\（hooks 固定调用这里）。</summary>
+    public CliDeployer.Result DeployCli() => CliDeployer.Deploy(BundledCliDir, Paths.Bin);
+
+    public async Task<CliEnvironmentReport> RefreshEnvironmentAsync()
+    {
+        var report = await CliEnvironment.CheckAsync().ConfigureAwait(false);
+        LastEnvironment = report;
+        EnvironmentChanged?.Invoke(this, EventArgs.Empty);
+        return report;
+    }
+
     /// <summary>左栏分组（隐藏工作区也要传进去，才能把它们的会话正确排除）。</summary>
     public IReadOnlyList<WorkspaceGroup> LoadSidebarGroups()
     {
@@ -73,8 +109,39 @@ internal sealed class AppServices : IDisposable
         return WorkspaceGroups.Build(workspaces, Sessions.List());
     }
 
+    /// <summary>后台扫一遍会话文件更新每日 token（同一时间只跑一次，出错不影响界面）。</summary>
+    public void IndexTokensInBackground()
+    {
+        if (TokenIndexer is null || Interlocked.Exchange(ref _indexing, 1) != 0)
+        {
+            return;
+        }
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                TokenIndexer.IndexChanged();
+            }
+#pragma warning disable CA1031 // 后台索引失败只跳过
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                System.Diagnostics.Debug.WriteLine($"token 索引失败：{ex.GetType().Name}");
+            }
+            finally
+            {
+                Volatile.Write(ref _indexing, 0);
+            }
+        });
+    }
+
+    private HostingEnvironment CurrentHostingEnvironment() =>
+        new(UserProfile, CliEnvironment.FindClaude(), CliEnvironment.FindAgy(), CliEnvironment.FindGitBash());
+
     public void Dispose()
     {
+        _tokenTimer?.Dispose();
+        Hosting?.Dispose();
         Account.Dispose();
         Db?.Dispose();
     }

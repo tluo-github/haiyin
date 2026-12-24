@@ -70,6 +70,8 @@ public sealed partial class SettingsPage : Page
             : "默认连接总持线上服务。只在本机联调时改成 http://127.0.0.1:端口；留空恢复默认。";
     }
 
+    private void OnOpenToolsClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(ToolsPage));
+
     private async void OnLoginClick(object sender, RoutedEventArgs e) => await Account.LoginAsync();
 
     private void OnCancelLoginClick(object sender, RoutedEventArgs e) => Account.CancelLogin();

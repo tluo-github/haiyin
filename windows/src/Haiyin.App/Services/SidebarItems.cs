@@ -32,13 +32,25 @@ public sealed class SidebarSessionItem
 {
     internal SidebarSessionItem(Session session)
     {
+        Id = session.Id;
         Title = string.IsNullOrWhiteSpace(session.Title) ? "新对话" : session.Title;
+        Detail = session.Status switch
+        {
+            SessionStatus.Working => "工作中",
+            SessionStatus.Waiting => "等你确认",
+            SessionStatus.Error => "出错了",
+            SessionStatus.Done => "已回复",
+            SessionStatus.Idle => "在线 · 空闲",
+            _ => "未运行",
+        };
         ToolLabel = session.Tool == SessionTool.Claude ? "Claude" : "agy";
         OnlineVisibility = session.IsOnline ? Visibility.Visible : Visibility.Collapsed;
         OfflineVisibility = session.IsOnline ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    public string Id { get; }
     public string Title { get; }
+    public string Detail { get; }
     public string ToolLabel { get; }
     public Visibility OnlineVisibility { get; }
     public Visibility OfflineVisibility { get; }

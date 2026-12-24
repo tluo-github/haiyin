@@ -23,5 +23,19 @@ public partial class App : Application
         _window.Closed += (_, _) => Services.Dispose();
         _window.Activate();
         Services.Account.Start();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Services.DeployCli();
+            }
+#pragma warning disable CA1031 // 部署失败不影响启动，下次再试
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                System.Diagnostics.Debug.WriteLine($"haiyin.exe 部署失败：{ex.GetType().Name}");
+            }
+            return Services.RefreshEnvironmentAsync();
+        });
     }
 }

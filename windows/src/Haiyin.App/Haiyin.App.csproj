@@ -35,6 +35,19 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Haiyin.Core\Haiyin.Core.csproj" />
+    <!-- haiyin.exe 随 App 一起打包到 cli\，启动时部署到 %USERPROFILE%\.haiyin\bin\ 供 hooks 调用 -->
+    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" SetPlatform="Platform=AnyCPU" />
   </ItemGroup>
+
+  <Target Name="CopyHaiyinCli" AfterTargets="Build">
+    <PropertyGroup>
+      <HaiyinCliOut>$(MSBuildThisFileDirectory)..\Haiyin.Cli\bin\$(Configuration)\$(HaiyinTargetFramework)\</HaiyinCliOut>
+    </PropertyGroup>
+    <ItemGroup>
+      <HaiyinCliFiles Include="$(HaiyinCliOut)**\*" />
+    </ItemGroup>
+    <Error Condition="'@(HaiyinCliFiles)' == ''" Text="没有找到 haiyin.exe 编译产物：$(HaiyinCliOut)" />
+    <Copy SourceFiles="@(HaiyinCliFiles)" DestinationFiles="@(HaiyinCliFiles->'$(OutDir)cli\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

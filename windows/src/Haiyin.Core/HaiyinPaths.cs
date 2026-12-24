@@ -36,6 +36,8 @@ public sealed class HaiyinPaths
 
     /// <summary>haiyin.exe 等随附可执行文件。</summary>
     public string Bin => Path.Combine(Root, "bin");
+    /// <summary>hooks 调用的 <c>haiyin.exe</c>（App 启动时部署到这里）。</summary>
+    public string CliExe => Path.Combine(Bin, "haiyin.exe");
     public string Hooks => Path.Combine(Root, "hooks");
     /// <summary>hooks 上报的会话状态。</summary>
     public string HooksState => Path.Combine(Hooks, "state");

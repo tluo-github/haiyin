@@ -85,6 +85,8 @@
                                         <ItemsControl ItemsSource="{x:Bind Sessions}">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate x:DataType="services:SidebarSessionItem">
+                                                    <Button Style="{StaticResource NavButtonStyle}" Padding="0" Tag="{x:Bind Id}"
+                                                            Click="OnSessionClick" ToolTipService.ToolTip="{x:Bind Detail}">
                                                     <Grid Padding="32,4,8,4" ColumnSpacing="8">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="Auto" />
@@ -103,6 +105,7 @@
                                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                                                    VerticalAlignment="Center" />
                                                     </Grid>
+                                                    </Button>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>

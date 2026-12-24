@@ -9,6 +9,25 @@
         <StackPanel Spacing="14" Padding="32,24,32,32" MaxWidth="720" HorizontalAlignment="Left">
             <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}" />
 
+            <TextBlock Text="权限与工具" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Claude Code / agy" />
+                        <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="检测、一键安装、官方登录，接入或移除状态 hooks。" />
+                    </StackPanel>
+                    <Button Grid.Column="1" VerticalAlignment="Center" Content="打开" Click="OnOpenToolsClick" />
+                </Grid>
+            </Border>
+
             <TextBlock Text="总持账号" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"

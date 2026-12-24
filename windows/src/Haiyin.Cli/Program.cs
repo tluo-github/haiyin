@@ -1,6 +1,7 @@
 ﻿using System.Reflection;
 using System.Text;
 using Haiyin.Core;
+using Haiyin.Core.Hooks;
 using Haiyin.Core.Models;
 
 namespace Haiyin.Cli;
@@ -19,6 +20,8 @@ internal static class Program
 
         用法：
           haiyin hook <claude|agy>   由 AI CLI 的 hooks 调用，从标准输入读取事件（不要手动运行）
+          haiyin hook install|uninstall|status [claude|agy]
+                                     接入 / 移除 / 查看带 # haiyin-hook 标记的 hooks 条目
           haiyin inbox [路径...]     微信流收件：把文件或文件夹交给海印
           haiyin paths               显示本机数据目录
           haiyin --version           显示版本
@@ -42,33 +45,97 @@ internal static class Program
         };
     }
 
-    /// <summary>
-    /// hooks 入口骨架：无论如何都以 0 退出、不往标准输出写东西，
-    /// 绝不能因为海印自身问题阻断或干扰用户的 AI CLI（Claude Code 把退出码 2 当作「阻止」）。
-    /// </summary>
     private static int Hook(string[] args)
+    {
+        var sub = args.Length == 0 ? "" : args[0].ToLowerInvariant();
+        if (SessionTools.TryParse(sub, out var tool))
+        {
+            return IngestQuietly(tool);
+        }
+        var tools = args.Skip(1).Where(a => !a.StartsWith('-')).ToList();
+        var selected = new List<SessionTool>();
+        foreach (var raw in tools)
+        {
+            if (!SessionTools.TryParse(raw, out var t))
+            {
+                Console.Error.WriteLine($"不支持的工具：{raw}（可选 claude / agy）");
+                return 1;
+            }
+            selected.Add(t);
+        }
+        if (selected.Count == 0)
+        {
+            selected.AddRange([SessionTool.Claude, SessionTool.Agy]);
+        }
+
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var cliPath = HaiyinPaths.Default.CliExe;
+        try
+        {
+            switch (sub)
+            {
+                case "install":
+                case "uninstall":
+                    foreach (var t in selected)
+                    {
+                        var path = HookInstaller.TargetPath(t, profile);
+                        var result = sub == "install" ? HookInstaller.Install(t, path, cliPath) : HookInstaller.Uninstall(t, path);
+                        var backup = result.BackedUp ? "（已备份 .haiyin-bak）" : "";
+                        Console.WriteLine($"  [{ActionText(result.Action)}] {t.ToWire()}：{path}{backup}");
+                    }
+                    return 0;
+                case "status":
+                    foreach (var t in selected)
+                    {
+                        var status = HookInstaller.Status(t, HookInstaller.TargetPath(t, profile));
+                        Console.WriteLine($"  {(status.Installed ? "✓ 已接入" : "✗ 未接入")} | {t.ToWire()} | {status.Path}{(status.HasBackup ? " · 有备份" : "")}");
+                    }
+                    return 0;
+                default:
+                    Console.Error.WriteLine("用法：haiyin hook <claude|agy>（供 hooks 调用）或 haiyin hook install|uninstall|status [claude|agy]");
+                    return 1;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            Console.Error.WriteLine($"hook {sub} 失败：{ex.Message}");
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// hooks 高频入口铁律：不联网、stdout/stderr 一字不吐、任何异常都以 0 退出，
+    /// 绝不阻断或干扰用户的 AI CLI（Claude Code 把退出码 2 当作「阻止」）。命令行多余参数一律忽略。
+    /// </summary>
+    private static int IngestQuietly(SessionTool tool)
     {
         try
         {
-            if (args.Length == 0 || !SessionTools.TryParse(args[0], out _))
-            {
-                Console.Error.WriteLine("haiyin hook：需要指定 claude 或 agy");
-                return 0;
-            }
-            if (Console.IsInputRedirected)
-            {
-                // W03：解析事件 JSON 并写入 hooks/state/。骨架阶段先读完丢弃，避免上游管道阻塞。
-                _ = Console.In.ReadToEnd();
-            }
+            using var stdin = Console.OpenStandardInput();
+            using var buffer = new MemoryStream();
+            stdin.CopyTo(buffer);
+            HookStore.Ingest(
+                HaiyinPaths.Default,
+                tool,
+                buffer.GetBuffer().AsSpan(0, (int)buffer.Length),
+                Environment.GetEnvironmentVariable(HookStore.PaneIdEnvironmentVariable),
+                DateTimeOffset.Now);
         }
 #pragma warning disable CA1031 // hooks 必须吞掉一切异常
-        catch (Exception ex)
+        catch (Exception)
 #pragma warning restore CA1031
         {
-            Console.Error.WriteLine($"haiyin hook：{ex.Message}");
         }
         return 0;
     }
+
+    private static string ActionText(HookAction action) => action switch
+    {
+        HookAction.Installed => "已接入",
+        HookAction.Updated => "已更新",
+        HookAction.Removed => "已移除",
+        _ => "无变化",
+    };
 
     private static int Inbox(string[] args)
     {

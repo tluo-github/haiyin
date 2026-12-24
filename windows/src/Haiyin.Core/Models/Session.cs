@@ -38,13 +38,15 @@ public static class SessionTools
         TryParse(value, out var tool) ? tool : throw new FormatException($"未知的 CLI 工具：{value}");
 }
 
-/// <summary>会话状态（由 hooks 上报驱动，W03 细化）。除 <see cref="Offline"/> 外都算在线。</summary>
+/// <summary>会话状态（只由 hooks 上报与托管进程存活驱动）。除 <see cref="Offline"/> 外都算在线。</summary>
 public static class SessionStatus
 {
     public const string Offline = "offline";
     public const string Idle = "idle";
     public const string Working = "working";
     public const string Waiting = "waiting";
+    public const string Done = "done";
+    public const string Error = "error";
 
     public static bool IsOnline(string? status) =>
         !string.IsNullOrWhiteSpace(status) && !string.Equals(status, Offline, StringComparison.OrdinalIgnoreCase);

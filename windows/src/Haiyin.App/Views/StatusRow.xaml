@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Haiyin.App.Views.StatusRow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid ColumnSpacing="10">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="20" />
+            <ColumnDefinition Width="110" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <FontIcon x:Name="OkIcon" Glyph="&#xE73E;" FontSize="14" Foreground="{ThemeResource SystemFillColorSuccessBrush}" />
+        <FontIcon x:Name="BadIcon" Glyph="&#xE711;" FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed" />
+        <FontIcon x:Name="UnknownIcon" Glyph="&#xE9CE;" FontSize="14" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Visibility="Collapsed" />
+        <TextBlock x:Name="LabelText" Grid.Column="1" />
+        <TextBlock x:Name="DetailText" Grid.Column="2" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+    </Grid>
+</UserControl>

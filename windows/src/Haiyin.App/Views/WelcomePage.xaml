@@ -26,6 +26,12 @@
                 </StackPanel>
             </Button>
         </StackPanel>
+        <InfoBar x:Name="SetupBar" Margin="0,18,0,0" Severity="Informational" IsClosable="False" IsOpen="False"
+                 Title="还差几步就能开始对话" Message="一键安装并登录 Claude Code 或 agy、接入状态 hooks，全程不用敲命令。">
+            <InfoBar.ActionButton>
+                <Button Content="去设置" Click="OnSetupClick" />
+            </InfoBar.ActionButton>
+        </InfoBar>
         <TextBlock Text="数据只存在这台电脑上 · 未登录总持账号时完全不联网"
                    HorizontalAlignment="Center" Margin="0,28,0,0"
                    Style="{StaticResource CaptionTextBlockStyle}"

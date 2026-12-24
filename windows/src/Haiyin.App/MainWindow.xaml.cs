@@ -33,6 +33,15 @@ public sealed partial class MainWindow : Window
         RefreshSidebar();
         App.Services.Account.Changed += (_, _) => RefreshAccount();
         RefreshAccount();
+        if (App.Services.Hosting is { } hosting)
+        {
+            // 托管会话状态在后台线程变化，切回 UI 线程刷新左栏；会话刚回复完顺手更新 token 统计。
+            hosting.SessionChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                RefreshSidebar();
+                App.Services.IndexTokensInBackground();
+            });
+        }
 
         var error = App.Services.StartupError;
         StartupInfoBar.Title = "本地数据不可用";
@@ -119,8 +128,17 @@ public sealed partial class MainWindow : Window
         ContentFrame.Navigate(page, parameter, new SuppressNavigationTransitionInfo());
     }
 
-    private void OnNewChatClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(PlaceholderPage), PlaceholderInfo.NewChat);
+    internal void OpenNewChat() => Navigate(typeof(NewChatPage));
+
+    private void OnNewChatClick(object sender, RoutedEventArgs e) => OpenNewChat();
+
+    private void OnSessionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string id })
+        {
+            ContentFrame.Navigate(typeof(ChatPage), id, new SuppressNavigationTransitionInfo());
+        }
+    }
 
     private void OnSkillsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(PlaceholderPage), PlaceholderInfo.Skills);

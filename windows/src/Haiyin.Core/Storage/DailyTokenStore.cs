@@ -53,6 +53,50 @@ public sealed class DailyTokenStore(HaiyinDb db, TimeProvider? clock = null)
         return saved;
     }
 
+    /// <summary>
+    /// 用一个会话文件重新算出的全部行替换它在库里的行：数值没变的行不动（不刷新 updated_at，避免重复上报），
+    /// 变了或新增的行写入，库里多出来的行删除。返回写入 + 删除的行数。
+    /// </summary>
+    public int ReplaceForFile(string sessionFile, IReadOnlyCollection<DailyTokenUsage> rows)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionFile);
+        ArgumentNullException.ThrowIfNull(rows);
+        var existing = ListForFile(sessionFile).ToDictionary(r => (r.Day, r.Model));
+        var changed = 0;
+        var keep = new HashSet<(string Day, string Model)>();
+        foreach (var row in rows.Select(r => r with { SessionFile = sessionFile }))
+        {
+            keep.Add((row.Day, row.Model));
+            if (existing.TryGetValue((row.Day, row.Model), out var old) && SameValues(old, row))
+            {
+                continue;
+            }
+            Upsert(row);
+            changed++;
+        }
+        using var connection = _db.OpenConnection();
+        foreach (var stale in existing.Keys.Where(k => !keep.Contains(k)))
+        {
+            changed += connection.Execute(
+                "DELETE FROM session_daily_tokens WHERE session_file = $file AND day = $day AND model = $model;",
+                ("$file", sessionFile), ("$day", stale.Day), ("$model", stale.Model));
+        }
+        return changed;
+    }
+
+    public IReadOnlyList<DailyTokenUsage> ListForFile(string sessionFile)
+    {
+        using var connection = _db.OpenConnection();
+        using var command = connection.Command(
+            $"SELECT {Columns} FROM session_daily_tokens WHERE session_file = $file ORDER BY day, model;",
+            ("$file", sessionFile));
+        return ReadAll(command);
+    }
+
+    private static bool SameValues(DailyTokenUsage a, DailyTokenUsage b) =>
+        a.Project == b.Project && a.Source == b.Source && a.TokensIn == b.TokensIn && a.TokensOut == b.TokensOut &&
+        a.TokensCacheRead == b.TokensCacheRead && a.TokensCacheWrite == b.TokensCacheWrite && a.Requests == b.Requests;
+
     /// <summary>游标之后（不含）更新过的行，按更新时间升序；游标为空返回全部。</summary>
     public IReadOnlyList<DailyTokenUsage> ListUpdatedAfter(DateTimeOffset? cursor)
     {

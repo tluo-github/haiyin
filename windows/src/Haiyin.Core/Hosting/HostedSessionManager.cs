@@ -1,0 +1,372 @@
+using Haiyin.Core.Hooks;
+using Haiyin.Core.Models;
+using Haiyin.Core.Pty;
+using Haiyin.Core.Setup;
+using Haiyin.Core.Storage;
+
+namespace Haiyin.Core.Hosting;
+
+/// <summary>托管会话启动所需的环境（由 App 检测后注入，便于单测替换）。</summary>
+public sealed record HostingEnvironment(string UserProfile, string? ClaudePath, string? AgyPath, string? GitBashPath);
+
+/// <summary>
+/// 海印托管会话：用 ConPTY 在后台无黑框跑官方 CLI，把 hook 上报的状态写回 <c>sessions</c> 表。
+/// <list type="bullet">
+/// <item>状态只认 hooks（<c>HAIYIN_PANE_ID</c> = 海印会话 id），进程退出记为离线；</item>
+/// <item>消息经伪终端括号粘贴投递；首条消息等 SessionStart hook 就绪后再发，发后没见 UserPromptSubmit 就补一次回车；</item>
+/// <item>海印退出时所有 Job Object 关闭，CLI 进程树一并回收。</item>
+/// </list>
+/// 事件在后台线程触发，界面需自行切回 UI 线程。
+/// </summary>
+public sealed class HostedSessionManager : IDisposable
+{
+    private sealed class Hosted(Session session, ConPtySession pty, double startedEpoch)
+    {
+        public Session Session { get; set; } = session;
+        public ConPtySession Pty { get; } = pty;
+        public double StartedEpoch { get; } = startedEpoch;
+        public double LastHookEpoch { get; set; }
+    }
+
+    private readonly HaiyinPaths _paths;
+    private readonly SessionStore _sessions;
+    private readonly WorkspaceStore _workspaces;
+    private readonly TimeProvider _clock;
+    private readonly Dictionary<string, Hosted> _hosted = new(StringComparer.Ordinal);
+    private readonly Lock _gate = new();
+    private readonly FileSystemWatcher? _watcher;
+    private readonly Timer _poll;
+    private int _disposed;
+
+    public HostedSessionManager(HaiyinPaths paths, SessionStore sessions, WorkspaceStore workspaces, Func<HostingEnvironment> environment, TimeProvider? clock = null)
+    {
+        _paths = paths ?? throw new ArgumentNullException(nameof(paths));
+        _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
+        _workspaces = workspaces ?? throw new ArgumentNullException(nameof(workspaces));
+        Environment = environment ?? throw new ArgumentNullException(nameof(environment));
+        _clock = clock ?? TimeProvider.System;
+
+        MarkOrphansOffline();
+        Directory.CreateDirectory(_paths.HooksState);
+        try
+        {
+            _watcher = new FileSystemWatcher(_paths.HooksState, "*.json") { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName };
+            _watcher.Changed += (_, _) => PollHooks();
+            _watcher.Created += (_, _) => PollHooks();
+            _watcher.Renamed += (_, _) => PollHooks();
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or PlatformNotSupportedException)
+        {
+            _watcher = null;
+        }
+        // 文件监视偶尔丢事件，再加一个慢速轮询兜底。
+        _poll = new Timer(_ => PollHooks(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    }
+
+    public Func<HostingEnvironment> Environment { get; }
+
+    /// <summary>某个会话的状态、标题或进程存活变了（参数为海印会话 id）。</summary>
+    public event EventHandler<string>? SessionChanged;
+
+    public bool IsRunning(string sessionId)
+    {
+        lock (_gate)
+        {
+            return _hosted.TryGetValue(sessionId, out var h) && !h.Pty.HasExited;
+        }
+    }
+
+    /// <summary>新建会话：确保工作区、（Claude）写目录信任、后台启动 CLI；有开场消息则就绪后投递。</summary>
+    public Session StartNew(SessionTool tool, string cwd, string? firstMessage)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(cwd);
+        if (!Directory.Exists(cwd))
+        {
+            throw new DirectoryNotFoundException($"目录不存在：{cwd}");
+        }
+        var fullCwd = Path.GetFullPath(cwd);
+        var workspace = _workspaces.GetByPath(fullCwd) ?? _workspaces.Upsert(new Workspace
+        {
+            Id = Workspace.NewId(),
+            Name = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullCwd)) is { Length: > 0 } name ? name : fullCwd,
+            Path = fullCwd,
+        });
+
+        var session = _sessions.Upsert(new Session
+        {
+            Id = Session.NewId(),
+            Title = TitleFrom(firstMessage),
+            Tool = tool,
+            WorkspaceId = workspace.Id,
+            Cwd = fullCwd,
+            CliSessionId = tool == SessionTool.Claude ? Guid.NewGuid().ToString() : null,
+            Status = SessionStatus.Idle,
+        });
+        try
+        {
+            Launch(session, resume: false, firstMessage);
+        }
+        catch
+        {
+            _sessions.UpdateStatus(session.Id, SessionStatus.Offline);
+            throw;
+        }
+        return _sessions.Get(session.Id) ?? session;
+    }
+
+    /// <summary>发消息；会话没在跑就先恢复（Claude --resume / agy --conversation）再投递。</summary>
+    public void Send(string sessionId, string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        Hosted? hosted;
+        lock (_gate)
+        {
+            _hosted.TryGetValue(sessionId, out hosted);
+        }
+        if (hosted is not null && !hosted.Pty.HasExited)
+        {
+            hosted.Pty.SendPaste(text);
+            if (string.IsNullOrWhiteSpace(hosted.Session.Title))
+            {
+                hosted.Session = _sessions.Upsert(hosted.Session with { Title = TitleFrom(text) });
+                Raise(sessionId);
+            }
+            return;
+        }
+        var session = _sessions.Get(sessionId) ?? throw new InvalidOperationException("会话不存在");
+        if (string.IsNullOrWhiteSpace(session.Title))
+        {
+            session = _sessions.Upsert(session with { Title = TitleFrom(text) });
+        }
+        Launch(session, resume: !string.IsNullOrWhiteSpace(session.CliSessionId), text);
+    }
+
+    /// <summary>按 Esc：打断当前生成。</summary>
+    public void Interrupt(string sessionId) => WithRunning(sessionId, h => h.Pty.SendEscape());
+
+    /// <summary>结束会话进程（可之后再恢复）。</summary>
+    public void Stop(string sessionId)
+    {
+        Hosted? hosted;
+        lock (_gate)
+        {
+            _hosted.Remove(sessionId, out hosted);
+        }
+        hosted?.Pty.Dispose();
+        _sessions.UpdateStatus(sessionId, SessionStatus.Offline);
+        Raise(sessionId);
+    }
+
+    /// <summary>最近一段终端输出（去掉控制序列），仅供排错。</summary>
+    public string RecentOutput(string sessionId)
+    {
+        lock (_gate)
+        {
+            return _hosted.TryGetValue(sessionId, out var h) ? h.Pty.RecentOutputText() : "";
+        }
+    }
+
+    /// <summary>读 hook 快照，把属于托管会话的最新状态写回会话表。</summary>
+    public void PollHooks()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+        List<Hosted> hosted;
+        lock (_gate)
+        {
+            hosted = _hosted.Values.ToList();
+        }
+        if (hosted.Count == 0)
+        {
+            return;
+        }
+        var records = HookStore.LoadStates(_paths);
+        foreach (var h in hosted)
+        {
+            var latest = HookStore.LatestForPane(records, h.Session.Id);
+            if (latest is null || latest.UpdatedAtEpoch <= h.LastHookEpoch || latest.UpdatedAtEpoch < h.StartedEpoch - 2 || h.Pty.HasExited)
+            {
+                continue;
+            }
+            h.LastHookEpoch = latest.UpdatedAtEpoch;
+            var current = _sessions.Get(h.Session.Id);
+            if (current is null)
+            {
+                continue;
+            }
+            var updated = current with
+            {
+                Status = latest.State.ToSessionStatus(),
+                CliSessionId = latest.SessionId,
+                TranscriptPath = latest.TranscriptPath ?? current.TranscriptPath,
+                Title = string.IsNullOrWhiteSpace(current.Title) ? TitleFrom(latest.LastPrompt) : current.Title,
+            };
+            if (updated != current)
+            {
+                h.Session = _sessions.Upsert(updated);
+                Raise(h.Session.Id);
+            }
+        }
+    }
+
+    private void Launch(Session session, bool resume, string? firstMessage)
+    {
+        var env = Environment();
+        LaunchPlan plan;
+        if (session.Tool == SessionTool.Claude)
+        {
+            var claude = env.ClaudePath ?? throw new InvalidOperationException("没有找到 Claude Code，请先在「设置 → 权限与工具」里安装。");
+            // 站长授权特例：只写 projects[目录].hasTrustDialogAccepted = true，否则后台托管会卡在信任确认。
+            ClaudeWorkspaceTrust.EnsureTrusted(ClaudeWorkspaceTrust.ConfigPath(env.UserProfile), session.Cwd);
+            plan = LaunchPlanner.Claude(claude, session.Id, session.CliSessionId ?? Guid.NewGuid().ToString(), resume, env.GitBashPath);
+        }
+        else
+        {
+            var agy = env.AgyPath ?? throw new InvalidOperationException("没有找到 agy，请先在「设置 → 权限与工具」里安装。");
+            plan = LaunchPlanner.Agy(agy, session.Id, resume ? session.CliSessionId : null);
+        }
+
+        var startedEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
+        var pty = ConPtySession.Start(new ConPtyStartInfo
+        {
+            FileName = plan.FileName,
+            Arguments = plan.Arguments,
+            WorkingDirectory = session.Cwd,
+            Environment = plan.Environment,
+        });
+        var hosted = new Hosted(session, pty, startedEpoch);
+        lock (_gate)
+        {
+            if (_hosted.Remove(session.Id, out var old))
+            {
+                old.Pty.Dispose();
+            }
+            _hosted[session.Id] = hosted;
+        }
+        _sessions.UpdateStatus(session.Id, SessionStatus.Idle);
+        _ = pty.Exited.ContinueWith(_ => OnExited(hosted), TaskScheduler.Default);
+        Raise(session.Id);
+
+        if (!string.IsNullOrWhiteSpace(firstMessage))
+        {
+            _ = DeliverWhenReadyAsync(hosted, firstMessage);
+        }
+    }
+
+    /// <summary>等会话就绪（SessionStart hook）再投递；投递后没见到提交就补一次回车。</summary>
+    private async Task DeliverWhenReadyAsync(Hosted hosted, string text)
+    {
+        try
+        {
+            var ready = await WaitForHookAsync(hosted, hosted.StartedEpoch - 1, r => true, TimeSpan.FromSeconds(45)).ConfigureAwait(false);
+            if (hosted.Pty.HasExited)
+            {
+                return;
+            }
+            // 就绪事件到达后输入框还要一点时间渲染。agy 没收到 hook 时多等一会儿。
+            await Task.Delay(ready ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            var sentEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
+            hosted.Pty.SendPaste(text);
+            var submitted = await WaitForHookAsync(hosted, sentEpoch - 0.5,
+                r => r.Event is "UserPromptSubmit" or "PreInvocation" or "PreToolUse" or "Stop", TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            if (!submitted && !hosted.Pty.HasExited)
+            {
+                hosted.Pty.Write("\r");
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // 会话已结束。
+        }
+    }
+
+    private async Task<bool> WaitForHookAsync(Hosted hosted, double afterEpoch, Func<HookStateRecord, bool> match, TimeSpan timeout)
+    {
+        var deadline = _clock.GetUtcNow() + timeout;
+        while (_clock.GetUtcNow() < deadline && !hosted.Pty.HasExited && Volatile.Read(ref _disposed) == 0)
+        {
+            var hit = HookStore.LoadStates(_paths)
+                .Where(r => r.PaneId == hosted.Session.Id && r.UpdatedAtEpoch >= afterEpoch)
+                .Any(match);
+            if (hit)
+            {
+                return true;
+            }
+            await Task.Delay(200).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    private void OnExited(Hosted hosted)
+    {
+        bool current;
+        lock (_gate)
+        {
+            current = _hosted.TryGetValue(hosted.Session.Id, out var h) && ReferenceEquals(h, hosted);
+            if (current)
+            {
+                _hosted.Remove(hosted.Session.Id);
+            }
+        }
+        if (current && Volatile.Read(ref _disposed) == 0)
+        {
+            _sessions.UpdateStatus(hosted.Session.Id, SessionStatus.Offline);
+            hosted.Pty.Dispose();
+            Raise(hosted.Session.Id);
+        }
+    }
+
+    /// <summary>上次海印退出时 CLI 已被 Job Object 回收，残留的在线状态一律改为离线。</summary>
+    private void MarkOrphansOffline()
+    {
+        foreach (var s in _sessions.List().Where(s => s.IsOnline))
+        {
+            _sessions.UpdateStatus(s.Id, SessionStatus.Offline);
+        }
+    }
+
+    private void WithRunning(string sessionId, Action<Hosted> action)
+    {
+        Hosted? hosted;
+        lock (_gate)
+        {
+            _hosted.TryGetValue(sessionId, out hosted);
+        }
+        if (hosted is not null && !hosted.Pty.HasExited)
+        {
+            action(hosted);
+        }
+    }
+
+    internal static string TitleFrom(string? text)
+    {
+        var flat = ConPtySession.OneLine(text ?? "").Trim();
+        return flat.Length <= 30 ? flat : string.Concat(flat.AsSpan(0, 30), "…");
+    }
+
+    private void Raise(string sessionId) => SessionChanged?.Invoke(this, sessionId);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+        _poll.Dispose();
+        _watcher?.Dispose();
+        List<Hosted> all;
+        lock (_gate)
+        {
+            all = _hosted.Values.ToList();
+            _hosted.Clear();
+        }
+        foreach (var h in all)
+        {
+            h.Pty.Dispose();
+            _sessions.UpdateStatus(h.Session.Id, SessionStatus.Offline);
+        }
+    }
+}
