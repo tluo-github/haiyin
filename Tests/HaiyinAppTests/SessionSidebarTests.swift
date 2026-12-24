@@ -273,13 +273,13 @@ final class SessionSidebarTests: XCTestCase {
     XCTAssertEqual(waiting?.color, AgentState.waiting.color)
     XCTAssertEqual(waiting?.isPulsing, false)
 
-    // 有在跑会话：文案「N 在线」，橙色脉冲
+    // 有在跑会话：文案「N 在线」，统一绿色并保留脉冲
     let workingOnline = ProjectActivityBadge.make(
       errorCount: 0, waitingCount: 0, workingCount: 2, doneCount: 1, onlineCount: 4
     )
     XCTAssertEqual(workingOnline, ProjectActivityBadge(kind: .online(hasWorking: true, hasDone: true), count: 4))
     XCTAssertEqual(workingOnline?.text, "4 在线")
-    XCTAssertEqual(workingOnline?.color, AgentState.working.color)
+    XCTAssertEqual(workingOnline?.color, AgentState.done.color)
     XCTAssertEqual(workingOnline?.isPulsing, true)
 
     // 无在跑、有 done：文案仍为「N 在线」，绿色静点（不随单轮结束消失）
@@ -291,13 +291,13 @@ final class SessionSidebarTests: XCTestCase {
     XCTAssertEqual(doneOnline?.color, AgentState.done.color)
     XCTAssertEqual(doneOnline?.isPulsing, false)
 
-    // 纯 idle 在线：文案仍为「N 在线」，次要灰静点
+    // 纯 idle 在线：文案仍为「N 在线」，统一绿色静点
     let idleOnline = ProjectActivityBadge.make(
       errorCount: 0, waitingCount: 0, workingCount: 0, onlineCount: 2
     )
     XCTAssertEqual(idleOnline, ProjectActivityBadge(kind: .online(hasWorking: false, hasDone: false), count: 2))
     XCTAssertEqual(idleOnline?.text, "2 在线")
-    XCTAssertEqual(idleOnline?.color, .secondary)
+    XCTAssertEqual(idleOnline?.color, AgentState.done.color)
     XCTAssertEqual(idleOnline?.isPulsing, false)
 
     // 无在线会话返回 nil
