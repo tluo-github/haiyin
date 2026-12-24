@@ -6,5 +6,5 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T211 | 会话页接入 agy `ask_question`（兼容 Claude `AskUserQuestion`）询问卡片与海印内点选作答（方案 B） | agy | 进行中 |
 | T212 | 左栏强化多项目并行「在跑」视觉层次（脉冲、明暗分层、活跃胶囊）与顶部战时筛选 | agy | 进行中 |
+| T213 | 总持（zongchi）AI 网关（Anthropic + Gemini 转发、daily_tokens 同步、Admin 额度后台） | agy | 进行中 |
