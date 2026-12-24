@@ -71,7 +71,12 @@ public enum TabManager {
     try ITermBridge.rename(sessionId: pane.sessionId, title: title)
   }
 
-  public static func close(_ query: String, force: Bool, forget: Bool) throws -> [String] {
+  public static func close(
+    _ query: String,
+    force: Bool,
+    forget: Bool,
+    allowBrain: Bool = false
+  ) throws -> [String] {
     let snapshot = try Snapshot()
     let pane = try snapshot.resolve(query)
     let termination = try ProcessScanner.tabTermination(for: pane)
@@ -90,7 +95,7 @@ public enum TabManager {
         isProtectedBrain(member, paneSessionId: pane.sessionId, paneMember: directMember,
                          tool: tool, cwd: cwd, liveIds: liveIds)
       }
-      try validateClose(ownsPane: ownsPane, brain: brain, state: .idle, force: force)
+      try validateClose(ownsPane: ownsPane, brain: brain, state: .idle, force: force, allowBrain: allowBrain)
     }
 
     try checkProtection()
@@ -183,9 +188,20 @@ public enum TabManager {
       && WorktreeManager.normalize(member.path) == WorktreeManager.normalize(cwd)
   }
 
-  static func validateClose(ownsPane: Bool, brain: Bool, state: SessionState, force: Bool) throws {
+  static func validateClose(
+    ownsPane: Bool,
+    brain: Bool,
+    state: SessionState,
+    force: Bool,
+    allowBrain: Bool = false
+  ) throws {
     if ownsPane { throw HaiyinError.invalidArgument("不能关闭当前命令所在分屏，--force 也不允许") }
-    if brain { throw HaiyinError.invalidArgument("不能关闭大脑分屏，--force 也不允许") }
+    if brain && !(allowBrain && force) {
+      if allowBrain {
+        throw HaiyinError.invalidArgument("关闭大脑分屏需要确认后强制关闭")
+      }
+      throw HaiyinError.invalidArgument("不能关闭大脑分屏，--force 也不允许")
+    }
     // error（报错/额度用尽）与 done/idle/off 一样允许正常关闭，仅 working/waiting 需要 --force
     if !force && (state == .working || state == .waiting) {
       throw HaiyinError.invalidArgument("目标 AI 当前是 \(state.rawValue)，确认后可加 --force 关闭")

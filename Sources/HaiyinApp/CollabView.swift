@@ -330,6 +330,30 @@ struct CollabLiveView: View {
     } message: {
       Text(deleteError ?? "")
     }
+    .alert(
+      collab.pendingSessionClose?.title ?? "关闭会话（关终端）",
+      isPresented: Binding(
+        get: { collab.pendingSessionClose != nil },
+        set: { if !$0 { collab.pendingSessionClose = nil } }
+      ),
+      presenting: collab.pendingSessionClose
+    ) { _ in
+      Button("确认关闭", role: .destructive) { collab.confirmPendingSessionClose() }
+      Button("取消", role: .cancel) {}
+    } message: { pending in
+      Text(pending.message)
+    }
+    .alert(
+      "关闭会话失败",
+      isPresented: Binding(
+        get: { collab.closeSessionError != nil },
+        set: { if !$0 { collab.closeSessionError = nil } }
+      )
+    ) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(collab.closeSessionError ?? "")
+    }
     // 时间线「到 AI 讨论里看」：先选中项目群，定位消息交给群聊自己做
     .onChange(of: desk.pendingChatJump, initial: true) { _, _ in openPendingChat() }
     .onChange(of: chats.version) { _, _ in openPendingChat() }
@@ -1453,6 +1477,7 @@ private struct AgentListRow: View {
   var row: AgentRow
   @State private var configStore = ConfigStore.shared
   @State private var hover = false
+  @State private var closeHover = false
   @AppStorage("sessionInspectorVisible") private var inspectorOpen = true
 
   private var multiCollab: Bool { configStore.config.multiAgentCollab }
@@ -1621,7 +1646,7 @@ private struct AgentListRow: View {
 
         Spacer(minLength: 4)
 
-        statusDot
+        trailingStatusOrClose
           .layoutPriority(2)
       }
       .padding(.horizontal, 8)
@@ -1643,7 +1668,10 @@ private struct AgentListRow: View {
     }
     .buttonStyle(.plain)
     .help(rowHelp(profile: profile))
-    .onHover { hover = $0 }
+    .onHover { on in
+      hover = on
+      if !on { closeHover = false }
+    }
     .contextMenu {
       Button(action: toggleCard) {
         Label(cardOpen ? "收起成员信息卡" : "看成员信息卡", systemImage: "person.text.rectangle")
@@ -1690,12 +1718,52 @@ private struct AgentListRow: View {
       if !row.path.isEmpty {
         Button { Terminal.open(row.path) } label: { Label("在访达打开目录", systemImage: "folder") }
       }
-      if row.canRemoveFromList {
+      if SessionClosePolicy.canClose(row) {
+        Divider()
+        Button(role: .destructive) {
+          collab.requestCloseOnlineSession(row)
+        } label: {
+          Label("关闭会话（关终端）", systemImage: "xmark.circle")
+        }
+        .disabled(collab.isClosingSession(row))
+      } else if row.canRemoveFromList {
         Divider()
         Button(role: .destructive) { collab.removeOffline(row) } label: {
           Label("从列表移除", systemImage: "trash")
         }
       }
+    }
+  }
+
+  /// 右侧状态区：关闭中显示迷你转圈；在线行悬停切换为快捷关闭 × 按钮；其余显示状态圆点
+  @ViewBuilder
+  private var trailingStatusOrClose: some View {
+    if collab.isClosingSession(row) {
+      ProgressView()
+        .controlSize(.mini)
+        .scaleEffect(0.75)
+        .frame(width: 18, height: 18)
+        .help("正在关闭会话…")
+    } else if hover && SessionClosePolicy.canClose(row) {
+      Button {
+        collab.requestCloseOnlineSession(row)
+      } label: {
+        Image(systemName: "xmark")
+          .font(.system(size: 8.5, weight: .bold))
+          .foregroundStyle(closeHover ? .primary : .secondary)
+          .frame(width: 18, height: 18)
+          .background(
+            Circle()
+              .fill(closeHover ? DS.hoverFill : Color.clear)
+          )
+          .contentShape(Circle())
+      }
+      .buttonStyle(.plain)
+      .onHover { closeHover = $0 }
+      .help("关闭会话（关终端）")
+    } else if row.state != .missing {
+      statusDot
+        .frame(width: 18, height: 18)
     }
   }
 
@@ -2355,6 +2423,16 @@ struct AgentDetail: View {
           Terminal.open(AgentPaths.base)
         } label: {
           Label("打开 ~/.haiyin", systemImage: "folder")
+        }
+
+        if SessionClosePolicy.canClose(row) {
+          Divider()
+          Button(role: .destructive) {
+            collab.requestCloseOnlineSession(row)
+          } label: {
+            Label("关闭会话（关终端）", systemImage: "xmark.circle")
+          }
+          .disabled(collab.isClosingSession(row))
         }
       } label: {
         Image(systemName: "ellipsis")
