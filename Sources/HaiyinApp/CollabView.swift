@@ -59,6 +59,106 @@ struct CollabView: View {
   }
 }
 
+/// 左栏顶部状态栏「战时筛选」状态（仅会话内局部生效，不持久化）
+enum SidebarActivityFilter: String, Equatable, Hashable {
+  case all
+  case working
+  case waiting
+  case error
+
+  var targetState: AgentState? {
+    switch self {
+    case .all: nil
+    case .working: .working
+    case .waiting: .waiting
+    case .error: .error
+    }
+  }
+
+  var title: String {
+    switch self {
+    case .all: "全部"
+    case .working: "在跑"
+    case .waiting: "等回复"
+    case .error: "出错"
+    }
+  }
+
+  var tint: Color {
+    switch self {
+    case .all: .accentColor
+    case .working: AgentState.working.color
+    case .waiting: AgentState.waiting.color
+    case .error: AgentState.error.color
+    }
+  }
+}
+
+/// 工作区标题行右侧的常驻活跃胶囊摘要（按 error > waiting > working 优先级计算）
+struct ProjectActivityBadge: Equatable {
+  enum Kind: Equatable {
+    case error
+    case waiting
+    case working
+  }
+
+  var kind: Kind
+  var count: Int
+
+  var text: String {
+    switch kind {
+    case .error: "\(count) 出错"
+    case .waiting: "\(count) 等回复"
+    case .working: "\(count) 在跑"
+    }
+  }
+
+  var color: Color {
+    switch kind {
+    case .error: AgentState.error.color
+    case .waiting: AgentState.waiting.color
+    case .working: AgentState.working.color
+    }
+  }
+
+  var isPulsing: Bool {
+    kind == .working
+  }
+
+  static func make(errorCount: Int, waitingCount: Int, workingCount: Int) -> ProjectActivityBadge? {
+    if errorCount > 0 {
+      return ProjectActivityBadge(kind: .error, count: errorCount)
+    }
+    if waitingCount > 0 {
+      return ProjectActivityBadge(kind: .waiting, count: waitingCount)
+    }
+    if workingCount > 0 {
+      return ProjectActivityBadge(kind: .working, count: workingCount)
+    }
+    return nil
+  }
+
+  /// 仅当完全没有在线会话（onlineCount == 0）时压淡退为背景；有 done / idle 在线会话不压淡
+  static func isQuietWorkspace(onlineCount: Int) -> Bool {
+    onlineCount <= 0
+  }
+}
+
+extension CollabView {
+  /// 按战时筛选条件过滤工作区列表：严格保持 projects 原有固定顺序，不重排。
+  static func filterSidebarProjects(
+    _ projects: [String],
+    groups: [String: [AgentRow]],
+    filter: SidebarActivityFilter
+  ) -> [String] {
+    guard let target = filter.targetState else { return projects }
+    return projects.filter { project in
+      guard let rows = groups[project] else { return false }
+      return rows.contains { $0.state == target }
+    }
+  }
+}
+
 /// 传给新建 AI CLI 弹窗的初始上下文
 struct NewAgentContext: Identifiable {
   let id = UUID()
@@ -107,6 +207,8 @@ struct CollabLiveView: View {
   @Environment(Haiyin.self) private var desk
   @State private var configStore = ConfigStore.shared
   @State private var pages = SessionPages()
+  /// 顶部状态栏可点击「战时筛选」（局部状态，不持久化，默认看全部工作区）
+  @State private var activityFilter: SidebarActivityFilter = .all
   @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
   /// 左栏底部「归档群 (N)」折叠开关（默认折叠）
   @State private var archivedChatsExpanded = false
@@ -182,6 +284,7 @@ struct CollabLiveView: View {
     }
     // 每 10 秒读一次本地额度文件（只读，不联网）
     .task { await LiveQuota.shared.loop() }
+    .task { await previewSidebarHookLoop() }
     .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
       syncPreviewState()
     }
@@ -234,6 +337,25 @@ struct CollabLiveView: View {
     let next = UserDefaults.standard.bool(forKey: "previewArchivedExpanded")
     if archivedChatsExpanded != next {
       archivedChatsExpanded = next
+    }
+  }
+
+  /// 隔离截图自测专用：仅在设置了 HAIYIN_PREVIEW_CMD_FILE 时监听 s-filter=<all|working|waiting|error>，平时零开销
+  private func previewSidebarHookLoop() async {
+    guard let file = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !file.isEmpty else { return }
+    var last = ""
+    while !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(250))
+      guard let raw = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+      let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cmd.isEmpty, cmd != last else { continue }
+      last = cmd
+      for opt in cmd.split(separator: ":").map(String.init) where opt.hasPrefix("s-filter=") {
+        let value = String(opt.dropFirst(9))
+        if let parsed = SidebarActivityFilter(rawValue: value) {
+          activityFilter = parsed
+        }
+      }
     }
   }
 
@@ -329,7 +451,7 @@ struct CollabLiveView: View {
             }
 
             let groups = Dictionary(grouping: orderedRows, by: \.project)
-            let projects = Self.projectOrder(
+            let allProjects = Self.projectOrder(
               Self.sidebarVisibleProjects(
                 active: collab.projects.filter { groups[$0] != nil },
                 remembered: configStore.config.sidebarProjects,
@@ -338,8 +460,37 @@ struct CollabLiveView: View {
               manual: configStore.config.sidebarOrder,
               displayName: { configStore.config.projectLabel($0) }
             )
-            workspaceSectionHeader(currentSidebar: Set(projects))
-            if projects.isEmpty {
+            let isFiltered = activityFilter != .all
+            let projects = CollabView.filterSidebarProjects(allProjects, groups: groups, filter: activityFilter)
+            workspaceSectionHeader(currentSidebar: Set(allProjects))
+            if isFiltered && projects.isEmpty {
+              VStack(spacing: 8) {
+                Text("当前没有「\(activityFilter.title)」中的工作区")
+                  .font(.system(size: 12))
+                  .foregroundStyle(.secondary)
+                Button {
+                  withAnimation(.easeInOut(duration: 0.16)) { activityFilter = .all }
+                } label: {
+                  Text("返回全部工作区")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                      Capsule()
+                        .fill(Color.accentColor.opacity(0.1))
+                    )
+                    .overlay(
+                      Capsule()
+                        .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+              }
+              .frame(maxWidth: .infinity)
+              .padding(.vertical, 14)
+              .padding(.horizontal, 8)
+            } else if allProjects.isEmpty {
               Button {
                 addWorkspaceFolder()
               } label: {
@@ -368,16 +519,25 @@ struct CollabLiveView: View {
             } else {
               VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(projects.enumerated()), id: \.element) { idx, p in
-                  projectSection(p, members: groups[p] ?? [], focused: false, order: projects, index: idx)
+                  projectSection(
+                    p,
+                    members: groups[p] ?? [],
+                    focused: false,
+                    order: isFiltered ? [] : projects,
+                    index: idx
+                  )
                 }
               }
             }
 
-            if !miscRows.isEmpty {
+            let filteredMiscRows = activityFilter.targetState.map { target in
+              miscRows.filter { $0.state == target }
+            } ?? miscRows
+            if !filteredMiscRows.isEmpty {
               if !projects.isEmpty || !brains.isEmpty {
                 Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
               }
-              flatGroup(title: "其他会话", subtitle: nil, icon: "terminal", iconColor: .secondary, members: miscRows)
+              flatGroup(title: "其他会话", subtitle: nil, icon: "terminal", iconColor: .secondary, members: filteredMiscRows)
             }
 
             if !archivedChatList.isEmpty {
@@ -391,6 +551,15 @@ struct CollabLiveView: View {
       }
     }
     .background(DS.listBg)
+  }
+
+  private func toggleActivityFilter(_ target: SidebarActivityFilter) {
+    withAnimation(.easeInOut(duration: 0.16)) {
+      if collab.focusedProject != nil {
+        collab.focusProject(nil)
+      }
+      activityFilter = (activityFilter == target) ? .all : target
+    }
   }
 
   private func summaryHeader(_ rows: [AgentRow]) -> some View {
@@ -407,7 +576,12 @@ struct CollabLiveView: View {
       default: break
       }
     }
-    return HStack(spacing: 8) {
+    let showErrorChip = errorCount > 0 || activityFilter == .error
+    let showWorkingChip = workingCount > 0 || activityFilter == .working
+    let showWaitingChip = waitingCount > 0 || activityFilter == .waiting
+    let hasAnyIndicator = showErrorChip || showWorkingChip || showWaitingChip || doneCount > 0
+
+    return HStack(spacing: 6) {
       if collab.focusedProject != nil {
         Button {
           withAnimation(.easeInOut(duration: 0.16)) { collab.focusProject(nil) }
@@ -422,47 +596,69 @@ struct CollabLiveView: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .help("返回全部工作区列表")
 
         Rectangle().fill(DS.divider).frame(width: 1, height: 12)
       }
 
-      if errorCount > 0 {
-        HStack(spacing: 4) {
-          Circle().fill(AgentState.error.color).frame(width: 6, height: 6)
-          Text("\(errorCount) 个出错").font(.caption.weight(.semibold)).foregroundStyle(AgentState.error.color)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 5) {
+          if showErrorChip {
+            SidebarFilterChip(
+              label: "\(errorCount) 个出错",
+              color: AgentState.error.color,
+              active: activityFilter == .error,
+              pulsing: false
+            ) {
+              toggleActivityFilter(.error)
+            }
+          }
+          if showWorkingChip {
+            SidebarFilterChip(
+              label: "\(workingCount) 在跑",
+              color: AgentState.working.color,
+              active: activityFilter == .working,
+              pulsing: workingCount > 0
+            ) {
+              toggleActivityFilter(.working)
+            }
+          }
+          if showWaitingChip {
+            SidebarFilterChip(
+              label: "\(waitingCount) 等回复",
+              color: AgentState.waiting.color,
+              active: activityFilter == .waiting,
+              pulsing: false
+            ) {
+              toggleActivityFilter(.waiting)
+            }
+          }
+          if doneCount > 0 {
+            HStack(spacing: 4) {
+              Circle().fill(AgentState.done.color).frame(width: 5.5, height: 5.5)
+              Text("\(doneCount) 刚完成")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(AgentState.done.color)
+            }
+            .padding(.horizontal, 2)
+            .fixedSize()
+          }
+          if !hasAnyIndicator {
+            Text(rows.isEmpty ? "无活动标签" : "idle")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
         }
+        .padding(.vertical, 1)
       }
-      if workingCount > 0 {
-        HStack(spacing: 4) {
-          Circle().fill(AgentState.working.color).frame(width: 6, height: 6)
-          Text("\(workingCount) 在跑").font(.caption.weight(.medium)).foregroundStyle(AgentState.working.color)
-        }
-      }
-      if waitingCount > 0 {
-        HStack(spacing: 4) {
-          Circle().fill(AgentState.waiting.color).frame(width: 6, height: 6)
-          Text("\(waitingCount) 等回复").font(.caption.weight(.medium)).foregroundStyle(AgentState.waiting.color)
-        }
-      }
-      if doneCount > 0 {
-        HStack(spacing: 4) {
-          Circle().fill(AgentState.done.color).frame(width: 6, height: 6)
-          Text("\(doneCount) 刚完成").font(.caption.weight(.medium)).foregroundStyle(AgentState.done.color)
-        }
-      }
-      if errorCount == 0 && workingCount == 0 && waitingCount == 0 && doneCount == 0 {
-        Text(rows.isEmpty ? "无活动标签" : "idle")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-
-      Spacer()
+      .frame(maxWidth: .infinity, alignment: .leading)
 
       if let t = collab.lastRefresh {
         Text(t.formatted(date: .omitted, time: .shortened))
           .font(.caption2.monospacedDigit())
           .foregroundStyle(.tertiary)
+          .fixedSize()
           .help("读于 \(t.formatted(date: .omitted, time: .standard)) · 窗口开着每 5 秒刷新")
       }
 
@@ -503,6 +699,12 @@ struct CollabLiveView: View {
     let working = online.filter { $0.state == .working }.count
     let waiting = online.filter { $0.state == .waiting }.count
     let done = online.filter { $0.state == .done }.count
+    let activityBadge = ProjectActivityBadge.make(
+      errorCount: errored,
+      waitingCount: waiting,
+      workingCount: working
+    )
+    let isQuiet = ProjectActivityBadge.isQuietWorkspace(onlineCount: online.count)
     let countText = working > 0 ? "\(working)/\(ms.count)" : "\(ms.count)"
     let dir = collab.projectDirectory(for: project)
     let collapsed = !focused && collab.collapsedProjects.contains(project)
@@ -517,7 +719,9 @@ struct CollabLiveView: View {
         countText: countText,
         offlineCount: ms.filter { $0.state == .missing && $0.conf != nil }.count,
         hasWorking: working > 0,
-        badgeDotColor: errored > 0 ? AgentState.error.color : (waiting > 0 ? AgentState.waiting.color : (done > 0 ? AgentState.done.color : nil)),
+        activityBadge: activityBadge,
+        isQuiet: isQuiet,
+        hasDoneDot: activityBadge == nil && done > 0,
         collapsed: collapsed,
         focused: focused,
         canMoveUp: canMoveUp,
@@ -631,15 +835,37 @@ struct CollabLiveView: View {
       .padding(.bottom, 1)
   }
 
-  /// 左栏「工作区」标题行：右侧直接提供 + 入口（选新文件夹，或把已配置但暂未显示的工作区放回左栏）
+  /// 左栏「工作区」标题行：右侧直接提供 + 入口（选新文件夹，或把已配置但暂未显示的工作区放回左栏）；
+  /// 战时筛选激活时显示「仅看在跑/等回复/出错 · 显示全部」轻提示。
   @ViewBuilder
   private func workspaceSectionHeader(currentSidebar: Set<String>) -> some View {
     let availableExisting = configStore.config.workspaces.filter { !currentSidebar.contains($0.name) }
-    HStack(spacing: 6) {
+    HStack(spacing: 5) {
       Text("工作区")
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.tertiary)
-      Spacer()
+        .fixedSize()
+      if activityFilter != .all {
+        Text("仅看\(activityFilter.title)")
+          .font(.system(size: 10.5, weight: .medium))
+          .foregroundStyle(activityFilter.tint)
+          .lineLimit(1)
+        Text("·")
+          .font(.system(size: 10.5))
+          .foregroundStyle(.tertiary)
+        Button {
+          withAnimation(.easeInOut(duration: 0.16)) { activityFilter = .all }
+        } label: {
+          Text("显示全部")
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(Color.accentColor)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("还原显示全部工作区")
+      }
+      Spacer(minLength: 4)
       if availableExisting.isEmpty {
         Button {
           addWorkspaceFolder()
@@ -865,6 +1091,110 @@ struct CollabLiveView: View {
   }
 }
 
+/// 轻量脉冲状态点：仅在 pulsing == true（working / waiting / 活跃胶囊）时启用柔和呼吸光晕动画；
+/// 视图消失或状态退出活跃态时立刻停动画，避免后台空转拉高 CPU。
+private struct PulsingStatusDot: View {
+  var color: Color
+  var pulsing: Bool
+  var size: CGFloat = 7
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var expanding = false
+
+  var body: some View {
+    ZStack {
+      if pulsing {
+        // 常驻柔和内光晕，保证任意瞬间（含减弱动态或静态画面）都与静止圆点区分清晰
+        Circle()
+          .fill(color.opacity(0.28))
+          .frame(width: size + 5.5, height: size + 5.5)
+        if !reduceMotion {
+          Circle()
+            .fill(color.opacity(expanding ? 0.0 : 0.45))
+            .frame(width: size, height: size)
+            .scaleEffect(expanding ? 2.3 : 1.0)
+        }
+      }
+      Circle()
+        .fill(color)
+        .frame(width: size, height: size)
+    }
+    .frame(width: size + 6, height: size + 6)
+    .onAppear {
+      syncAnimation(pulsing && !reduceMotion)
+    }
+    .onChange(of: pulsing) { _, next in
+      syncAnimation(next && !reduceMotion)
+    }
+    .onChange(of: reduceMotion) { _, reduced in
+      syncAnimation(pulsing && !reduced)
+    }
+    .onDisappear {
+      stopAnimation()
+    }
+  }
+
+  private func syncAnimation(_ active: Bool) {
+    if active {
+      stopAnimation()
+      withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) {
+        expanding = true
+      }
+    } else {
+      stopAnimation()
+    }
+  }
+
+  private func stopAnimation() {
+    var tx = Transaction()
+    tx.disablesAnimations = true
+    withTransaction(tx) {
+      expanding = false
+    }
+  }
+}
+
+/// 顶部状态栏可点击战时筛选胶囊（点击只看对应状态工作区，再点还原）
+private struct SidebarFilterChip: View {
+  var label: String
+  var color: Color
+  var active: Bool
+  var pulsing: Bool
+  var action: () -> Void
+  @State private var hover = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 4) {
+        if pulsing {
+          PulsingStatusDot(color: color, pulsing: true, size: 5.5)
+        } else {
+          Circle()
+            .fill(color)
+            .frame(width: 5.5, height: 5.5)
+        }
+        Text(label)
+          .font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
+          .foregroundStyle(color)
+      }
+      .padding(.horizontal, 6.5)
+      .padding(.vertical, 2.5)
+      .background(
+        Capsule()
+          .fill(color.opacity(active ? 0.17 : (hover ? 0.13 : 0.08)))
+      )
+      .overlay(
+        Capsule()
+          .strokeBorder(color.opacity(active ? 0.50 : (hover ? 0.28 : 0.16)), lineWidth: active ? 1 : 0.6)
+      )
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .fixedSize()
+    .onHover { hover = $0 }
+    .help(active ? "正在筛选「\(label)」 · 再次点击显示全部工作区" : "点击只看「\(label)」的工作区")
+  }
+}
+
 /// 工作区分组头：点击展开/收起；点右侧 + 居中弹出「新建 AI 会话」面板（选 AI+账号 → 设角色 → 回车即开）
 private struct ProjectHeaderRow: View {
   @Environment(Collab.self) private var collab
@@ -875,7 +1205,9 @@ private struct ProjectHeaderRow: View {
   var countText: String
   var offlineCount: Int
   var hasWorking: Bool
-  var badgeDotColor: Color?
+  var activityBadge: ProjectActivityBadge?
+  var isQuiet: Bool
+  var hasDoneDot: Bool
   var collapsed: Bool
   var focused: Bool
   var canMoveUp: Bool = false
@@ -891,6 +1223,9 @@ private struct ProjectHeaderRow: View {
   @State private var hover = false
   @State private var editingNote = false
   @State private var noteDraft = ""
+
+  /// 静止工作区非 hover 时压淡退为背景，hover 时恢复亮度
+  private var dimmed: Bool { isQuiet && !hover && !focused }
 
   /// 已配置工作区在 config.workspaces 里的下标（未配置的分组不能写描述）
   private var workspaceIndex: Int? {
@@ -932,35 +1267,38 @@ private struct ProjectHeaderRow: View {
         if !focused { onToggleCollapse() }
       } label: {
         HStack(alignment: .center, spacing: 0) {
-          // 12-14 站长定：图标和颜色跟群聊里同一个项目一致，名字轻一档，只当分组标题
+          // 12-14 站长定：图标和颜色跟群聊里同一个项目一致；活跃工作区加粗，无在线会话的静止工作区压淡退为背景
           HStack(spacing: 3) {
             Image(systemName: collapsed ? "chevron.right" : "chevron.down")
               .font(.system(size: 8, weight: .bold))
               .foregroundStyle(.tertiary)
               .frame(width: 12, height: 24)
-              .opacity(focused ? 0 : 1)
+              .opacity(focused ? 0 : (dimmed ? 0.55 : 1))
             Image(systemName: visual.symbol)
               .font(.system(size: 12, weight: .medium))
               .foregroundStyle(visual.tint)
               .frame(width: 18, height: 24)
+              .opacity(dimmed ? 0.55 : 1)
           }
           .padding(.leading, 2)
 
           HStack(alignment: .center, spacing: 5) {
             Text(ProjectLabel.text(project))
-              .font(.system(size: 12.5, weight: .medium))
-              .foregroundStyle(.primary)
+              .font(.system(size: 12.5, weight: activityBadge != nil ? .semibold : .medium))
+              .foregroundStyle(dimmed ? .secondary : .primary)
               .lineLimit(1)
-              .fixedSize(horizontal: true, vertical: false)
-            if hasWorking || badgeDotColor != nil {
+              .truncationMode(.tail)
+              .layoutPriority(1)
+            if hasDoneDot {
               Circle()
-                .fill(hasWorking ? AgentState.working.color : (badgeDotColor ?? .clear))
+                .fill(AgentState.done.color)
                 .frame(width: 5, height: 5)
             }
             if let desc = inlineNote {
               Text(desc)
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
+                .opacity(dimmed ? 0.72 : 1)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .padding(.leading, 2)
@@ -975,8 +1313,28 @@ private struct ProjectHeaderRow: View {
       .disabled(focused)
       .help(note ?? (focused ? pathText : (collapsed ? "展开 \(project)" : "收起 \(project)")))
 
-      // 右侧：独立进入单项目按钮 + 状态计数 + + 按钮
+      // 右侧：非 hover 时展示常驻紧凑活跃胶囊；hover 时切换为进入/计数/+ 按钮，互不挤压
       HStack(spacing: 4) {
+        if !hover, let badge = activityBadge {
+          HStack(spacing: 3.5) {
+            if badge.isPulsing {
+              PulsingStatusDot(color: badge.color, pulsing: true, size: 5)
+            } else {
+              Circle()
+                .fill(badge.color)
+                .frame(width: 5, height: 5)
+            }
+            Text(badge.text)
+              .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+              .foregroundStyle(badge.color)
+          }
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(Capsule().fill(badge.color.opacity(0.13)))
+          .overlay(Capsule().strokeBorder(badge.color.opacity(0.24), lineWidth: 0.6))
+          .fixedSize()
+        }
+
         if !focused && hover {
           Button(action: onFocus) {
             Image(systemName: "arrow.right.circle")
@@ -1179,6 +1537,18 @@ private struct AgentListRow: View {
     return lines.isEmpty ? row.title : lines.joined(separator: "\n")
   }
 
+  private var isActiveHighlight: Bool {
+    row.state == .working || row.state == .waiting
+  }
+
+  private var rowBackgroundFill: Color {
+    if selected { return DS.selectedFill }
+    if isActiveHighlight {
+      return row.state.color.opacity(hover ? 0.11 : 0.06)
+    }
+    return hover ? DS.hoverFill : Color.clear
+  }
+
   var body: some View {
     let profile = collab.accountProfile(for: row)
     let visual = MemberVisual.forAgentRow(row, multiCollab: multiCollab)
@@ -1232,8 +1602,16 @@ private struct AgentListRow: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .fill(selected ? DS.selectedFill : (hover ? DS.hoverFill : Color.clear))
+          .fill(rowBackgroundFill)
       )
+      .overlay(alignment: .leading) {
+        if isActiveHighlight && !selected {
+          Capsule()
+            .fill(row.state.color.opacity(0.85))
+            .frame(width: 2, height: 16)
+            .padding(.leading, 2)
+        }
+      }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -1294,24 +1672,25 @@ private struct AgentListRow: View {
     }
   }
 
-  /// 右侧状态圆点：离线不显示，其余状态用对应色圆点
+  /// 右侧状态圆点：working / waiting 使用轻量脉冲光晕点，其余在线状态为静止圆点，离线不显示
   @ViewBuilder
   private var statusDot: some View {
     switch row.state {
     case .error:
-      Circle().fill(AgentState.error.color).frame(width: 7, height: 7)
+      PulsingStatusDot(color: AgentState.error.color, pulsing: false, size: 7)
     case .working:
-      Circle().fill(AgentState.working.color).frame(width: 7, height: 7)
+      PulsingStatusDot(color: AgentState.working.color, pulsing: true, size: 7)
     case .waiting:
-      Circle().fill(AgentState.waiting.color).frame(width: 7, height: 7)
+      PulsingStatusDot(color: AgentState.waiting.color, pulsing: true, size: 7)
     case .done:
-      Circle().fill(AgentState.done.color).frame(width: 7, height: 7)
+      PulsingStatusDot(color: AgentState.done.color, pulsing: false, size: 7)
     case .missing:
       EmptyView()
     case .idle, .unknown:
       Circle()
         .fill(row.unrecognized ? Color.gray.opacity(0.75) : Color.secondary.opacity(0.45))
         .frame(width: 6.5, height: 6.5)
+        .frame(width: 13, height: 13)
     }
   }
 }
