@@ -3,6 +3,7 @@
 供 `~/Code/zongchi/cloud`（Cloudflare Workers + Hono + D1）与 `~/Code/haiyin/windows`（海印 Windows 版）双端对齐。两端据此并行开发，Windows 端可先用本地 Mock 联调，后端上线后无缝切换。
 
 - 线上基地址：`https://app.quotlet.com`（本地开发可配置覆盖，如 `http://127.0.0.1:8787`）
+- 账号体系：**知量（Quotlet）与海印共用同一套总持账号系统，完全互通**（同一用户登录、共用额度/套餐与 `daily_tokens` 用量统计，在知量各端可直接查看海印 Windows 端的每日 token 消耗）。
 - 鉴权方式：沿用总持现有设备 Bearer Token（`Authorization: Bearer <token>`），由 `requireAuth` 中间件校验。
 
 ---
@@ -30,11 +31,12 @@
      "code_verifier": "<code_verifier>",
      "lang": "zh",
      "device": {
-       "name": "DESKTOP-XXXX",
-       "machine_id": "<稳定的本机唯一标识，如 SHA256(MachineGuid)>"
+       "name": "海印 · DESKTOP-XXXX",
+       "machine_id": "haiyin:<SHA256(MachineGuid)前32位>"
      }
    }
    ```
+   > **同机防互踢要点**：`zongchi/cloud/src/auth.ts` 按 `(user_id, kind, machine_id)` 复用并吊销旧 token（允许正则 `^[\w:-]{8,128}$`）。海印 Windows 端 `machine_id` 必须带 `haiyin:` 前缀，确保同一台 Windows 电脑同时登录知量与海印（同一总持账号）时互不顶号。
    响应 `200`：
    ```json
    {
