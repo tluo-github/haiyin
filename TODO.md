@@ -6,4 +6,3 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T213 | 总持（zongchi）AI 网关（Anthropic + Gemini 转发、daily_tokens 同步、Admin 额度后台） | agy | 待合并 |
