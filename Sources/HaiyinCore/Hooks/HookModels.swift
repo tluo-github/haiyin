@@ -391,7 +391,18 @@ public enum HookParser {
       lastPrompt = truncate(cleanPrompt, maxChars: maxPromptLength)
       detail = lastPrompt
 
-    case "PreToolUse", "PostToolUse":
+    case "PreToolUse":
+      if tool == .claude && toolName == "AskUserQuestion" {
+        state = .waiting
+        let firstQ = extractFirstQuestionTitle(from: toolInput) ?? "等待回答询问"
+        waitingDetail = truncate(firstQ, maxChars: maxDetailLength)
+        detail = waitingDetail
+      } else {
+        state = .working
+        detail = truncate(toolDetail, maxChars: maxDetailLength)
+      }
+
+    case "PostToolUse":
       state = .working
       detail = truncate(toolDetail, maxChars: maxDetailLength)
 
@@ -535,6 +546,7 @@ public enum HookParser {
 
     let state: SessionState
     var detail: String? = nil
+    var waitingDetail: String? = nil
     var errorDetail: String? = nil
     var lastReply: String? = nil
     var sessionSource: String? = nil
@@ -548,7 +560,18 @@ public enum HookParser {
       state = .working
       detail = truncate(toolDetail ?? lastPrompt, maxChars: maxDetailLength)
 
-    case "PreToolUse", "PostToolUse":
+    case "PreToolUse":
+      if toolName == "ask_question" {
+        state = .waiting
+        let firstQ = extractFirstQuestionTitle(from: toolArgs) ?? "等待回答询问"
+        waitingDetail = truncate(firstQ, maxChars: maxDetailLength)
+        detail = waitingDetail
+      } else {
+        state = .working
+        detail = truncate(toolDetail, maxChars: maxDetailLength)
+      }
+
+    case "PostToolUse":
       state = .working
       detail = truncate(toolDetail, maxChars: maxDetailLength)
 
@@ -583,7 +606,7 @@ public enum HookParser {
       event: event,
       state: state,
       detail: detail,
-      waitingDetail: nil,
+      waitingDetail: waitingDetail,
       errorDetail: errorDetail,
       lastReply: lastReply,
       lastPrompt: event == "SessionStart" ? nil : lastPrompt,
@@ -722,6 +745,38 @@ public enum HookParser {
     if let str = raw as? String, let data = str.data(using: .utf8),
        let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
       return dict
+    }
+    return nil
+  }
+
+  /// 从 ask_question / AskUserQuestion 参数中提取第一个问题的标题（压平换行，未命中返回 nil）
+  private static func extractFirstQuestionTitle(from args: [String: Any]?) -> String? {
+    guard let args else { return nil }
+    var list = args["questions"] as? [Any]
+    if list == nil, let rawStr = args["questions"] as? String,
+       let data = rawStr.data(using: .utf8),
+       let decoded = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+      list = decoded
+    }
+    guard let questions = list, !questions.isEmpty else { return nil }
+    for entry in questions {
+      let candidate: String?
+      if let dict = entry as? [String: Any] {
+        candidate = nonEmpty(dict["question"] as? String)
+          ?? nonEmpty(dict["title"] as? String)
+          ?? nonEmpty(dict["header"] as? String)
+      } else if let str = entry as? String {
+        candidate = nonEmpty(str)
+      } else {
+        candidate = nil
+      }
+      if let candidate {
+        let singleLine = candidate
+          .replacingOccurrences(of: "\r\n", with: " ")
+          .replacingOccurrences(of: "\n", with: " ")
+          .replacingOccurrences(of: "\r", with: " ")
+        if let clean = nonEmpty(singleLine) { return clean }
+      }
     }
     return nil
   }

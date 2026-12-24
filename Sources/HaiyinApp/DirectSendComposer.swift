@@ -14,16 +14,36 @@ enum DirectSendRunner {
   static var binary: String { Clix.binary ?? Paths.home + "/.haiyin/bin/haiyin" }
 
   /// 后台跑 `haiyin send`，不卡主线程
-  static func send(memberId: String, text: String, force: Bool = false, dropQueuedSeq: UInt64? = nil) async -> Outcome {
+  static func send(
+    memberId: String,
+    text: String,
+    force: Bool = false,
+    dropQueuedSeq: UInt64? = nil,
+    cancelPrompt: Bool = false
+  ) async -> Outcome {
     await withCheckedContinuation { cont in
       DispatchQueue.global(qos: .userInitiated).async {
-        cont.resume(returning: runSync(memberId: memberId, text: text, force: force, dropQueuedSeq: dropQueuedSeq))
+        cont.resume(returning: runSync(
+          memberId: memberId,
+          text: text,
+          force: force,
+          dropQueuedSeq: dropQueuedSeq,
+          cancelPrompt: cancelPrompt
+        ))
       }
     }
   }
 
-  static func arguments(memberId: String, force: Bool, dropQueuedSeq: UInt64?) -> [String] {
+  static func arguments(
+    memberId: String,
+    force: Bool = false,
+    dropQueuedSeq: UInt64? = nil,
+    cancelPrompt: Bool = false
+  ) -> [String] {
     var args = ["send", memberId, "-", "--json"]
+    if cancelPrompt {
+      args.append("--cancel-prompt")
+    }
     if force {
       args.append("--now")
       if let dropQueuedSeq { args += ["--drop-queued", String(dropQueuedSeq)] }
@@ -31,10 +51,16 @@ enum DirectSendRunner {
     return args
   }
 
-  static func runSync(memberId: String, text: String, force: Bool = false, dropQueuedSeq: UInt64? = nil) -> Outcome {
+  static func runSync(
+    memberId: String,
+    text: String,
+    force: Bool = false,
+    dropQueuedSeq: UInt64? = nil,
+    cancelPrompt: Bool = false
+  ) -> Outcome {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: binary)
-    p.arguments = arguments(memberId: memberId, force: force, dropQueuedSeq: dropQueuedSeq)
+    p.arguments = arguments(memberId: memberId, force: force, dropQueuedSeq: dropQueuedSeq, cancelPrompt: cancelPrompt)
     let inPipe = Pipe()
     let outPipe = Pipe()
     let errPipe = Pipe()

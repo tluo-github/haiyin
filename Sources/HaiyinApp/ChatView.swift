@@ -260,10 +260,18 @@ struct ChatView: View {
     }
   }
 
+  /// 是否处于活跃未解决的 AI 询问态（row.state == .waiting 且最新一条询问尚未回答）
+  private var hasActiveQuestion: Bool {
+    guard row.state == .waiting else { return false }
+    guard let latest = items.last(where: { $0.role == .question }) else { return false }
+    return latest.questionPrompt?.isResolved == false
+  }
+
   /// 底部输入区：步骤清单条（如有）+ 运行中「正在」条（working 时）+ 输入框与状态行
   @ViewBuilder
   private var composerDock: some View {
     let hasSteps = ChatStepsStrip.shouldShow(steps)
+    let activeQuestion = hasActiveQuestion
     if hasSteps, let steps {
       ChatStepsStrip(plan: steps)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -273,7 +281,7 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
-    if row.state == .working {
+    if row.state == .working && !activeQuestion {
       let workingActivity = ToolStep.workingActivity(from: items)
       WorkingNowBar(
         activity: workingActivity,
@@ -291,13 +299,14 @@ struct ChatView: View {
       row: row,
       modelName: modelName,
       quota: quota,
+      hasActiveQuestion: activeQuestion,
       onResume: onResume
     )
     .id(row.id)
     .frame(maxWidth: ChatLayout.readingMaxWidth)
     .padding(.horizontal, ChatLayout.readingHorizontalMargin)
     .padding(.bottom, 10)
-    .padding(.top, row.state == .working ? 0 : 8)
+    .padding(.top, (row.state == .working && !activeQuestion) ? 0 : 8)
     .frame(maxWidth: .infinity)
   }
 }
@@ -533,6 +542,22 @@ private struct ChatMessage: View {
         onPreview: onPreview,
         isLive: row.state == .working && item.isLatestTools
       )
+
+    case .question:
+      if let prompt = item.questionPrompt {
+        let canAnswerOnline = row.state != .missing && row.paneSessionId != nil && row.tool != "shell"
+        AgentQuestionCard(
+          prompt: prompt,
+          date: item.date,
+          isOnline: canAnswerOnline,
+          onSubmit: { replyText in
+            await DirectSendRunner.send(memberId: row.id, text: replyText, cancelPrompt: true)
+          },
+          onFocusTerminal: row.paneSessionId.map { paneId in
+            { Terminal.focus(session: paneId) }
+          }
+        )
+      }
     }
   }
 
@@ -2449,6 +2474,7 @@ private struct StatusFooterBar: View {
   var row: AgentRow
   var modelName: String? = nil
   var quota: QuotaInfo? = nil
+  var hasActiveQuestion: Bool = false
   var onResume: (() -> Void)? = nil
 
   @State private var draft: String
@@ -2457,10 +2483,17 @@ private struct StatusFooterBar: View {
   @State private var resumeHover = false
   @State private var terminalHover = false
 
-  init(row: AgentRow, modelName: String? = nil, quota: QuotaInfo? = nil, onResume: (() -> Void)? = nil) {
+  init(
+    row: AgentRow,
+    modelName: String? = nil,
+    quota: QuotaInfo? = nil,
+    hasActiveQuestion: Bool = false,
+    onResume: (() -> Void)? = nil
+  ) {
     self.row = row
     self.modelName = modelName
     self.quota = quota
+    self.hasActiveQuestion = hasActiveQuestion
     self.onResume = onResume
     let saved = ComposerDraftStore.shared.load(row.id)
     _draft = State(initialValue: saved.text)
@@ -2556,7 +2589,7 @@ private struct StatusFooterBar: View {
             Button {
               Terminal.focus(session: id)
             } label: {
-              Text(row.state == .waiting ? "去 iTerm 批准" : "去 iTerm 处理")
+              Text(row.state == .waiting ? (hasActiveQuestion ? "去 iTerm 作答" : "去 iTerm 批准") : "去 iTerm 处理")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(row.state == .error ? DS.stateError : AgentState.waiting.color)
                 .underline(terminalHover)
@@ -2712,6 +2745,9 @@ private struct StatusFooterBar: View {
     if row.state == .missing { return "对方已离线，无法发送" }
     if row.paneSessionId == nil { return "没有 iTerm 分屏，无法发送" }
     if row.tool == "shell" { return "普通终端不支持直接发送，请去 iTerm" }
+    if hasActiveQuestion {
+      return "AI 正在等待回答上方询问（可直接点选提交，或点「去 iTerm」作答）"
+    }
     switch row.state {
     case .working: return "发消息给 \(row.title)（对方正忙，会排队，停下后送达）"
     case .waiting: return "发消息给 \(row.title)（对方在等批准，会排队；批准请去 iTerm）"
@@ -2742,7 +2778,7 @@ private struct StatusFooterBar: View {
   private var title: String {
     switch row.state {
     case .working: "working"
-    case .waiting: "waiting · 等待批准"
+    case .waiting: hasActiveQuestion ? "waiting · 等待回答" : "waiting · 等待批准"
     case .error:
       if let ed = row.errorDetail, !ed.isEmpty {
         "error · \(ed)"
