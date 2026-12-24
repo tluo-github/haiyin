@@ -1,4 +1,5 @@
 import XCTest
+import HaiyinCore
 @testable import HaiyinApp
 
 final class SessionSidebarTests: XCTestCase {
@@ -386,5 +387,86 @@ final class SessionSidebarTests: XCTestCase {
       CollabView.filterSidebarProjects(fixedOrder, groups: noErrorsGroups, filter: .error),
       []
     )
+  }
+
+  // MARK: - T216 在线会话关闭策略（SessionClosePolicy）
+
+  private func onlinePaneRow(
+    id: String = "worker-1",
+    state: AgentState,
+    role: String? = "worker",
+    unrecognized: Bool = false,
+    sessionId: String? = "PANE-001"
+  ) -> AgentRow {
+    var r = AgentRow(
+      id: id,
+      tool: "codex",
+      path: "/tmp/demo",
+      project: "haiyin",
+      state: state,
+      unrecognized: unrecognized
+    )
+    if let role {
+      r.conf = AgentConf(id: id, tool: "codex", role: role, path: "/tmp/demo", project: "haiyin")
+    }
+    if let sessionId {
+      r.pane = ITermPane(
+        window: 1, tab: 1, pane: 1,
+        sessionId: sessionId,
+        tty: "/dev/ttys010",
+        path: "/tmp/demo",
+        name: id
+      )
+    }
+    return r
+  }
+
+  func testSessionClosePolicyOfflineCannotClose() {
+    let offline = onlinePaneRow(id: "off-1", state: .missing, sessionId: nil)
+    XCTAssertFalse(SessionClosePolicy.canClose(offline))
+    XCTAssertNil(SessionClosePolicy.confirmation(for: offline))
+
+    // 即使 state 非 missing，无有效 paneSessionId 也不可关闭
+    let emptySid = onlinePaneRow(id: "empty-sid", state: .idle, sessionId: "")
+    XCTAssertFalse(SessionClosePolicy.canClose(emptySid))
+    XCTAssertNil(SessionClosePolicy.confirmation(for: emptySid))
+  }
+
+  func testSessionClosePolicyDirectCloseForDoneIdleErrorNonBrain() {
+    for st in [AgentState.done, .idle, .error] {
+      let r = onlinePaneRow(id: "w-\(st.rawValue)", state: st, role: "worker", unrecognized: false)
+      XCTAssertTrue(SessionClosePolicy.canClose(r), "\(st) 在线非大脑应可关闭")
+      XCTAssertNil(SessionClosePolicy.confirmation(for: r), "\(st) 在线非大脑且已接入应免确认直接关闭")
+    }
+  }
+
+  func testSessionClosePolicyRequiresConfirmationForBrainWorkingWaitingUnrecognized() {
+    // 1. 调度大脑：即使处于 done / idle / error 也必须弹确认框
+    for st in [AgentState.done, .idle, .error, .working, .waiting] {
+      let brain = onlinePaneRow(id: "brain-1", state: st, role: "brain")
+      XCTAssertTrue(SessionClosePolicy.canClose(brain))
+      let confirm = SessionClosePolicy.confirmation(for: brain)
+      XCTAssertNotNil(confirm, "大脑分屏（\(st)）必须弹确认框")
+      XCTAssertTrue(confirm?.message.contains("大脑") == true)
+      XCTAssertTrue(confirm?.message.contains("保留历史") == true)
+    }
+
+    // 2. working 必弹确认框
+    let working = onlinePaneRow(id: "w-work", state: .working, role: "worker")
+    let workingConfirm = SessionClosePolicy.confirmation(for: working)
+    XCTAssertNotNil(workingConfirm)
+    XCTAssertTrue(workingConfirm?.message.contains("运行") == true)
+
+    // 3. waiting 必弹确认框
+    let waiting = onlinePaneRow(id: "w-wait", state: .waiting, role: "worker")
+    let waitingConfirm = SessionClosePolicy.confirmation(for: waiting)
+    XCTAssertNotNil(waitingConfirm)
+    XCTAssertTrue(waitingConfirm?.message.contains("等待") == true)
+
+    // 4. 未接入 hooks 必弹确认框（即使 state 为 idle/done）
+    let unhooked = onlinePaneRow(id: "w-unhooked", state: .idle, role: "worker", unrecognized: true)
+    let unhookedConfirm = SessionClosePolicy.confirmation(for: unhooked)
+    XCTAssertNotNil(unhookedConfirm)
+    XCTAssertTrue(unhookedConfirm?.message.contains("hooks") == true)
   }
 }

@@ -941,6 +941,58 @@ actor CollabLoader {
 
 // MARK: - 全局状态
 
+/// 在线会话关闭策略（纯逻辑，便于单测）：
+/// - 离线（paneSessionId == nil）不可关闭；
+/// - 大脑 / working / waiting / 未接入 hooks 弹确认框；
+/// - 其余在线态（done / idle / error 且非大脑、已接入）直接关闭，零弹窗。
+struct SessionClosePolicy {
+  /// 仅存在在线 iTerm 分屏时允许执行「关闭会话（关终端）」
+  static func canClose(_ row: AgentRow) -> Bool {
+    guard let sid = row.paneSessionId, !sid.isEmpty else { return false }
+    return true
+  }
+
+  /// 返回 nil 表示可直接关闭（或离线不可关，调用方先以 canClose 判断）；
+  /// 返回非空元组表示需先弹确认框，用户确认后再以 force: true 关闭。
+  static func confirmation(for row: AgentRow) -> (title: String, message: String)? {
+    guard canClose(row) else { return nil }
+    let name = row.title
+    if row.isBrain {
+      return (
+        title: "关闭调度大脑「\(name)」？",
+        message: "这是调度大脑分屏，确认关闭后将结束该终端分屏并保留历史记录。"
+      )
+    }
+    if row.state == .working {
+      return (
+        title: "强制关闭「\(name)」？",
+        message: "该会话正在运行，强制关闭会中断当前任务，终端分屏将关闭并保留历史记录。"
+      )
+    }
+    if row.state == .waiting {
+      return (
+        title: "关闭等待中的「\(name)」？",
+        message: "该会话正在等待回复或批准，确认关闭该终端分屏并保留历史记录？"
+      )
+    }
+    if row.unrecognized {
+      return (
+        title: "关闭未接入会话「\(name)」？",
+        message: "该会话尚未接入 hooks，无法确认是否仍在运行，确认关闭该终端分屏并保留历史记录？"
+      )
+    }
+    return nil
+  }
+}
+
+/// 待确认关闭的在线会话弹窗负载
+struct PendingSessionClose: Identifiable {
+  let row: AgentRow
+  let title: String
+  let message: String
+  var id: String { row.paneSessionId ?? row.id }
+}
+
 enum CollabTab: String, CaseIterable, Identifiable {
   case live, chat, board, history
   var id: String { rawValue }
@@ -1004,6 +1056,12 @@ enum CollabTab: String, CaseIterable, Identifiable {
   var cachedUsage: [AccountTool: ToolUsageReport] = [:]
   var lastRefresh: Date?
   var refreshing = false
+  /// 正在关闭中的在线分屏 ID（用于显示迷你转圈、防止重复点击）
+  var closingSessionIds: Set<String> = []
+  /// 待用户确认关闭的在线会话（由三处 UI 入口统一触发）
+  var pendingSessionClose: PendingSessionClose?
+  /// 关闭在线会话失败时的错误提示（由弹窗展示）
+  var closeSessionError: String?
   /// 仅用于隔离截图预览（需同时存在 HAIYIN_PREVIEW_CMD_FILE 环境变量），日常运行恒为 false
   var previewDemoError = false
   var previewDemoUnhooked = false
@@ -1290,6 +1348,81 @@ enum CollabTab: String, CaseIterable, Identifiable {
       selected = rows.first?.id
     }
     Task { await refresh() }
+  }
+
+  /// 是否正在关闭指定在线会话
+  func isClosingSession(_ row: AgentRow) -> Bool {
+    guard let sid = row.paneSessionId, !sid.isEmpty else { return false }
+    return closingSessionIds.contains(sid)
+  }
+
+  /// 三处 UI 入口共用的关闭触发逻辑：先查策略，需确认则弹框，免确认则直接关闭
+  func requestCloseOnlineSession(_ row: AgentRow) {
+    guard SessionClosePolicy.canClose(row), !isClosingSession(row) else { return }
+    if let confirm = SessionClosePolicy.confirmation(for: row) {
+      pendingSessionClose = PendingSessionClose(
+        row: row,
+        title: confirm.title,
+        message: confirm.message
+      )
+    } else {
+      Task { await performCloseOnlineSession(row, force: false) }
+    }
+  }
+
+  /// 确认弹窗点击「确认关闭」后以 force: true 执行关闭
+  func confirmPendingSessionClose() {
+    guard let pending = pendingSessionClose else { return }
+    pendingSessionClose = nil
+    Task { await performCloseOnlineSession(pending.row, force: true) }
+  }
+
+  private func performCloseOnlineSession(_ row: AgentRow, force: Bool) async {
+    if let err = await closeOnlineSession(row, force: force) {
+      closeSessionError = err
+    }
+  }
+
+  /// 异步关闭在线会话（优雅结束进程并关闭 iTerm 分屏；forget 固定 false 以保留离线历史）。
+  /// 失败时返回中文错误信息，成功返回 nil。
+  func closeOnlineSession(_ row: AgentRow, force: Bool) async -> String? {
+    guard let sessionId = row.paneSessionId, !sessionId.isEmpty else {
+      return "该会话已离线，无需关闭分屏"
+    }
+    guard !closingSessionIds.contains(sessionId) else { return nil }
+    closingSessionIds.insert(sessionId)
+    defer { closingSessionIds.remove(sessionId) }
+
+    let wasSelected = (selected == row.id)
+    let closedSessionFile = row.session?.file
+
+    let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+      do {
+        _ = try TabManager.close(sessionId, force: force, forget: false, allowBrain: force)
+        return .success(())
+      } catch {
+        return .failure(error)
+      }
+    }.value
+
+    switch result {
+    case .success:
+      while isRefreshing {
+        try? await Task.sleep(for: .milliseconds(80))
+      }
+      await refresh()
+      // 若当前正查看这个会话且刷新后 ID 变更为离线历史行，平滑切过去维持查看离线历史
+      if wasSelected,
+         !rows.contains(where: { $0.id == row.id }),
+         let file = closedSessionFile,
+         let offlineMatch = rows.first(where: { $0.session?.file == file }) {
+        selected = offlineMatch.id
+      }
+      return nil
+    case .failure(let error):
+      Task { await refresh() }
+      return error.localizedDescription
+    }
   }
 
   /// 一键清理某个工作区下全部离线（off）登记记录
