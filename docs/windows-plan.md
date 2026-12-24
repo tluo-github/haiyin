@@ -25,7 +25,8 @@
 
 ## 2. 总体架构与技术栈
 
-### 客户端（独立仓库 `~/Code/haiyin-win`）
+### 客户端（同仓子目录 `windows/`，与 Mac Swift 代码零干扰）
+- **仓库布局**：直接放在 `haiyin` 仓库的 `windows/` 目录下（Mac 端 `Package.swift` 显式指向 `Sources/` 与 `Tests/`，与 `windows/` 互不影响）。在 Windows 11 上只需 `git clone https://github.com/tluo-github/haiyin.git`，即可同时获得文档、总持接口契约、任务单（`windows/TODO.md` 与 `windows/tasks/`）与全部源码。
 - **语言与框架**：C# / .NET 9 + **WinUI 3（Windows App SDK）**（原生 Mica 材质、浅色/暗夜双主题、高 DPI、系统托盘）。
 - **本地存储**：`Microsoft.Data.Sqlite`（SQLite WAL，存会话、消息、工作区授权、技能登记、微信流聊天记忆与增量偏移）。
 - **凭据安全**：Windows Credential Manager / DPAPI 存储总持登录令牌。
@@ -42,7 +43,7 @@
 | `Haiyin.Cli`（轻量） | 可选小入口 `haiyin-win.exe inbox ...`（或注册 `haiyin://inbox` 协议），供 Windows 版微信流一键唤起收件 |
 
 ### 后端扩展（`~/Code/zongchi/cloud`，Cloudflare Workers + Hono + D1）
-复用总持现有的 `/api/auth/*`、设备管理、D1 数据库与 Admin 后台，新增 AI 网关路由：
+详细接口与数据表契约见 `docs/zongchi-ai-gateway.md`。复用总持现有的 `/api/auth/*`（已内置 Windows `127.0.0.1` 回环 PKCE 登录）、`daily_tokens` 统计表、D1 数据库与 Admin 后台，新增 AI 网关路由：
 - `GET /api/ai/models`：返回面向普通用户的模型档位（如「快速 / 均衡 / 深度」，隐藏底层复杂模型 ID）与当前账号剩余额度/套餐。
 - `POST /api/ai/v1/chat/completions`：OpenAI 兼容 SSE 流式转发接口（支持多模态图片与 Tool Calling）；校验总持 Bearer Token → 检查套餐/额度 → 用服务端官方 API Key 转发上游模型 → 流结束后将输入/输出 token 与费用计入 D1。
 - **管理后台（`admin`）**：配置上游供应商与 Key、模型档位映射、用户额度配额与用量看板。
@@ -96,12 +97,9 @@
 
 ---
 
-## 5. 已定案事项（2026-12-23 站长拍板）
+## 5. 已定案事项与启动入口（2026-12-23 / 12-24 站长拍板）
 
 1. **产品定位**：面向不懂命令行的 Windows 普通用户，采用**纯图形化 + 标准 API 驱动**，放弃 Windows Terminal / ConPTY / AI CLI 路线。
-2. **账号与模型供给**：接入 **总持（`zongchi`）** 统一账号、鉴权与官方模型 API 流式代理。
+2. **账号与模型供给**：接入 **总持（`zongchi`）** 统一账号、鉴权、token 同步与官方模型 API 流式代理（详见 `docs/zongchi-ai-gateway.md`）。
 3. **首版核心场景**：**对话 + 技能/卡片 + 拖入本地文档/文件夹处理 + 微信流联动**。
-
-### 下一步开工前待确认（2 项）
-1. **总持首批接入的上游模型**：先接哪 1~2 家官方 API（例如 Gemini + DeepSeek，或 Anthropic + DeepSeek）作为「快速 / 深度」档位？
-2. **总持计费/额度口径**：首版是按「每日/每月 token 或点数配额」放行（面向内测/固定套餐用户），还是先只对站长指定白名单账号开放？
+4. **Windows 启动任务单**：已拆为 `W01`–`W06`，见 `windows/AGENTS.md`、`windows/TODO.md` 及 `windows/tasks/W01.md`～`W06.md`。Windows 11 克隆本仓库后直接从 `W01` 依次开工。

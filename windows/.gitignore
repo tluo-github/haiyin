@@ -1,0 +1,18 @@
+# .NET / Visual Studio / WinUI 3
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+AppPackages/
+BundleArtifacts/
+TestResults/
+*.appx
+*.msix
+*.msixbundle
+*.appxupload
+*.appxsym
+publish/
+dist/
