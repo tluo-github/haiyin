@@ -6,3 +6,4 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
+| T211 | 会话页接入 agy `ask_question`（兼容 Claude `AskUserQuestion`）询问卡片与海印内点选作答（方案 B） | agy | 进行中 |
