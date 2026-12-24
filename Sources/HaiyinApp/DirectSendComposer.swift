@@ -105,7 +105,7 @@ enum PreviewCompose {
   }
 }
 
-/// T167：输入框附件（粘贴的图存盘、拖入的图用原路径），发送时路径逐行附在正文后
+/// T167 / T217：输入框附件（粘贴位图或来自沙箱/临时目录的图存盘，普通目录拖入/粘贴用原路径），发送时路径逐行附在正文后
 enum ComposerImages {
   static let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "webp"]
 
@@ -137,6 +137,10 @@ enum ComposerImages {
   }
 
   static func write(_ png: Data, in dir: String = dir, now: Date = Date()) -> String? {
+    writeData(png, ext: "png", in: dir, now: now)
+  }
+
+  private static func writeData(_ data: Data, ext: String, in dir: String, now: Date) -> String? {
     let fm = FileManager.default
     do {
       try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -147,13 +151,76 @@ enum ComposerImages {
     f.locale = Locale(identifier: "en_US_POSIX")
     f.dateFormat = "yyyyMMdd-HHmmss-SSS"
     let stem = f.string(from: now)
-    var path = dir + "/" + stem + ".png"
+    var path = dir + "/" + stem + "." + ext
     var n = 2
     while fm.fileExists(atPath: path) {
-      path = dir + "/" + stem + "-\(n).png"
+      path = dir + "/" + stem + "-\(n)." + ext
       n += 1
     }
-    return fm.createFile(atPath: path, contents: png) ? path : nil
+    return fm.createFile(atPath: path, contents: data) ? path : nil
+  }
+
+  /// T217：判断是否位于沙箱容器、缓存或系统临时目录（终端 AI 受沙箱限制无权读取，或随时会被清理）
+  static func needsLocalCopy(
+    _ path: String,
+    home: String = NSHomeDirectory(),
+    tempDir: String = NSTemporaryDirectory()
+  ) -> Bool {
+    let normHome = (home as NSString).standardizingPath
+    let expanded: String
+    if path == "~" {
+      expanded = normHome
+    } else if path.hasPrefix("~/") {
+      expanded = normHome + "/" + path.dropFirst(2)
+    } else {
+      expanded = (path as NSString).expandingTildeInPath
+    }
+    let normPath = (expanded as NSString).standardizingPath
+    let homeBase = normHome == "/" ? "" : (normHome.hasSuffix("/") ? String(normHome.dropLast()) : normHome)
+
+    var prefixes = [
+      homeBase + "/Library/Containers/",
+      homeBase + "/Library/Group Containers/",
+      homeBase + "/Library/Caches/",
+      "/tmp/",
+      "/private/tmp/",
+      "/var/folders/",
+      "/private/var/folders/",
+    ]
+    let normTemp = (tempDir as NSString).standardizingPath
+    if !normTemp.isEmpty, normTemp != "/" {
+      prefixes.append(normTemp.hasSuffix("/") ? normTemp : normTemp + "/")
+    }
+    return prefixes.contains { normPath.hasPrefix($0) }
+  }
+
+  /// T217：将图片拷贝到指定目录，保留原扩展名（小写，缺省用 png），命名规则同 `write`
+  static func copyFile(_ srcPath: String, in dir: String = dir, now: Date = Date()) -> String? {
+    let expanded = (srcPath as NSString).expandingTildeInPath
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: expanded)) else { return nil }
+    let rawExt = (expanded as NSString).pathExtension.lowercased()
+    let ext = rawExt.isEmpty ? "png" : rawExt
+    return writeData(data, ext: ext, in: dir, now: now)
+  }
+
+  /// T217：落盘受限路径图片到海印附件目录；普通目录保留原路径，单图读不到时降级从剪贴板位图存 PNG
+  static func materialize(
+    paths: [String],
+    pasteboard: NSPasteboard? = nil,
+    in dir: String = dir,
+    home: String = NSHomeDirectory(),
+    tempDir: String = NSTemporaryDirectory(),
+    now: Date = Date()
+  ) -> [String] {
+    paths.map { path in
+      guard needsLocalCopy(path, home: home, tempDir: tempDir) else { return path }
+      if let copied = copyFile(path, in: dir, now: now) { return copied }
+      if paths.count == 1, let pb = pasteboard,
+         let fallback = pastedImagePath(from: pb, in: dir, now: now) {
+        return fallback
+      }
+      return path
+    }
   }
 
   /// 剪贴板 / 拖入里的文件 URL（只取本地文件）
@@ -182,9 +249,9 @@ enum ComposerImages {
   }
 
   /// 剪贴板里的位图（截图等）：优先原样 png，否则转 png
-  static func pastedImagePath(from pb: NSPasteboard, in dir: String = dir) -> String? {
-    if let png = pb.data(forType: .png) { return write(png, in: dir) }
-    if let image = NSImage(pasteboard: pb) { return save(image, in: dir) }
+  static func pastedImagePath(from pb: NSPasteboard, in dir: String = dir, now: Date = Date()) -> String? {
+    if let png = pb.data(forType: .png) { return write(png, in: dir, now: now) }
+    if let image = NSImage(pasteboard: pb) { return save(image, in: dir, now: now) }
     return nil
   }
 }
@@ -199,7 +266,7 @@ final class ComposerNSTextView: NSTextView {
     if ComposerImages.hasAttachableImage(on: pb) {
       let images = ComposerImages.imagePaths(on: pb)
       if !images.isEmpty {
-        onAttach?(images)
+        onAttach?(ComposerImages.materialize(paths: images, pasteboard: pb))
       } else if let path = ComposerImages.pastedImagePath(from: pb) {
         onAttach?([path])
       }
@@ -255,7 +322,7 @@ final class ComposerNSTextView: NSTextView {
   override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
     guard let images = draggedImages(sender) else { return super.performDragOperation(sender) }
     guard !images.isEmpty, isEditable else { return false }
-    onAttach?(images)
+    onAttach?(ComposerImages.materialize(paths: images))
     return true
   }
 
