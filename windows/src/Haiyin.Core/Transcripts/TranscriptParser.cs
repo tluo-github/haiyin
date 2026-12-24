@@ -25,16 +25,26 @@ public sealed partial class TranscriptParser(SessionTool tool)
     private readonly List<TranscriptItem> _items = [];
     private readonly Dictionary<string, int> _toolIndexById = new(StringComparer.Ordinal);
     private readonly Queue<int> _agyPendingTools = new();
+    private readonly Dictionary<string, long> _turnOutput = new(StringComparer.Ordinal);
+    private int _anonOutput;
 
     public SessionTool Tool { get; } = tool;
 
     public IReadOnlyList<TranscriptItem> Items => _items;
+
+    /// <summary>本轮（最近一条用户消息起）开始时间。</summary>
+    public DateTimeOffset? TurnStartedAt { get; private set; }
+
+    /// <summary>本轮已产生的输出 token（同一条流式消息按最大值计）。</summary>
+    public long TurnOutputTokens => _turnOutput.Values.Sum();
 
     public void Reset()
     {
         _items.Clear();
         _toolIndexById.Clear();
         _agyPendingTools.Clear();
+        _turnOutput.Clear();
+        TurnStartedAt = null;
     }
 
     public void Feed(IEnumerable<string> lines)
@@ -90,6 +100,7 @@ public sealed partial class TranscriptParser(SessionTool tool)
                 FeedClaudeUser(o, msg, ts);
                 break;
             case "assistant":
+                TrackOutput(HookParser.Str(msg, "id"), msg.TryGetProperty("usage", out var usage) ? usage : default);
                 if (!msg.TryGetProperty("content", out var blocks) || blocks.ValueKind != JsonValueKind.Array)
                 {
                     break;
@@ -106,7 +117,7 @@ public sealed partial class TranscriptParser(SessionTool tool)
                             }
                             break;
                         case "tool_use":
-                            AddTool(HookParser.Str(b, "name") ?? "工具", HookParser.Str(b, "id"), HookParser.Obj(b, "input"), ts);
+                            AddToolOrQuestion(HookParser.Str(b, "name") ?? "工具", HookParser.Str(b, "id"), HookParser.Obj(b, "input"), ts);
                             break;
                     }
                 }
@@ -126,7 +137,7 @@ public sealed partial class TranscriptParser(SessionTool tool)
             {
                 var id = HookParser.Str(b, "tool_use_id");
                 var failed = b.TryGetProperty("is_error", out var e) && e.ValueKind == JsonValueKind.True;
-                SetToolStatus(id, failed ? ToolCallStatus.Failed : ToolCallStatus.Ok);
+                SetToolStatus(id, failed ? ToolCallStatus.Failed : ToolCallStatus.Ok, null, ResultText(b), failed);
             }
             return;
         }
@@ -152,7 +163,7 @@ public sealed partial class TranscriptParser(SessionTool tool)
         {
             return;
         }
-        _items.Add(new TranscriptItem { Kind = TranscriptItemKind.User, Text = text, Timestamp = ts });
+        AddUser(text, ts);
     }
 
     // ---------- agy ----------
@@ -166,10 +177,11 @@ public sealed partial class TranscriptParser(SessionTool tool)
                 var request = HookParser.NonEmpty(AgyRequest(HookParser.Str(o, "content") ?? ""));
                 if (request is not null)
                 {
-                    _items.Add(new TranscriptItem { Kind = TranscriptItemKind.User, Text = request, Timestamp = ts });
+                    AddUser(request, ts);
                 }
                 break;
             case "PLANNER_RESPONSE":
+                TrackOutput(o.TryGetProperty("step_index", out var step) ? $"step_{step.GetRawText()}" : null, o);
                 var reply = HookParser.Str(o, "content");
                 if (reply is not null)
                 {
@@ -180,7 +192,7 @@ public sealed partial class TranscriptParser(SessionTool tool)
                     foreach (var call in calls.EnumerateArray())
                     {
                         var args = HookParser.Obj(call, "args") ?? HookParser.Obj(call, "arguments") ?? HookParser.Obj(call, "input");
-                        AddTool(HookParser.Str(call, "name") ?? "工具", HookParser.Str(call, "id"), args, ts);
+                        AddToolOrQuestion(HookParser.Str(call, "name") ?? "工具", HookParser.Str(call, "id"), args, ts);
                         _agyPendingTools.Enqueue(_items.Count - 1);
                     }
                 }
@@ -191,35 +203,95 @@ public sealed partial class TranscriptParser(SessionTool tool)
                 {
                     break;
                 }
-                _items[index] = _items[index] with { ToolStatus = status == "ERROR" ? ToolCallStatus.Failed : ToolCallStatus.Ok };
+                Resolve(index, status == "ERROR" ? ToolCallStatus.Failed : ToolCallStatus.Ok, status,
+                    HookParser.Str(o, "content") ?? (o.TryGetProperty("content", out var c) ? c.GetRawText() : null), status == "ERROR");
                 break;
         }
     }
 
     // ---------- 公共 ----------
 
-    private void AddTool(string name, string? callId, JsonElement? input, DateTimeOffset? ts)
+    private void AddUser(string text, DateTimeOffset? ts)
     {
-        _items.Add(new TranscriptItem
-        {
-            Kind = TranscriptItemKind.Tool,
-            Text = ToolSummary.Summarize(name, input),
-            ToolName = name,
-            ToolCallId = callId,
-            Timestamp = ts,
-        });
+        _items.Add(new TranscriptItem { Kind = TranscriptItemKind.User, Text = text, Timestamp = ts });
+        _turnOutput.Clear();
+        TurnStartedAt = ts;
+    }
+
+    /// <summary>询问工具单独成一条 Question，不混进普通工具。</summary>
+    private void AddToolOrQuestion(string name, string? callId, JsonElement? input, DateTimeOffset? ts)
+    {
+        var question = AgentQuestionParser.Parse(name, callId, input);
+        _items.Add(question is not null
+            ? new TranscriptItem
+            {
+                Kind = TranscriptItemKind.Question,
+                Text = question.Questions[0].Question,
+                ToolName = name,
+                ToolCallId = callId,
+                Timestamp = ts,
+                Question = question,
+            }
+            : new TranscriptItem
+            {
+                Kind = TranscriptItemKind.Tool,
+                Text = ToolSummary.Summarize(name, input),
+                Detail = ToolSummary.Details(input),
+                ToolName = name,
+                ToolCallId = callId,
+                Timestamp = ts,
+            });
         if (callId is not null)
         {
             _toolIndexById[callId] = _items.Count - 1;
         }
     }
 
-    private void SetToolStatus(string? callId, ToolCallStatus status)
+    private void SetToolStatus(string? callId, ToolCallStatus status, string? resultStatus, string? content, bool isError)
     {
         if (callId is not null && _toolIndexById.TryGetValue(callId, out var index))
         {
-            _items[index] = _items[index] with { ToolStatus = status };
+            Resolve(index, status, resultStatus, content, isError);
         }
+    }
+
+    /// <summary>回填工具状态；询问则标为已答并写结果摘要。</summary>
+    private void Resolve(int index, ToolCallStatus status, string? resultStatus, string? content, bool isError)
+    {
+        var item = _items[index];
+        _items[index] = item.Question is { } q
+            ? item with
+            {
+                ToolStatus = status,
+                Question = q with { IsResolved = true, AnswerSummary = AgentQuestionParser.SummarizeResult(resultStatus, content, isError) },
+            }
+            : item with { ToolStatus = status };
+    }
+
+    private void TrackOutput(string? key, JsonElement usage)
+    {
+        if (usage.ValueKind != JsonValueKind.Object || !usage.TryGetProperty("output_tokens", out var v) ||
+            v.ValueKind != JsonValueKind.Number || !v.TryGetInt64(out var tokens) || tokens <= 0)
+        {
+            return;
+        }
+        key ??= $"_anon_{++_anonOutput}";
+        _turnOutput[key] = Math.Max(_turnOutput.GetValueOrDefault(key), tokens);
+    }
+
+    /// <summary>tool_result 的正文：字符串或 [{type:text,text}] 数组。</summary>
+    private static string? ResultText(JsonElement block)
+    {
+        if (!block.TryGetProperty("content", out var c))
+        {
+            return null;
+        }
+        return c.ValueKind switch
+        {
+            JsonValueKind.String => c.GetString(),
+            JsonValueKind.Array => string.Join("\n", c.EnumerateArray().Select(e => HookParser.Str(e, "text")).OfType<string>()),
+            _ => c.GetRawText(),
+        };
     }
 
     internal static string AgyRequest(string content)

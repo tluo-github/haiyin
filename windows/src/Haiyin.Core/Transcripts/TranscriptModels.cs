@@ -8,6 +8,8 @@ public enum TranscriptItemKind
     Reply,
     /// <summary>工具调用（界面上折叠成一行摘要）。</summary>
     Tool,
+    /// <summary>AI 询问（AskUserQuestion / ask_question），单独渲染成卡片。</summary>
+    Question,
 }
 
 public enum ToolCallStatus
@@ -28,6 +30,10 @@ public sealed record TranscriptItem
     /// <summary>工具调用 id，用来回填执行结果。</summary>
     public string? ToolCallId { get; init; }
     public ToolCallStatus ToolStatus { get; init; } = ToolCallStatus.Pending;
+    /// <summary>工具调用的完整参数摘要（命令、文件路径等，可多行，展开时显示）。</summary>
+    public string? Detail { get; init; }
+    /// <summary>询问内容（仅 <see cref="TranscriptItemKind.Question"/>）。</summary>
+    public AgentQuestionPrompt? Question { get; init; }
 }
 
 /// <summary>某天某模型的 token 用量汇总。</summary>

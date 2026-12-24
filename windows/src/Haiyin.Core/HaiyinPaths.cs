@@ -46,6 +46,8 @@ public sealed class HaiyinPaths
     public string Skills => Path.Combine(Root, "skills");
     public string Cards => Path.Combine(Root, "cards");
     public string Logs => Path.Combine(Root, "logs");
+    /// <summary>对话里粘贴的截图（发给 CLI 读取的本机图片）。</summary>
+    public string SendImages => Path.Combine(Root, "state", "sends", "images");
     public string Database => Path.Combine(Root, DatabaseFileName);
 
     /// <summary>需要预先建好的全部目录（含根目录）。</summary>

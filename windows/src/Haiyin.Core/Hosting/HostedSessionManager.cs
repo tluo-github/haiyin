@@ -3,6 +3,7 @@ using Haiyin.Core.Models;
 using Haiyin.Core.Pty;
 using Haiyin.Core.Setup;
 using Haiyin.Core.Storage;
+using Haiyin.Core.Transcripts;
 
 namespace Haiyin.Core.Hosting;
 
@@ -140,6 +141,71 @@ public sealed class HostedSessionManager : IDisposable
             session = _sessions.Upsert(session with { Title = TitleFrom(text) });
         }
         Launch(session, resume: !string.IsNullOrWhiteSpace(session.CliSessionId), text);
+    }
+
+    /// <summary>
+    /// 回答 AI 询问（方案 B）：会话正在等待时，先按 Esc 取消终端里的询问弹窗，
+    /// 等 hooks 或会话记录确认弹窗已关闭再投递回答；确认不了就报错，不盲发。
+    /// </summary>
+    public async Task AnswerQuestionAsync(string sessionId, string answer, string? questionCallId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(answer);
+        Hosted? hosted;
+        lock (_gate)
+        {
+            _hosted.TryGetValue(sessionId, out hosted);
+        }
+        if (hosted is null || hosted.Pty.HasExited)
+        {
+            throw new InvalidOperationException("会话没在运行，询问已失效；请直接发消息说明你的选择。");
+        }
+        var session = _sessions.Get(sessionId) ?? throw new InvalidOperationException("会话不存在");
+        if (session.Status == SessionStatus.Waiting)
+        {
+            var startEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
+            var transcript = TranscriptLocator.Resolve(session, Environment().UserProfile) is { } path ? new TranscriptTail(path) : null;
+            var parser = new TranscriptParser(session.Tool);
+            transcript?.ReadNewLines().ToList().ForEach(parser.Feed);
+
+            bool Dismissed()
+            {
+                var latest = HookStore.LatestForPane(HookStore.LoadStates(_paths), sessionId);
+                if (latest is not null && latest.UpdatedAtEpoch >= startEpoch &&
+                    (latest.State != HookState.Waiting || latest.Event is "PostToolUse" or "Stop" or "StopFailure" or "UserPromptSubmit"))
+                {
+                    return true;
+                }
+                if (questionCallId is null || transcript is null)
+                {
+                    return false;
+                }
+                parser.Feed(transcript.ReadNewLines());
+                return parser.Items.Any(i => i.ToolCallId == questionCallId && i.Question?.IsResolved == true);
+            }
+
+            var options = session.Tool == SessionTool.Claude ? PromptCancelOptions.Claude : PromptCancelOptions.Agy;
+            if (!await PromptCanceller.CancelAsync(hosted.Pty.SendEscape, Dismissed, options, _clock).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(PromptCanceller.TimeoutMessage);
+            }
+        }
+        hosted.Pty.SendPaste(answer);
+    }
+
+    /// <summary>某个托管会话本次启动后最新的 hook 快照（「正在做什么」条用）。</summary>
+    public HookStateRecord? LatestHook(string sessionId)
+    {
+        Hosted? hosted;
+        lock (_gate)
+        {
+            _hosted.TryGetValue(sessionId, out hosted);
+        }
+        if (hosted is null)
+        {
+            return null;
+        }
+        var latest = HookStore.LatestForPane(HookStore.LoadStates(_paths), sessionId);
+        return latest is not null && latest.UpdatedAtEpoch >= hosted.StartedEpoch - 2 ? latest : null;
     }
 
     /// <summary>按 Esc：打断当前生成。</summary>

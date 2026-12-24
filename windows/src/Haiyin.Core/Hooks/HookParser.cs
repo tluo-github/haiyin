@@ -343,6 +343,29 @@ public static class HookParser
 /// <summary>工具调用一句话摘要（如「Bash：dotnet test」「Edit：src/a.cs」）。</summary>
 public static class ToolSummary
 {
+    private static readonly (string Key, string Label)[] DetailKeys =
+    [
+        ("command", "命令"), ("CommandLine", "命令"), ("file_path", "文件"), ("filePath", "文件"), ("path", "路径"),
+        ("AbsolutePath", "文件"), ("TargetFile", "文件"), ("DirectoryPath", "目录"), ("pattern", "匹配"), ("Query", "搜索"),
+        ("query", "搜索"), ("url", "网址"), ("Url", "网址"), ("description", "说明"),
+    ];
+
+    /// <summary>展开时显示的完整参数（不截断，每项一行）。</summary>
+    public static string? Details(JsonElement? input)
+    {
+        if (input is not { ValueKind: JsonValueKind.Object } i)
+        {
+            return null;
+        }
+        var lines = DetailKeys
+            .Select(k => (k.Label, Value: HookParser.Str(i, k.Key)))
+            .Where(p => p.Value is not null)
+            .Select(p => $"{p.Label}：{p.Value}")
+            .Distinct()
+            .ToList();
+        return lines.Count == 0 ? null : string.Join("\n", lines);
+    }
+
     public static string Summarize(string toolName, JsonElement? input)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
