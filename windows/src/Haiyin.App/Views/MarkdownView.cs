@@ -118,7 +118,7 @@ internal static class MarkdownView
 
         var header = new Grid();
         header.Children.Add(Ui.Text(code.Language ?? "代码", "TertiaryCaptionStyle"));
-        var copy = Ui.SubtleButton("", "复制", "复制代码", (_, _) => Ui.CopyText(code.Code));
+        var copy = Ui.SubtleButton("\uE8C8", "复制", "复制代码", (_, _) => Ui.CopyText(code.Code));
         copy.HorizontalAlignment = HorizontalAlignment.Right;
         header.Children.Add(copy);
         grid.Children.Add(header);

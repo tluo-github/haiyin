@@ -30,6 +30,9 @@
 - `haiyin.exe` 必须**自带 .NET 运行时**（`SelfContained`）：hooks 在用户任意环境里被调用，依赖框架的版本在没有 `DOTNET_ROOT` 时以退出码 131 失败，Claude Code 会刷屏「hook failed」（2026-12-24 踩过，回归测试 `HookCliRunsWithoutDotnetOnMachineAndStaysSilent`）。
 - App 与测试项目引用 `Haiyin.Cli` 时必须带 `Private="false"`：否则 SDK 会把 `haiyin.runtimeconfig.json` 复制过来，Windows 文件名不分大小写，会覆盖 App 自己的 `Haiyin.runtimeconfig.json`，App 启动报「hostpolicy.dll not found」（App 项目里有编译期守卫 `CheckAppRuntimeConfig`）。
 - 询问卡片方案 B 的实测结论（Claude Code 2.1.358）：按一次 Esc 即取消 `AskUserQuestion`，会话记录里马上出现带 `is_error` 的 tool_result，海印据此确认关闭后投递回答；Claude 连按两次 Esc 会打开「回退」菜单，所以 Claude 最多按 2 次、间隔 1.5 秒。
+- App 里弹 ContentDialog 一律走 `Ui.ShowDialogAsync`：WinUI 同时只能开一个，重复 `ShowAsync` 会在 async void 里让整个 App 崩溃（实测崩过）。
+- 文件 / 文件夹选择框用 `Views/Pickers`（`Microsoft.Windows.Storage.Pickers`，按窗口 Id 打开）；选择框挂在主窗口下，UI 自动化要从主窗口子级找，PrintWindow 截图里看不到它。
+- 目录联接只用 `Junction.Remove`（非递归）删除；对含联接的目录做 `Directory.Delete(recursive: true)` 会报拒绝访问（测试清理先摘联接）。
 - 托管会话不解析终端输出；排错时可用 `HostedSessionManager.RecentOutput` 看去掉控制序列后的最近输出。
 - 双主题统一使用 WinUI `ThemeResource`，不写死黑白颜色值。
 - 严禁把任何真实邮箱或本机敏感路径写进代码或测试；做完一项任务更新 `windows/TODO.md` 并做本地提交。

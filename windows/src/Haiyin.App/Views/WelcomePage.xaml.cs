@@ -30,5 +30,5 @@ public sealed partial class WelcomePage : Page
     }
 
     private void OnSkillsClick(object sender, RoutedEventArgs e) =>
-        Frame.Navigate(typeof(PlaceholderPage), PlaceholderInfo.Skills);
+        Frame.Navigate(typeof(SkillsPage));
 }

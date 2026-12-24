@@ -115,7 +115,7 @@ public sealed partial class MainWindow : Window
     {
         RightPane.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         RightColumn.Width = new GridLength(open ? RightPaneWidth : 0);
-        RightPaneToggleIcon.Glyph = open ? "" : "";
+        RightPaneToggleIcon.Glyph = open ? "\uE89F" : "\uE8A0";
         ToolTipService.SetToolTip(RightPaneToggle, open ? "收起右栏" : "展开右栏");
     }
 
@@ -141,7 +141,7 @@ public sealed partial class MainWindow : Window
     }
 
     private void OnSkillsClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(PlaceholderPage), PlaceholderInfo.Skills);
+        Navigate(typeof(SkillsPage));
 
     private void OnWechatClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(PlaceholderPage), PlaceholderInfo.Wechat);

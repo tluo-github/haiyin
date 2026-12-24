@@ -33,14 +33,14 @@ internal sealed class QuestionCard : UserControl
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(resolved ? Ui.Icon("", "SuccessIconStyle", 14) : Ui.Icon("", "CautionIconStyle"));
+        header.Children.Add(resolved ? Ui.Icon("\uE73E", "SuccessIconStyle", 14) : Ui.Icon("\uE9CE", "CautionIconStyle"));
         var title = Ui.Text(resolved ? "已回答" : $"AI 在询问，等你回答（共 {prompt.Questions.Count} 题）");
         title.FontWeight = FontWeights.SemiBold;
         Grid.SetColumn(title, 1);
         header.Children.Add(title);
         if (!resolved && openTerminal is not null)
         {
-            var terminal = Ui.SubtleButton("", "在终端打开", "排错兜底：在 Windows Terminal 里直接作答", (_, _) => openTerminal());
+            var terminal = Ui.SubtleButton("\uE756", "在终端打开", "排错兜底：在 Windows Terminal 里直接作答", (_, _) => openTerminal());
             Grid.SetColumn(terminal, 2);
             header.Children.Add(terminal);
         }

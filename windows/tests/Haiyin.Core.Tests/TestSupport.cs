@@ -17,11 +17,28 @@ internal sealed class TempDir : IDisposable
     {
         try
         {
+            // 先摘掉目录联接（只删联接本身），否则递归删除会把它当卷挂载点处理而报拒绝访问。
+            RemoveLinks(Path);
             Directory.Delete(Path, recursive: true);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // 杀毒软件偶尔占用文件，不影响测试结论。
+        }
+    }
+
+    private static void RemoveLinks(string dir)
+    {
+        foreach (var sub in Directory.EnumerateDirectories(dir))
+        {
+            if (Skills.Junction.IsLink(sub))
+            {
+                Skills.Junction.Remove(sub);
+            }
+            else
+            {
+                RemoveLinks(sub);
+            }
         }
     }
 }

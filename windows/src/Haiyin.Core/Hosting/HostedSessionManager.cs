@@ -79,7 +79,8 @@ public sealed class HostedSessionManager : IDisposable
     }
 
     /// <summary>新建会话：确保工作区、（Claude）写目录信任、后台启动 CLI；有开场消息则就绪后投递。</summary>
-    public Session StartNew(SessionTool tool, string cwd, string? firstMessage)
+    /// <param name="title">会话标题；不传则取开场消息开头。</param>
+    public Session StartNew(SessionTool tool, string cwd, string? firstMessage, string? title = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cwd);
         if (!Directory.Exists(cwd))
@@ -97,7 +98,7 @@ public sealed class HostedSessionManager : IDisposable
         var session = _sessions.Upsert(new Session
         {
             Id = Session.NewId(),
-            Title = TitleFrom(firstMessage),
+            Title = TitleFrom(title ?? firstMessage),
             Tool = tool,
             WorkspaceId = workspace.Id,
             Cwd = fullCwd,

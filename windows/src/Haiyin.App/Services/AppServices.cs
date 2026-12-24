@@ -4,6 +4,7 @@ using Haiyin.Core.Hosting;
 using Haiyin.Core.Models;
 using Haiyin.Core.Setup;
 using Haiyin.Core.Sidebar;
+using Haiyin.Core.Skills;
 using Haiyin.Core.Storage;
 using Haiyin.Core.Transcripts;
 
@@ -97,6 +98,38 @@ internal sealed class AppServices : IDisposable
         EnvironmentChanged?.Invoke(this, EventArgs.Empty);
         return report;
     }
+
+    /// <summary>某个工具要在海印里对话还缺什么（null 表示可以开始；还没检测过也返回 null）。</summary>
+    public string? MissingFor(SessionTool tool)
+    {
+        var r = LastEnvironment;
+        if (r is null)
+        {
+            return null;
+        }
+        var missing = new List<string>();
+        if (tool == SessionTool.Claude)
+        {
+            if (!r.Claude.Installed) missing.Add("安装 Claude Code");
+            if (r.GitBashPath is null) missing.Add("安装 Git（含 Git Bash）");
+            if (r.Claude.Installed && r.ClaudeAuth?.LoggedIn != true) missing.Add("完成官方登录");
+            if (!r.ClaudeHooks.Installed) missing.Add("接入状态 hooks");
+        }
+        else
+        {
+            if (!r.Agy.Installed) missing.Add("安装 agy");
+            if (!r.AgyHooks.Installed) missing.Add("接入状态 hooks");
+        }
+        return missing.Count == 0 ? null : "还需要：" + string.Join("、", missing);
+    }
+
+    /// <summary>技能登记与分发（数据库打不开时为 null）。</summary>
+    public SkillManager? Skills => _skills ??= Db is null ? null : new SkillManager(new SkillStore(Db), SkillManager.DefaultTargets(UserProfile));
+
+    private SkillManager? _skills;
+
+    /// <summary>内置卡片 + 本地卡片（<c>~/.haiyin/cards/&lt;分组&gt;/*.json</c>）。</summary>
+    public IReadOnlyList<ActionCard> LoadLocalCards() => CardLoader.LoadDirectory(Paths.Cards);
 
     /// <summary>左栏分组（隐藏工作区也要传进去，才能把它们的会话正确排除）。</summary>
     public IReadOnlyList<WorkspaceGroup> LoadSidebarGroups()

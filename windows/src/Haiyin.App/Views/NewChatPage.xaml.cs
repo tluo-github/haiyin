@@ -3,7 +3,6 @@ using Haiyin.Core.Models;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Storage.Pickers;
 
 namespace Haiyin.App.Views;
 
@@ -45,33 +44,9 @@ public sealed partial class NewChatPage : Page
 
     private void OnInputChanged(object sender, TextChangedEventArgs e) => UpdateReadiness();
 
-    /// <summary>选中的工具还缺什么（null 表示可以开始）。</summary>
-    private static string? MissingFor(SessionTool tool)
-    {
-        var r = App.Services.LastEnvironment;
-        if (r is null)
-        {
-            return null;
-        }
-        var missing = new List<string>();
-        if (tool == SessionTool.Claude)
-        {
-            if (!r.Claude.Installed) missing.Add("安装 Claude Code");
-            if (r.GitBashPath is null) missing.Add("安装 Git（含 Git Bash）");
-            if (r.Claude.Installed && r.ClaudeAuth?.LoggedIn != true) missing.Add("完成官方登录");
-            if (!r.ClaudeHooks.Installed) missing.Add("接入状态 hooks");
-        }
-        else
-        {
-            if (!r.Agy.Installed) missing.Add("安装 agy");
-            if (!r.AgyHooks.Installed) missing.Add("接入状态 hooks");
-        }
-        return missing.Count == 0 ? null : "还需要：" + string.Join("、", missing);
-    }
-
     private void UpdateReadiness()
     {
-        var missing = MissingFor(SelectedTool);
+        var missing = App.Services.MissingFor(SelectedTool);
         ReadyBar.IsOpen = missing is not null;
         ReadyBar.Message = missing ?? "";
         StartButton.IsEnabled = missing is null && Directory.Exists(FolderBox.Text.Trim()) && App.Services.Hosting is not null;
@@ -79,13 +54,18 @@ public sealed partial class NewChatPage : Page
 
     private async void OnPickFolderClick(object sender, RoutedEventArgs e)
     {
-        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-        picker.FileTypeFilter.Add("*");
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!));
-        var folder = await picker.PickSingleFolderAsync();
-        if (folder is not null)
+        try
         {
-            FolderBox.Text = folder.Path;
+            if (await Pickers.PickFolderAsync() is { } folder)
+            {
+                FolderBox.Text = folder;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            ErrorBar.Title = "没打开选择框";
+            ErrorBar.Message = ex.Message;
+            ErrorBar.IsOpen = true;
         }
     }
 

@@ -340,7 +340,7 @@ public sealed partial class ChatPage : Page
                 Margin = new Thickness(4, 0, 4, 0),
             });
         }
-        footer.Children.Add(Ui.SubtleButton("", "复制", "复制这条消息", (_, _) => Ui.CopyText(item.Text)));
+        footer.Children.Add(Ui.SubtleButton("\uE8C8", "复制", "复制这条消息", (_, _) => Ui.CopyText(item.Text)));
         stack.Children.Add(footer);
 
         var host = new Grid { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
@@ -417,8 +417,8 @@ public sealed partial class ChatPage : Page
     private static FrameworkElement StatusGlyph(ToolCallStatus status) => status switch
     {
         ToolCallStatus.Pending => new ProgressRing { IsActive = true, Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center },
-        ToolCallStatus.Failed => Ui.Icon("", "CriticalIconStyle", 12),
-        _ => Ui.Icon("", "SuccessIconStyle", 12),
+        ToolCallStatus.Failed => Ui.Icon("\uE711", "CriticalIconStyle", 12),
+        _ => Ui.Icon("\uE73E", "SuccessIconStyle", 12),
     };
 
     // ---------------- 图片缩略图与大图预览 ----------------
@@ -474,7 +474,7 @@ public sealed partial class ChatPage : Page
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 960.0;
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await Ui.ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
             using var _ = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
@@ -585,7 +585,7 @@ public sealed partial class ChatPage : Page
             }
             else
             {
-                chip.Children.Add(Ui.Icon(attachment.Kind == AttachmentKind.Folder ? "" : "", size: 16));
+                chip.Children.Add(Ui.Icon(attachment.Kind == AttachmentKind.Folder ? "\uE8B7" : "\uE8A5", size: 16));
             }
             chip.Children.Add(new TextBlock
             {
@@ -595,7 +595,7 @@ public sealed partial class ChatPage : Page
                 VerticalAlignment = VerticalAlignment.Center,
                 FontSize = 12.5,
             });
-            var remove = Ui.SubtleButton("", null, "移除这个附件", (_, _) =>
+            var remove = Ui.SubtleButton("\uE711", null, "移除这个附件", (_, _) =>
             {
                 _attachments.Remove(attachment);
                 RenderAttachments();
@@ -707,7 +707,7 @@ public sealed partial class ChatPage : Page
             CloseButtonText = "再等等",
             DefaultButton = ContentDialogButton.Close,
         };
-        return await confirm.ShowAsync() == ContentDialogResult.Primary;
+        return await Ui.ShowDialogAsync(confirm) == ContentDialogResult.Primary;
     }
 
     /// <summary>排错兜底：结束后台进程，在 Windows Terminal 里恢复同一会话（同一会话不能两边同时开）。</summary>
@@ -764,7 +764,7 @@ public sealed partial class ChatPage : Page
             },
             CloseButtonText = "关闭",
         };
-        await dialog.ShowAsync();
+        await Ui.ShowDialogAsync(dialog);
     }
 
     private void ShowNotice(InfoBarSeverity severity, string title, string message)

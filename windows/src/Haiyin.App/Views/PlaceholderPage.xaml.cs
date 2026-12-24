@@ -6,11 +6,8 @@ namespace Haiyin.App.Views;
 /// <summary>尚未实现的页面：标题、图标、说明与计划落地的任务编号。</summary>
 internal sealed record PlaceholderInfo(string Title, string Glyph, string Description, string Milestone)
 {
-    public static readonly PlaceholderInfo Skills = new(
-        "技能与卡片", "", "兼容 SKILL.md 与快捷卡片，一键分发给本机的 AI CLI，无需管理员权限。", "W05 接入");
-
     public static readonly PlaceholderInfo Wechat = new(
-        "微信流", "", "识别「文档\\微信流」里的聊天导出，按群名记住技能，同一聊天增量续聊。", "W06 接入");
+        "微信流", "\uE8BD", "识别「文档\\微信流」里的聊天导出，按群名记住技能，同一聊天增量续聊。", "W06 接入");
 }
 
 public sealed partial class PlaceholderPage : Page

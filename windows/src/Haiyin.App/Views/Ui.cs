@@ -50,6 +50,34 @@ internal static class Ui
         return button;
     }
 
+    private static bool _dialogOpen;
+
+    /// <summary>
+    /// 弹出对话框：WinUI 同一时间只能开一个 ContentDialog，再开会抛异常并在 async void 里让 App 崩溃；
+    /// 已有对话框开着时直接返回 None（相当于取消）。
+    /// </summary>
+    public static async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+        if (_dialogOpen)
+        {
+            return ContentDialogResult.None;
+        }
+        _dialogOpen = true;
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            return ContentDialogResult.None;
+        }
+        finally
+        {
+            _dialogOpen = false;
+        }
+    }
+
     public static void CopyText(string text)
     {
         var package = new DataPackage();

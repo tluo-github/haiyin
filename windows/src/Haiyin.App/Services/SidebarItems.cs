@@ -15,7 +15,7 @@ public sealed class SidebarGroupItem
         OnlineVisibility = group.OnlineCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         // 无在线会话的工作区压淡
         GroupOpacity = group.IsDimmed ? 0.45 : 1.0;
-        Glyph = group.Workspace is null ? "" : "";
+        Glyph = group.Workspace is null ? "\uE8B7" : "\uE8D5";
         Sessions = group.Sessions.Select(s => new SidebarSessionItem(s)).ToList();
     }
 

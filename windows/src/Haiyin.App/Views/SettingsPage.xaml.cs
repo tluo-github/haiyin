@@ -124,6 +124,6 @@ public sealed partial class SettingsPage : Page
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
         };
-        await dialog.ShowAsync();
+        await Ui.ShowDialogAsync(dialog);
     }
 }
