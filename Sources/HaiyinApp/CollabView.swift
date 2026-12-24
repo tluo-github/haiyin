@@ -117,14 +117,7 @@ struct ProjectActivityBadge: Equatable {
     switch kind {
     case .error: AgentState.error.color
     case .waiting: AgentState.waiting.color
-    case .online(let hasWorking, let hasDone):
-      if hasWorking {
-        AgentState.working.color
-      } else if hasDone {
-        AgentState.done.color
-      } else {
-        .secondary
-      }
+    case .online: AgentState.done.color
     }
   }
 
@@ -608,9 +601,7 @@ struct CollabLiveView: View {
     let showOnlineChip = onlineCount > 0 || activityFilter == .online
     let showWaitingChip = waitingCount > 0 || activityFilter == .waiting
     let hasAnyIndicator = showErrorChip || showOnlineChip || showWaitingChip
-    let onlineChipColor: Color = workingCount > 0
-      ? AgentState.working.color
-      : (doneCount > 0 ? AgentState.done.color : .secondary)
+    let onlineChipColor: Color = AgentState.done.color
     let onlineDetailTooltip: String? = onlineCount > 0
       ? "其中 \(workingCount) 在跑 · \(doneCount) 刚完成"
       : nil
