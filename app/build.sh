@@ -129,4 +129,4 @@ if [ -f "$SERVE_PLIST" ]; then
     echo "本机翻译服务重启失败，手动运行 haiyin serve install 再装一次" >&2
   fi
 fi
-open "$APP"
+env -u HAIYIN_PANE_ID -u ITERM_SESSION_ID -u TERM_SESSION_ID open "$APP"

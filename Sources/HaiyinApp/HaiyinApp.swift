@@ -6,10 +6,26 @@ import UserNotifications
 @main
 struct HaiyinApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-  @State private var desk = Haiyin.shared
-  @State private var collab = Collab.shared
-  @State private var chats = ChatThreadsModel.shared
-  @State private var updater = AppUpdater.shared
+  @State private var desk: Haiyin
+  @State private var collab: Collab
+  @State private var chats: ChatThreadsModel
+  @State private var updater: AppUpdater
+
+  init() {
+    Self.sanitizeTerminalPaneEnvironment()
+    _desk = State(initialValue: Haiyin.shared)
+    _collab = State(initialValue: Collab.shared)
+    _chats = State(initialValue: ChatThreadsModel.shared)
+    _updater = State(initialValue: AppUpdater.shared)
+  }
+
+  /// 剥离从终端或后台 PTY 启动 App 时继承的分屏环境变量，避免 GUI 被误认成某个终端分屏
+  private static func sanitizeTerminalPaneEnvironment() {
+    guard NSClassFromString("XCTestCase") == nil else { return }
+    unsetenv("HAIYIN_PANE_ID")
+    unsetenv("ITERM_SESSION_ID")
+    unsetenv("TERM_SESSION_ID")
+  }
 
   var body: some Scene {
     Window("海印", id: "main") {

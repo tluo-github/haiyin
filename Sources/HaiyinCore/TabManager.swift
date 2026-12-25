@@ -76,7 +76,8 @@ public enum TabManager {
     _ query: String,
     force: Bool,
     forget: Bool,
-    allowBrain: Bool = false
+    allowBrain: Bool = false,
+    allowOwnPane: Bool = false
   ) throws -> [String] {
     let snapshot = try Snapshot()
     let pane = try snapshot.resolve(query)
@@ -96,7 +97,14 @@ public enum TabManager {
         isProtectedBrain(member, paneSessionId: pane.sessionId, paneMember: directMember,
                          tool: tool, cwd: cwd, liveIds: liveIds)
       }
-      try validateClose(ownsPane: ownsPane, brain: brain, state: .idle, force: force, allowBrain: allowBrain)
+      try validateClose(
+        ownsPane: ownsPane,
+        brain: brain,
+        state: .idle,
+        force: force,
+        allowBrain: allowBrain,
+        allowOwnPane: allowOwnPane
+      )
     }
 
     try checkProtection()
@@ -205,9 +213,12 @@ public enum TabManager {
     brain: Bool,
     state: SessionState,
     force: Bool,
-    allowBrain: Bool = false
+    allowBrain: Bool = false,
+    allowOwnPane: Bool = false
   ) throws {
-    if ownsPane { throw HaiyinError.invalidArgument("不能关闭当前命令所在分屏，--force 也不允许") }
+    if ownsPane && !allowOwnPane {
+      throw HaiyinError.invalidArgument("不能关闭当前命令所在分屏，--force 也不允许")
+    }
     if brain && !(allowBrain && force) {
       if allowBrain {
         throw HaiyinError.invalidArgument("关闭大脑分屏需要确认后强制关闭")
