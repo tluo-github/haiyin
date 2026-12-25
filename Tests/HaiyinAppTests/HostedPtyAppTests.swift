@@ -368,4 +368,123 @@ final class HostedPtyAppTests: XCTestCase {
     tv.cancelOperation(nil)
     XCTAssertEqual(escapeCount, 1)
   }
+
+  // MARK: - 7. T231：AttachLaunchCoalescer 防连点与已有 iTerm2 附着分屏聚焦复用
+
+  func testAttachLaunchCoalescerConcurrencyCooldownAndSessionIsolation() {
+    var coalescer = Terminal.AttachLaunchCoalescer(launchCooldown: 2.0)
+
+    // 空白 sessionId 拒绝
+    XCTAssertFalse(coalescer.begin(sessionId: "   ", now: 10.0))
+
+    // 1. 并发拦截（in-flight 期间同 sessionId 均被挡掉）
+    XCTAssertTrue(coalescer.begin(sessionId: "pty-aaa", now: 10.0))
+    XCTAssertFalse(coalescer.begin(sessionId: "pty-aaa", now: 10.05))
+    XCTAssertFalse(coalescer.begin(sessionId: "pty-aaa", now: 10.20))
+
+    // 不同 sessionId 互不干扰
+    XCTAssertTrue(coalescer.begin(sessionId: "pty-bbb", now: 10.10))
+    XCTAssertFalse(coalescer.begin(sessionId: "pty-bbb", now: 10.12))
+
+    // 2. 新建标签后进入 2.0 秒冷却期，冷却期内拦截，满冷却期放行
+    coalescer.finish(sessionId: "pty-aaa", outcome: .openedNewTab, now: 10.5)
+    XCTAssertFalse(coalescer.begin(sessionId: "pty-aaa", now: 10.5))
+    XCTAssertFalse(coalescer.begin(sessionId: "pty-aaa", now: 11.8))
+    XCTAssertFalse(coalescer.begin(sessionId: "pty-aaa", now: 12.499))
+    XCTAssertTrue(coalescer.begin(sessionId: "pty-aaa", now: 12.5))
+
+    // 3. 命中已有标签页并聚焦不加冷却，用户切回海印再点可立刻再次聚焦
+    coalescer.finish(sessionId: "pty-aaa", outcome: .focusedExisting, now: 13.0)
+    XCTAssertTrue(coalescer.begin(sessionId: "pty-aaa", now: 13.0))
+    coalescer.finish(sessionId: "pty-aaa", outcome: .focusedExisting, now: 13.05)
+    XCTAssertTrue(coalescer.begin(sessionId: "pty-aaa", now: 13.06))
+    coalescer.finish(sessionId: "pty-aaa", outcome: .focusedExisting, now: 13.10)
+
+    // 4. 失败时不加冷却，允许用户立即重试
+    coalescer.finish(sessionId: "pty-bbb", outcome: .failed, now: 10.30)
+    XCTAssertTrue(coalescer.begin(sessionId: "pty-bbb", now: 10.30))
+    coalescer.finish(sessionId: "pty-bbb", outcome: .openedNewTab, now: 10.40)
+    XCTAssertFalse(coalescer.begin(sessionId: "pty-bbb", now: 11.0))
+    XCTAssertTrue(coalescer.begin(sessionId: "pty-bbb", now: 12.40))
+  }
+
+  func testPerformAttachInExternalTerminalFocusesExistingAndPreventsDuplicateTabs() {
+    var coalescer = Terminal.AttachLaunchCoalescer(launchCooldown: 2.0)
+    var now: TimeInterval = 100.0
+    var existingPaneId: String? = nil
+    var focusResult: Terminal.FocusExistingResult = .focused
+    var focusedIds: [String] = []
+    var openedTabs: [(Terminal.ExternalTerminalKind, String, String, String?)] = []
+
+    func invoke(
+      sessionId: String = "pty-dup001",
+      target: Terminal.ExternalTerminalKind = .iterm
+    ) -> Terminal.AttachExecutionOutcome {
+      Terminal.performAttachInExternalTerminal(
+        sessionId: sessionId,
+        title: "测试会话",
+        in: "/tmp",
+        target: target,
+        begin: { coalescer.begin(sessionId: $0, now: now) },
+        finish: { coalescer.finish(sessionId: $0, outcome: $1, now: now) },
+        findExistingITermPane: { _ in existingPaneId },
+        focusITermPane: { paneId in
+          focusedIds.append(paneId)
+          return focusResult
+        },
+        openNewTab: { kind, command, dir, title in
+          openedTabs.append((kind, command, dir, title))
+          return true
+        }
+      )
+    }
+
+    // 1. 首次未找到已有附着标签 -> 新建 1 个 iTerm2 标签页
+    XCTAssertEqual(invoke(), .openedNewTab(.iterm))
+    XCTAssertEqual(openedTabs.count, 1)
+    XCTAssertEqual(openedTabs[0].0, .iterm)
+    XCTAssertTrue(openedTabs[0].1.contains("host attach 'pty-dup001'"))
+    XCTAssertTrue(focusedIds.isEmpty)
+
+    // 2. 新建后冷却期内连点 2 次 -> 全部跳过，不重复新建标签页
+    now = 100.4
+    XCTAssertEqual(invoke(), .skipped)
+    now = 101.2
+    XCTAssertEqual(invoke(), .skipped)
+    XCTAssertEqual(openedTabs.count, 1)
+
+    // 3. 冷却期过后，新标签页里的 haiyin host attach 已就绪 -> 聚焦复用，不新建标签页
+    now = 102.5
+    existingPaneId = "ITERM-LIVE-001"
+    XCTAssertEqual(invoke(), .focusedExisting("ITERM-LIVE-001"))
+    XCTAssertEqual(focusedIds, ["ITERM-LIVE-001"])
+    XCTAssertEqual(openedTabs.count, 1)
+
+    // 4. 聚焦后不加冷却，用户切回海印马上再点仍能立刻聚焦同一个标签页
+    now = 102.6
+    XCTAssertEqual(invoke(), .focusedExisting("ITERM-LIVE-001"))
+    XCTAssertEqual(focusedIds, ["ITERM-LIVE-001", "ITERM-LIVE-001"])
+    XCTAssertEqual(openedTabs.count, 1)
+
+    // 5. 竞态回退：查到旧分屏但聚焦瞬间它已被关闭（targetGone）-> 自动回退新建标签页
+    now = 105.0
+    focusResult = .targetGone
+    XCTAssertEqual(invoke(), .openedNewTab(.iterm))
+    XCTAssertEqual(openedTabs.count, 2)
+
+    // 6. 聚焦遇到权限等非离线错误（failed）-> 不新建标签页，也不加冷却
+    now = 108.0
+    focusResult = .failed
+    XCTAssertEqual(invoke(), .failed)
+    XCTAssertEqual(openedTabs.count, 2)
+    focusResult = .focused
+    XCTAssertEqual(invoke(), .focusedExisting("ITERM-LIVE-001"))
+
+    // 7. Terminal.app 降级路径 -> 不做 iTerm2 聚焦复用，直接走 Terminal.app 并受同会话冷却保护
+    now = 110.0
+    XCTAssertEqual(invoke(sessionId: "pty-termapp", target: .terminalApp), .openedNewTab(.terminalApp))
+    XCTAssertEqual(openedTabs.last?.0, .terminalApp)
+    now = 110.5
+    XCTAssertEqual(invoke(sessionId: "pty-termapp", target: .terminalApp), .skipped)
+  }
 }
