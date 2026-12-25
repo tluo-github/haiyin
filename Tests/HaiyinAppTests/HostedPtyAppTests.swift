@@ -1,3 +1,4 @@
+import AppKit
 import HaiyinCore
 import XCTest
 @testable import HaiyinApp
@@ -210,5 +211,143 @@ final class HostedPtyAppTests: XCTestCase {
     XCTAssertEqual(rebound?.role, .brain)
     XCTAssertEqual(rebound?.account, "brain@example.com")
     XCTAssertNil(rebound?.autoNamed)
+  }
+
+  // MARK: - 6. EscapeInterruptPolicy 按 Esc 打断策略边界
+
+  func testEscapeInterruptAllowsWorkingPtyAndITermWithoutModifiers() {
+    let ptyWorking = makeRow(tool: "claude", paneSessionId: "pty-a1b2c3d4", state: .working)
+    let itermWorking = makeRow(tool: "agy", paneSessionId: "w0t1p0:ABCDEF-1234", state: .working)
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    XCTAssertTrue(EscapeInterruptPolicy.shouldInterrupt(row: ptyWorking, now: now))
+    XCTAssertTrue(EscapeInterruptPolicy.shouldInterrupt(row: itermWorking, now: now))
+    // 大写锁定不应阻断单按 Esc
+    XCTAssertTrue(
+      EscapeInterruptPolicy.shouldInterrupt(
+        row: ptyWorking,
+        modifiers: [.capsLock],
+        now: now
+      )
+    )
+  }
+
+  func testEscapeInterruptRejectsNonWorkingStatesShellAndMissingPane() {
+    let nonWorkingStates: [AgentState] = [.done, .idle, .waiting, .missing, .error, .unknown]
+    for state in nonWorkingStates {
+      let row = makeRow(tool: "claude", paneSessionId: "pty-1234", state: state)
+      XCTAssertFalse(
+        EscapeInterruptPolicy.shouldInterrupt(row: row),
+        "状态 \(state) 不应允许 Esc 打断"
+      )
+    }
+
+    // 普通终端 shell 不允许打断
+    let shellRow = makeRow(tool: "shell", paneSessionId: "pty-shell1", state: .working)
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: shellRow))
+
+    // 无分屏或空分屏 ID 不允许打断
+    let noPaneRow = makeRow(tool: "claude", paneSessionId: nil, state: .working)
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: noPaneRow))
+
+    let emptyPaneRow = makeRow(tool: "claude", paneSessionId: "", state: .working)
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: emptyPaneRow))
+  }
+
+  func testEscapeInterruptRejectsMarkedTextOverlaysAndPreviewPane() {
+    let working = makeRow(tool: "codex", paneSessionId: "pty-9999", state: .working)
+
+    // 输入法组字期间拒绝
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: working, hasMarkedText: true))
+    // 弹窗 / sheet / 查看器 / 确认框打开时拒绝
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: working, hasModalOverlay: true))
+    // 文件预览栏打开时拒绝（优先关闭预览栏）
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: working, hasPreviewPane: true))
+  }
+
+  func testEscapeInterruptRejectsModifiersAndNonEscapeKeys() {
+    let working = makeRow(tool: "claude", paneSessionId: "pty-1234", state: .working)
+
+    // ⌘ / ⌃ / ⌥ / ⇧ 及组合修饰键 + Esc 全部拒绝
+    let disallowed: [NSEvent.ModifierFlags] = [
+      .command,
+      .control,
+      .option,
+      .shift,
+      [.command, .shift],
+      [.control, .option],
+    ]
+    for mods in disallowed {
+      XCTAssertFalse(
+        EscapeInterruptPolicy.shouldInterrupt(row: working, modifiers: mods),
+        "修饰键 \(mods) + Esc 应拒绝"
+      )
+    }
+
+    // 非 Esc 键码（例如回车 36、字母 A 0）拒绝
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: working, keyCode: 36))
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: working, keyCode: 0))
+  }
+
+  func testEscapeInterruptDebouncesWithin300ms() {
+    let working = makeRow(tool: "agy", paneSessionId: "pty-abcd", state: .working)
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+    // 首次无历史记录 -> 放行
+    XCTAssertTrue(EscapeInterruptPolicy.shouldInterrupt(row: working, lastTriggeredAt: nil, now: t0))
+
+    // 300ms 内连按 -> 拒绝
+    XCTAssertFalse(EscapeInterruptPolicy.shouldInterrupt(row: working, lastTriggeredAt: t0, now: t0))
+    XCTAssertFalse(
+      EscapeInterruptPolicy.shouldInterrupt(
+        row: working,
+        lastTriggeredAt: t0,
+        now: t0.addingTimeInterval(0.15)
+      )
+    )
+    XCTAssertFalse(
+      EscapeInterruptPolicy.shouldInterrupt(
+        row: working,
+        lastTriggeredAt: t0,
+        now: t0.addingTimeInterval(0.299)
+      )
+    )
+
+    // 满 300ms 及超过 300ms -> 放行
+    XCTAssertTrue(
+      EscapeInterruptPolicy.shouldInterrupt(
+        row: working,
+        lastTriggeredAt: t0,
+        now: t0.addingTimeInterval(0.300)
+      )
+    )
+    XCTAssertTrue(
+      EscapeInterruptPolicy.shouldInterrupt(
+        row: working,
+        lastTriggeredAt: t0,
+        now: t0.addingTimeInterval(0.45)
+      )
+    )
+  }
+
+  @MainActor
+  func testComposerNSTextViewCancelOperationHonorsMarkedTextAndCallback() {
+    let tv = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+    var escapeCount = 0
+    tv.onEscape = {
+      escapeCount += 1
+      return true
+    }
+
+    // 无组字时触发 onEscape 回调
+    XCTAssertFalse(tv.hasMarkedText())
+    tv.cancelOperation(nil)
+    XCTAssertEqual(escapeCount, 1)
+
+    // 模拟输入法组字中：不触发 onEscape，交还 super 处理
+    tv.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    XCTAssertTrue(tv.hasMarkedText())
+    tv.cancelOperation(nil)
+    XCTAssertEqual(escapeCount, 1)
   }
 }

@@ -95,12 +95,17 @@ enum Terminal {
     }
   }
 
-  /// 向后台 PTY 会话发送 Esc 打断当前操作
-  static func interruptPty(sessionId: String) {
+  /// 向在线会话（后台 PTY 或 iTerm2 分屏）发送 Esc 打断当前操作（异步执行，不阻塞主线程）
+  static func interruptSession(sessionId: String) {
     guard !sessionId.isEmpty else { return }
     DispatchQueue.global(qos: .userInitiated).async {
-      try? PtyHostClient.pressEscape(sessionId: sessionId)
+      try? ITermBridge.pressEscape(sessionId: sessionId)
     }
+  }
+
+  /// 向后台 PTY 会话发送 Esc 打断当前操作（兼容入口，转发至 `interruptSession`）
+  static func interruptPty(sessionId: String) {
+    interruptSession(sessionId: sessionId)
   }
 
   /// 读取后台 PTY 会话最近输出（已剥离 ANSI/OSC，排错查看用）

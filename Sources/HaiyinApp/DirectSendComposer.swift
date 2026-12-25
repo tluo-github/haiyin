@@ -256,9 +256,32 @@ enum ComposerImages {
   }
 }
 
-/// 输入框 NSTextView：⌘V 粘贴图片 / 图片文件、拖入图片文件 → 附件；文字照旧
+/// 输入框 NSTextView：⌘V 粘贴图片 / 图片文件、拖入图片文件 → 附件；Esc 避让输入法组字后尝试打断会话；文字照旧
 final class ComposerNSTextView: NSTextView {
   var onAttach: (([String]) -> Void)?
+  /// T224：焦点在输入框时按 Esc 的回调；返回 true 表示已消费（如打断 AI 或关预览栏）
+  var onEscape: (() -> Bool)?
+
+  override func cancelOperation(_ sender: Any?) {
+    if hasMarkedText() {
+      // NSTextView 父类本身不实现 cancelOperation:，禁止直接调用 super（会抛 unrecognized selector）；
+      // 输入法组字期间直接交给响应链，避免误触发会话打断。
+      nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
+      return
+    }
+    if let event = NSApp?.currentEvent, event.type == .keyDown {
+      let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      // ⌘. 等非单纯 Esc 的 cancelOperation 交给上层响应链，不误触发 Esc 打断
+      if event.keyCode != EscapeInterruptPolicy.escapeKeyCode || !mods.isEmpty {
+        nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
+        return
+      }
+    }
+    if onEscape?() == true {
+      return
+    }
+    // 未消费为打断时静默返回，避免 AppKit 默认弹出系统单词补全干扰输入
+  }
 
   override func paste(_ sender: Any?) {
     let pb = NSPasteboard.general
@@ -339,6 +362,7 @@ struct ComposerTextView: NSViewRepresentable {
   var isEnabled: Bool
   var onSubmit: () -> Void
   var onAttach: ([String]) -> Void = { _ in }
+  var onEscape: () -> Bool = { false }
 
   static let font = NSFont.systemFont(ofSize: 13)
   static let maxLines: CGFloat = 6
@@ -365,6 +389,7 @@ struct ComposerTextView: NSViewRepresentable {
     tv.textContainer?.widthTracksTextView = true
     tv.registerForDraggedTypes([.fileURL])
     tv.onAttach = { paths in context.coordinator.parent.onAttach(paths) }
+    tv.onEscape = { context.coordinator.parent.onEscape() }
     scroll.documentView = tv
     tv.delegate = context.coordinator
     tv.isRichText = false
