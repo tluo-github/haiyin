@@ -345,6 +345,7 @@ enum ISO {
 
 enum FileTail {
   static func modified(_ path: String) -> Date? { HaiyinPaths.modifiedDate(of: path) }
+  static func size(_ path: String) -> UInt64 { HaiyinPaths.fileSize(of: path) }
   static func lines(_ path: String, bytes: Int) -> [String] { HaiyinPaths.tailLines(of: path, bytes: bytes) }
   static func firstLine(_ path: String, max: Int = 256 * 1024) -> String? { HaiyinPaths.firstLine(of: path, maxBytes: max) }
 

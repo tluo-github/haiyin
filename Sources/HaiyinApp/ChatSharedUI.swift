@@ -543,12 +543,15 @@ struct ChatScrollPinState: Equatable {
   var initialSettled: Bool = false
   var userInteracting: Bool = false
   var lastMetrics: ScrollViewportMetrics? = nil
+  /// 离底状态下末尾来了新消息（非历史补加载），用于显示右下角「↓ 新消息」浮标
+  var hasUnreadTail: Bool = false
 
   mutating func resetForNewConversation() {
     pinnedToBottom = true
     initialSettled = false
     userInteracting = false
     lastMetrics = nil
+    hasUnreadTail = false
   }
 
   /// 点击跳转历史消息或加载更早记录时，主动解除贴底，避免把视图拉回底部
@@ -557,12 +560,19 @@ struct ChatScrollPinState: Equatable {
     initialSettled = true
   }
 
+  /// 点击「↓ 新消息」或自己刚发新消息时，恢复贴底并清零未读提示
+  mutating func jumpToBottom() {
+    pinnedToBottom = true
+    hasUnreadTail = false
+  }
+
   /// 同步用户的手动滚动阶段（拖拽、触控板/滚轮滑动、惯性滑行）
   mutating func updateScrollPhase(isUserDriven: Bool) {
     userInteracting = isUserDriven
     if isUserDriven, let m = lastMetrics {
       if m.isNearBottom {
         pinnedToBottom = true
+        hasUnreadTail = false
       } else {
         pinnedToBottom = false
         initialSettled = true
@@ -578,6 +588,7 @@ struct ChatScrollPinState: Equatable {
     if userInteracting {
       if metrics.isNearBottom {
         pinnedToBottom = true
+        hasUnreadTail = false
       } else {
         pinnedToBottom = false
         initialSettled = true
@@ -590,8 +601,10 @@ struct ChatScrollPinState: Equatable {
       return abs(metrics.contentHeight - prev.contentHeight) > 1
         || abs(metrics.viewportHeight - prev.viewportHeight) > 1
     }()
+    // 只有上一帧本身稳态贴底（非折叠越界钳制、非追底途中）且本帧尺寸未变时，minY 突然减小才视为无 scrollPhase 的滚轮/键盘上翻
     let scrolledUpManually: Bool = {
       guard let prev, !sizeChanged else { return false }
+      guard prev.isNearBottom, prev.maxY <= prev.contentHeight + 1 else { return false }
       return metrics.minY < prev.minY - 2
     }()
 
@@ -605,13 +618,16 @@ struct ChatScrollPinState: Equatable {
       if !pinnedToBottom && !sizeChanged {
         pinnedToBottom = true
       }
+      if pinnedToBottom || !metrics.canScroll {
+        hasUnreadTail = false
+      }
       if pinnedToBottom && !suppressAutoScroll && metrics.canScroll && metrics.distanceFromBottom > 4 {
         return .scrollToBottom
       }
       return .none
     }
 
-    // 当前不在底部且不是用户往上滚：处于贴底态时说明内容高度异步增长或 LazyVStack 估算修正，立刻追底
+    // 当前不在底部且不是用户往上滚：处于贴底态时说明内容高度异步增长或布局修正，立刻追底
     if pinnedToBottom && !suppressAutoScroll {
       return .scrollToBottom
     }
@@ -622,6 +638,17 @@ struct ChatScrollPinState: Equatable {
   func shouldScrollOnTailChange(isFirstContent: Bool, loadingEarlier: Bool) -> Bool {
     if loadingEarlier { return false }
     return isFirstContent || pinnedToBottom
+  }
+
+  /// 处理末尾消息新增或增长：贴底态（或首屏内容）返回 true 追底并清未读；离底态返回 false 并点亮 `hasUnreadTail`
+  mutating func noteTailChange(isFirstContent: Bool, loadingEarlier: Bool) -> Bool {
+    if loadingEarlier { return false }
+    if isFirstContent || pinnedToBottom {
+      hasUnreadTail = false
+      return true
+    }
+    hasUnreadTail = true
+    return false
   }
 }
 
