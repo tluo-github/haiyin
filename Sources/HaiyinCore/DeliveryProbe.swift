@@ -55,6 +55,12 @@ public struct DeliveryProbe {
     slashCommandName(line) != nil
   }
 
+  /// 判断发送文本是否为会触发会话重置的斜杠命令（`/clear`、`/new`、`/reset`）
+  public static func isResetSlashCommand(_ line: String) -> Bool {
+    guard let name = slashCommandName(line) else { return false }
+    return resetSlashCommands.contains(name)
+  }
+
   /// 判断某条 hook 事件是否确认了指定斜杠命令的投递：
   /// - `/clear`、`/new`、`/reset` 认同分屏 `SessionStart`（记录了 `sessionSource` 时要求为 `clear`，未记录则只认事件名）；
   /// - 其他斜杠命令收到同分屏任意新 hook 事件即视为已投递。

@@ -624,4 +624,213 @@ final class DirectSendTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(elapsed, 2.3, "应按默认 2.5 秒上限等待")
     XCTAssertLessThan(elapsed, 5.0, "不应干等 Claude/Codex 的 12 秒上限")
   }
+
+  // MARK: - T232：AgyLog 会话提取、尾部读取与 agy /clear 日志确认 + HookStore 换绑
+
+  func testAgyLogLatestConversationIdAndReadLogTail() throws {
+    // 1. Streaming 优先于 Created，且取最后一条；自动去除尾部空白与括号附加信息
+    let log1 = """
+    I1225 18:00:01.000 100 chat.go:10] Created conversation conv-old-1 (backend=cascade)
+    I1225 18:00:01.100 100 chat.go:20] Streaming conversation conv-old-1
+    I1225 18:01:02.000 100 input_loop.go:145] HandleUserInput called with text: "Streaming conversation fake-from-user"
+    I1225 18:02:03.000 100 chat.go:10] Created conversation conv-new-2 (backend=cascade)
+    I1225 18:02:03.200 100 chat.go:20] Streaming conversation conv-new-2   \r
+    """
+    XCTAssertEqual(AgyLog.latestConversationId(logText: log1), "conv-new-2")
+
+    // 2. 无 Streaming 时回退取最后一条 Created，并去掉括号与多余空白
+    let log2 = """
+    I1225 18:00:01.000 100 chat.go:10] Created conversation conv-a (backend=cascade)
+    I1225 18:00:02.000 100 chat.go:10] Created conversation conv-b(backend=cascade)
+    """
+    XCTAssertEqual(AgyLog.latestConversationId(logText: log2), "conv-b")
+
+    // 3. 空 ID 或纯括号不误认
+    XCTAssertNil(AgyLog.latestConversationId(logText: "Streaming conversation   \nCreated conversation (backend=cascade)"))
+
+    // 4. readLogTail：超大日志只读末尾、支持宽容 UTF-8 解码、空文件与不存在文件处理
+    let missingPath = tempDir.appendingPathComponent("missing.log").path
+    XCTAssertNil(AgyLog.readLogTail(at: missingPath))
+
+    let emptyPath = tempDir.appendingPathComponent("empty.log").path
+    FileManager.default.createFile(atPath: emptyPath, contents: Data())
+    XCTAssertEqual(AgyLog.readLogTail(at: emptyPath), "")
+    XCTAssertNil(AgyLog.readLogTail(at: emptyPath, maxBytes: 0))
+
+    let largePath = tempDir.appendingPathComponent("large.log").path
+    var data = Data(repeating: UInt8(ascii: "A"), count: 4096)
+    // 夹杂一段非合法 UTF-8 字节验证宽容解码
+    data.append(contentsOf: [0xFF, 0xFE, 0x0A])
+    data.append(Data("I1225 18:05:00.000 100 chat.go:20] Streaming conversation conv-tail-999\n".utf8))
+    try data.write(to: URL(fileURLWithPath: largePath))
+
+    let tail = try XCTUnwrap(AgyLog.readLogTail(at: largePath, maxBytes: 256))
+    XCTAssertLessThanOrEqual(tail.utf8.count, 300)
+    XCTAssertEqual(AgyLog.latestConversationId(logText: tail), "conv-tail-999")
+
+    // 5. DeliveryProbe.isResetSlashCommand
+    for cmd in ["/clear", " /CLEAR ", "/new", "/reset"] {
+      XCTAssertTrue(DeliveryProbe.isResetSlashCommand(cmd), "\(cmd) 应判为重置斜杠命令")
+    }
+    for nonReset in ["/compact", "/model", "/clear\n第二行", "/Users/a/b.png", "clear"] {
+      XCTAssertFalse(DeliveryProbe.isResetSlashCommand(nonReset), "\(nonReset) 不应判为重置斜杠命令")
+    }
+  }
+
+  func testAgyClearConfirmsViaLogTailAndRebindsHookStoreImmediately() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-clear-log").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-clear-log").path
+    let logPath = tempDir.appendingPathComponent("cli-20261225.log").path
+    let paneId = "PANE-AGY-LOG-CLEAR"
+    let oldConvId = "11111111-1111-1111-1111-111111111111"
+    let newConvId = "22222222-2222-2222-2222-222222222222"
+    let oldBrainFile = tempDir.path + "/custom-agy/brain/\(oldConvId)/.system_generated/logs/transcript_full.jsonl"
+
+    // 模拟旧会话已在 HookStore 落盘且绑定到该分屏（含旧 lastPrompt / lastReply）
+    let env = ["HAIYIN_PANE_ID": paneId]
+    let oldPre = try JSONSerialization.data(withJSONObject: [
+      "hookEventName": "PreInvocation",
+      "conversationId": oldConvId,
+      "transcriptPath": oldBrainFile,
+      "cwd": "/tmp/haiyin",
+      "lastUserInput": "旧任务指令"
+    ])
+    _ = HookStore.ingest(tool: .agy, stdinData: oldPre, env: env, now: Date().addingTimeInterval(-10), hooksDir: hooksDir)
+    let oldStop = try JSONSerialization.data(withJSONObject: [
+      "hookEventName": "Stop",
+      "conversationId": oldConvId,
+      "transcriptPath": oldBrainFile,
+      "cwd": "/tmp/haiyin",
+      "lastAssistantMessage": "旧回复内容"
+    ])
+    _ = HookStore.ingest(tool: .agy, stdinData: oldStop, env: env, now: Date().addingTimeInterval(-5), hooksDir: hooksDir)
+
+    // 发送前 agy 日志停留在旧会话
+    try """
+    I1225 18:00:01.000 100 chat.go:10] Created conversation \(oldConvId) (backend=cascade)
+    I1225 18:00:01.050 100 chat.go:20] Streaming conversation \(oldConvId)
+    """.write(toFile: logPath, atomically: true, encoding: .utf8)
+
+    var target = presence(id: "agy-t232", tool: .agy, state: .done, paneId: paneId)
+    target.conversationId = oldConvId
+    target.sessionFile = oldBrainFile
+
+    let started = Date()
+    let report = HaiyinCoordinator.deliverDirect(
+      target: target,
+      paneId: paneId,
+      text: "/clear",
+      deadline: Date().addingTimeInterval(15),
+      hooksDir: hooksDir,
+      pendingClearDir: clearDir,
+      sendLine: { _, _, _ in
+        // 模拟 agy 后台立刻切新会话写日志（但不触发 SessionStart hook）
+        let appended = """
+        \nI1225 18:03:00.000 100 chat.go:5] Starting new conversation
+        I1225 18:03:00.050 100 chat.go:10] Created conversation \(newConvId) (backend=cascade)
+        I1225 18:03:00.080 100 chat.go:20] Streaming conversation \(newConvId)
+        """
+        if let handle = FileHandle(forWritingAtPath: logPath) {
+          defer { try? handle.close() }
+          _ = try? handle.seekToEnd()
+          handle.write(Data(appended.utf8))
+        }
+      },
+      findAgyLog: { _, _ in logPath }
+    )
+
+    let elapsed = Date().timeIntervalSince(started)
+    XCTAssertTrue(report.delivered)
+    XCTAssertNil(report.error)
+    XCTAssertNil(report.note, "日志确认新会话后应直接确认，无未核对提示")
+    XCTAssertEqual(report.state, .idle)
+    XCTAssertLessThan(elapsed, 1.0, "日志出现新会话 ID 后应立刻返回")
+
+    // 校验 HookStore 状态快照与 PaneBinding 均已换绑到新会话
+    let states = HookStore().loadStates(hooksDir: hooksDir)
+    let matched = try XCTUnwrap(HookStore.matchRecord(paneId: paneId, tool: .agy, processStartDate: nil, in: states))
+    XCTAssertEqual(matched.sessionId, newConvId)
+    XCTAssertEqual(matched.event, "SessionStart")
+    XCTAssertEqual(matched.sessionSource, "clear")
+    XCTAssertEqual(matched.state, .idle)
+    XCTAssertEqual(matched.cwd, "/tmp/haiyin")
+    XCTAssertNil(matched.lastPrompt)
+    XCTAssertNil(matched.lastReply)
+    XCTAssertEqual(
+      matched.transcriptPath,
+      tempDir.path + "/custom-agy/brain/\(newConvId)/.system_generated/logs/transcript_full.jsonl",
+      "应沿用旧 sessionFile 的 brain 根目录构造新会话路径"
+    )
+
+    let bindingPath = HookStore.paneBindingFilePath(paneId: paneId, hooksDir: hooksDir)
+    let bindingData = try XCTUnwrap(FileManager.default.contents(atPath: bindingPath))
+    let binding = try JSONDecoder().decode(HookPaneSessionPolicy.PaneBinding.self, from: bindingData)
+    XCTAssertEqual(binding.sessionId, newConvId)
+    XCTAssertEqual(binding.state, .idle)
+    XCTAssertEqual(binding.tool, .agy)
+  }
+
+  func testAgyResetFallsBackToDefaultBrainRootAndDegradesWhenNoNewConversationInLog() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-reset-default").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-reset-default").path
+    let logPath = tempDir.appendingPathComponent("cli-default-root.log").path
+    let paneId = "PANE-AGY-RESET-DEF"
+    let oldConvId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    let newConvId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+    try "I1225 18:00:01.000 100 chat.go:20] Streaming conversation \(oldConvId)\n"
+      .write(toFile: logPath, atomically: true, encoding: .utf8)
+
+    let target = presence(id: "agy-t232-def", tool: .agy, state: .idle, paneId: paneId)
+
+    // 场景 1：日志未变化 → 平滑降级，不写新 SessionStart、不报错
+    let degraded = HaiyinCoordinator.deliverDirect(
+      target: target,
+      paneId: paneId,
+      text: "/reset",
+      deadline: Date().addingTimeInterval(15),
+      hooksDir: hooksDir,
+      pendingClearDir: clearDir,
+      sendLine: { _, _, _ in },
+      findAgyLog: { _, _ in logPath },
+      slashWaitLimit: 0.08,
+      slashPollInterval: 0.02
+    )
+    XCTAssertTrue(degraded.delivered)
+    XCTAssertNil(degraded.error)
+    XCTAssertEqual(degraded.note, "斜杠命令不触发提交事件，已按回车，未核对")
+    XCTAssertTrue(HookStore().loadStates(hooksDir: hooksDir).isEmpty)
+
+    // 场景 2：无 sessionFile 时 /new 确认新会话应回退到默认 ~/.gemini/antigravity-cli/brain/<id>/...
+    let confirmed = HaiyinCoordinator.deliverDirect(
+      target: target,
+      paneId: paneId,
+      text: "/new",
+      deadline: Date().addingTimeInterval(15),
+      hooksDir: hooksDir,
+      pendingClearDir: clearDir,
+      sendLine: { _, _, _ in
+        let line = "I1225 18:04:00.000 100 chat.go:20] Streaming conversation \(newConvId)\n"
+        if let handle = FileHandle(forWritingAtPath: logPath) {
+          defer { try? handle.close() }
+          _ = try? handle.seekToEnd()
+          handle.write(Data(line.utf8))
+        }
+      },
+      findAgyLog: { _, _ in logPath },
+      slashWaitLimit: 1.0,
+      slashPollInterval: 0.02
+    )
+    XCTAssertTrue(confirmed.delivered)
+    XCTAssertNil(confirmed.note)
+    XCTAssertEqual(confirmed.state, .idle)
+
+    let states = HookStore().loadStates(hooksDir: hooksDir)
+    let rec = try XCTUnwrap(HookStore.matchRecord(paneId: paneId, tool: .agy, processStartDate: nil, in: states))
+    XCTAssertEqual(rec.sessionId, newConvId)
+    XCTAssertEqual(
+      rec.transcriptPath,
+      NSHomeDirectory() + "/.gemini/antigravity-cli/brain/\(newConvId)/.system_generated/logs/transcript_full.jsonl"
+    )
+  }
 }

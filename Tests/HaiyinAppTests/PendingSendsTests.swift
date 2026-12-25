@@ -194,4 +194,61 @@ final class PendingSendsTests: XCTestCase {
     XCTAssertEqual(store.list(member).first?.status, .delivered)
     store.remove(s.id, memberId: member)
   }
+
+  // MARK: - T232：重置斜杠命令送达后立即移除气泡并触发界面刷新
+
+  func testResetSlashCommandsRemoveBubbleImmediatelyAndTriggerRefreshOnDelivered() async {
+    for cmd in ["/clear", "/new", "/reset"] {
+      var refreshCalls = 0
+      let store = PendingSendStore(
+        sendHandler: { _, _, _, _ in .delivered },
+        onResetDelivered: { refreshCalls += 1 }
+      )
+      store.submit(memberId: member, text: cmd, attachments: [])
+      await store.waitForSendTasks(memberId: member)
+
+      XCTAssertTrue(store.list(member).isEmpty, "\(cmd) 送达后应立即移除待送达气泡，不滞留 60 秒")
+      XCTAssertEqual(refreshCalls, 1, "\(cmd) 送达后应立即触发一次界面刷新")
+    }
+  }
+
+  func testNonResetCommandsAndFailedOrQueuedResetDoNotRemoveBubbleOrRefresh() async {
+    var refreshCalls = 0
+    let deliveredStore = PendingSendStore(
+      sendHandler: { _, _, _, _ in .delivered },
+      onResetDelivered: { refreshCalls += 1 }
+    )
+    deliveredStore.submit(memberId: member, text: "/compact", attachments: [])
+    deliveredStore.submit(memberId: member, text: "普通消息", attachments: [])
+    await deliveredStore.waitForSendTasks(memberId: member)
+
+    XCTAssertEqual(deliveredStore.list(member).count, 2, "非重置命令送达后应继续保留气泡走 60 秒兜底")
+    XCTAssertEqual(deliveredStore.list(member).map(\.status), [.delivered, .delivered])
+    XCTAssertEqual(refreshCalls, 0)
+
+    let failedStore = PendingSendStore(
+      sendHandler: { _, _, _, _ in .failed("投递失败") },
+      onResetDelivered: { refreshCalls += 1 }
+    )
+    failedStore.submit(memberId: member, text: "/clear", attachments: [])
+    await failedStore.waitForSendTasks(memberId: member)
+
+    XCTAssertEqual(failedStore.list(member).map(\.status), [.failed("投递失败")])
+    XCTAssertEqual(refreshCalls, 0)
+
+    let queuedStore = PendingSendStore(
+      isQueuedSettled: { _, _ in false },
+      queuedPollInterval: 60,
+      sendHandler: { _, _, _, _ in .queued(seq: 77) },
+      onResetDelivered: { refreshCalls += 1 }
+    )
+    queuedStore.submit(memberId: member, text: "/clear", attachments: [])
+    await queuedStore.waitForSendTasks(memberId: member)
+
+    XCTAssertEqual(queuedStore.list(member).map(\.status), [.queued])
+    XCTAssertEqual(refreshCalls, 0)
+    if let id = queuedStore.list(member).first?.id {
+      queuedStore.remove(id, memberId: member)
+    }
+  }
 }
