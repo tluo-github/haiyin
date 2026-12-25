@@ -366,6 +366,18 @@ public static class ToolSummary
         return lines.Count == 0 ? null : string.Join("\n", lines);
     }
 
+    /// <summary>AI 写的一句说明（Claude 的 description、agy 的 toolSummary / Description）。</summary>
+    public static string? Note(JsonElement? input) => First(input, "description", "toolSummary", "Description");
+
+    /// <summary>工具的主要对象：命令、文件路径、搜索词或网址。</summary>
+    public static string? Target(JsonElement? input) => First(input,
+        "command", "CommandLine", "pattern", "Query", "query", "file_path", "filePath", "notebook_path", "path", "AbsolutePath",
+        "TargetFile", "DirectoryPath", "url", "Url");
+
+    private static string? First(JsonElement? input, params string[] keys) => input is { ValueKind: JsonValueKind.Object } i
+        ? keys.Select(k => HookParser.NonEmpty(HookParser.Str(i, k))).FirstOrDefault(v => v is not null)
+        : null;
+
     public static string Summarize(string toolName, JsonElement? input)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
