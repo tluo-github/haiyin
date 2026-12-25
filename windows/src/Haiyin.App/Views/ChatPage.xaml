@@ -47,10 +47,10 @@
                 </StackPanel>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button x:Name="InterruptButton" Click="OnInterruptClick" ToolTipService.ToolTip="打断当前回复（相当于按 Esc）">
+                <Button x:Name="InterruptButton" Click="OnInterruptClick" ToolTipService.ToolTip="按 Esc 或点击打断">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE71A;" FontSize="13" />
-                        <TextBlock Text="打断" />
+                        <TextBlock x:Name="InterruptText" Text="打断" />
                     </StackPanel>
                 </Button>
                 <Button x:Name="StopButton" Click="OnStopClick" ToolTipService.ToolTip="结束后台进程，之后发消息会自动恢复会话">
@@ -77,8 +77,9 @@
 
         <!-- 时间线：居中阅读列 -->
         <ScrollViewer x:Name="Scroller" Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="24,4,24,12"
-                      HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" SizeChanged="OnScrollerSizeChanged">
-            <Grid x:Name="ReadingColumn" HorizontalAlignment="Center">
+                      HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" SizeChanged="OnScrollerSizeChanged"
+                      ViewChanged="OnScrollerViewChanged">
+            <Grid x:Name="ReadingColumn" HorizontalAlignment="Center" SizeChanged="OnReadingColumnSizeChanged">
                 <TextBlock x:Name="EmptyText" Margin="0,40,0,0" HorizontalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" Text="对话内容会显示在这里。" />
                 <StackPanel Spacing="10">
@@ -89,6 +90,13 @@
                 </StackPanel>
             </Grid>
         </ScrollViewer>
+
+        <!-- 往上翻看历史时来了新消息：点它回到底部（实底强调色，深浅主题与背景图上都清楚） -->
+        <Button x:Name="NewMessageButton" Grid.Row="2" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,28,12" Padding="14,6" CornerRadius="16"
+                Click="OnNewMessageClick" ToolTipService.ToolTip="回到最新消息" AutomationProperties.Name="新消息，回到底部">
+            <TextBlock Text="↓ 新消息" FontSize="12.5" />
+        </Button>
 
         <!-- 底部：正在做什么 + 附件 + 输入框；有背景图时垫一块半透明底板 -->
         <Border x:Name="InputPlate" Grid.Row="3" MaxWidth="968">

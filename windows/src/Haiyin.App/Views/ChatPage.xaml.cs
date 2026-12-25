@@ -49,6 +49,15 @@ public sealed partial class ChatPage : Page
     private string? _lastPaneKey;
     private readonly WallpaperLayer _wallpaper;
     private bool _wallpaperOn;
+    // 贴底 / 离底与「↓ 新消息」；追底窗口：新内容刚排版的一小段时间里高度再变也跟到底
+    private readonly TimelinePinState _pin = new();
+    private DateTimeOffset _followUntil;
+    // 打断：上次发送时间、「已发送打断…」显示到什么时候、输入法组字
+    private DateTimeOffset? _lastInterrupt;
+    private DateTimeOffset _interruptNoticeUntil;
+    private bool _composing;
+    private DateTimeOffset _composingEndedAt;
+    private UIElement? _keyRoot;
 
     public ChatPage()
     {
@@ -58,9 +67,29 @@ public sealed partial class ChatPage : Page
         Loaded += (_, _) => App.Services.WallpaperChanged += OnWallpaperChanged;
         _timer.Tick += (_, _) => Tick();
         InputBox.TextChanged += (_, _) => SaveDraft();
+        InputBox.TextCompositionStarted += (_, _) => _composing = true;
+        InputBox.TextCompositionEnded += (_, _) =>
+        {
+            _composing = false;
+            _composingEndedAt = DateTimeOffset.Now;
+        };
+        // 挂在窗口内容根上：焦点在输入框、阅读区或左栏都能按 Esc 打断；离开页面即摘掉
+        Loaded += (_, _) =>
+        {
+            _keyRoot = XamlRoot?.Content;
+            if (_keyRoot is not null)
+            {
+                _keyRoot.PreviewKeyDown += OnRootPreviewKeyDown;
+            }
+        };
         Unloaded += (_, _) =>
         {
             App.Services.WallpaperChanged -= OnWallpaperChanged;
+            if (_keyRoot is not null)
+            {
+                _keyRoot.PreviewKeyDown -= OnRootPreviewKeyDown;
+                _keyRoot = null;
+            }
             SaveDraft();
             _timer.Stop();
             if (Hosting is { } h)
@@ -220,7 +249,10 @@ public sealed partial class ChatPage : Page
         OfflinePill.Visibility = kind == "offline" ? Visibility.Visible : Visibility.Collapsed;
         MetaText.Text = $"{(s.Tool == SessionTool.Claude ? "Claude Code" : "agy")} · {s.Cwd}";
 
-        InterruptButton.IsEnabled = running;
+        var working = running && s.Status == SessionStatus.Working;
+        var interruptSent = working && DateTimeOffset.Now < _interruptNoticeUntil;
+        InterruptButton.IsEnabled = working && !interruptSent;
+        InterruptText.Text = interruptSent ? "已发送打断…" : "打断";
         StopButton.IsEnabled = running;
         OutputButton.IsEnabled = running;
         SendButton.IsEnabled = Hosting is not null && !_sending;
@@ -287,6 +319,66 @@ public sealed partial class ChatPage : Page
     {
         var available = e.NewSize.Width - Scroller.Padding.Left - Scroller.Padding.Right - 16;
         ReadingColumn.Width = Math.Max(200, Math.Min(ReadingColumnMaxWidth, available));
+        // 窗口缩放、底部状态条显隐只改变可视高度，不算离底
+        if (_pin.Pinned)
+        {
+            ScrollToBottomSoon();
+        }
+    }
+
+    private void OnScrollerViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        _pin.OnScrolled(Scroller.VerticalOffset, Scroller.ScrollableHeight);
+        UpdateNewMessageButton();
+    }
+
+    /// <summary>内容高度变了：新消息排版或窗口变宽就跟到底；用户自己展开折叠内容则不追底。</summary>
+    private void OnReadingColumnSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_pin.Pinned)
+        {
+            return;
+        }
+        if (DateTimeOffset.Now < _followUntil || Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.5)
+        {
+            ScrollToBottomSoon();
+        }
+        else
+        {
+            _ui.TryEnqueue(DispatcherQueuePriority.Low, () => _pin.OnUserExpanded(Scroller.VerticalOffset, Scroller.ScrollableHeight));
+        }
+    }
+
+    /// <summary>等这一轮布局完成后滚到底（排队期间用户往上翻了就不滚）。</summary>
+    private void ScrollToBottomSoon() => _ui.TryEnqueue(DispatcherQueuePriority.Low, () =>
+    {
+        if (_pin.Pinned)
+        {
+            Scroller.UpdateLayout();
+            Scroller.ChangeView(null, Scroller.ScrollableHeight, null, disableAnimation: true);
+        }
+    });
+
+    private void FollowTail()
+    {
+        _followUntil = DateTimeOffset.Now.AddSeconds(1);
+        ScrollToBottomSoon();
+    }
+
+    private void JumpToBottom()
+    {
+        _pin.JumpToBottom();
+        UpdateNewMessageButton();
+        FollowTail();
+    }
+
+    private void UpdateNewMessageButton() =>
+        NewMessageButton.Visibility = _pin.HasUnread ? Visibility.Visible : Visibility.Collapsed;
+
+    private void OnNewMessageClick(object sender, RoutedEventArgs e)
+    {
+        JumpToBottom();
+        InputBox.Focus(FocusState.Programmatic);
     }
 
     private void ReadTranscript(Session s)
@@ -334,10 +426,18 @@ public sealed partial class ChatPage : Page
         _lastInteractive = interactive;
         if (lines.Count > 0 || fresh)
         {
+            var previous = LastMessageBlock(_blocks);
             _blocks = TimelineBlocks.Build(AllItems());
+            _newMessage = LastMessageBlock(_blocks) is { } last && !last.SameAs(previous);
         }
         SyncTimeline(lines.Count > 0);
     }
+
+    // 本次读到的内容里有没有新消息（工具步骤不算）
+    private bool _newMessage;
+
+    private static TimelineBlock? LastMessageBlock(IReadOnlyList<TimelineBlock> blocks) =>
+        blocks.LastOrDefault(b => b.Kind != TimelineBlockKind.Tools);
 
     /// <summary>更早翻出来的条目 + 实时解析的尾部。</summary>
     private IReadOnlyList<TranscriptItem> AllItems()
@@ -364,6 +464,8 @@ public sealed partial class ChatPage : Page
         _blocks = [];
         _windowStart = -1;
         _lastInteractive = null;
+        _pin.JumpToBottom();
+        UpdateNewMessageButton();
         LoadEarlierButton.Visibility = Visibility.Collapsed;
     }
 
@@ -377,7 +479,6 @@ public sealed partial class ChatPage : Page
         var blocks = _blocks;
         var pending = PendingQuestion(blocks);
         var interactive = IsRunning;
-        var atBottom = Scroller.VerticalOffset >= Scroller.ScrollableHeight - 60;
         var changed = false;
 
         // 尾部窗口：首次只渲染最近一页，起点锚定后新块只在尾部追加
@@ -425,9 +526,13 @@ public sealed partial class ChatPage : Page
         {
             ReportPane();
         }
-        if ((changed || hasNewLines) && atBottom)
+        if (changed || hasNewLines)
         {
-            _ui.TryEnqueue(DispatcherQueuePriority.Low, () => Scroller.ChangeView(null, Scroller.ScrollableHeight, null, disableAnimation: true));
+            if (_pin.OnTailChanged(isMessage: hasNewLines && _newMessage))
+            {
+                FollowTail();
+            }
+            UpdateNewMessageButton();
         }
     }
 
@@ -894,6 +999,55 @@ public sealed partial class ChatPage : Page
 
     // ---------------- 发送与作答 ----------------
 
+    /// <summary>Esc 直接打断正在工作的 AI（避让弹窗、菜单与输入法，规则见 <see cref="EscapeInterruptPolicy"/>）。</summary>
+    private void OnRootPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Escape || e.Handled)
+        {
+            return;
+        }
+        var context = new EscapeKeyContext
+        {
+            Running = IsRunning,
+            Status = App.Services.Sessions?.Get(_sessionId)?.Status,
+            HasModifiers = IsDown(Windows.System.VirtualKey.Control) || IsDown(Windows.System.VirtualKey.Menu) || IsDown(Windows.System.VirtualKey.Shift)
+                || IsDown(Windows.System.VirtualKey.LeftWindows) || IsDown(Windows.System.VirtualKey.RightWindows),
+            IsRepeat = e.KeyStatus.WasKeyDown,
+            HasOverlay = Ui.IsDialogOpen || HasOpenPopup(),
+            // 取消候选的那一下 Esc 可能在组字结束事件之后才到，留一点余量
+            IsComposing = _composing || DateTimeOffset.Now - _composingEndedAt < TimeSpan.FromMilliseconds(150),
+        };
+        if (EscapeInterruptPolicy.ShouldInterrupt(context, DateTimeOffset.Now, _lastInterrupt))
+        {
+            e.Handled = true;
+            _ = InterruptAsync();
+        }
+    }
+
+    private static bool IsDown(Windows.System.VirtualKey key) =>
+        InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+    /// <summary>菜单、下拉等弹层开着（悬停提示不算）。</summary>
+    private bool HasOpenPopup() =>
+        Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Any(p => p.Child is not ToolTip);
+
+    /// <summary>发出打断，按钮短暂显示「已发送打断…」（状态离开「工作中」就提前复位）。</summary>
+    private async Task InterruptAsync()
+    {
+        if (Hosting?.SendEscape(_sessionId) != true)
+        {
+            return;
+        }
+        _lastInterrupt = DateTimeOffset.Now;
+        _interruptNoticeUntil = _lastInterrupt.Value.AddMilliseconds(1200);
+        Tick();
+        await Task.Delay(1250);
+        if (_session is not null)
+        {
+            RenderHeader(_session);
+        }
+    }
+
     private void OnInputPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != Windows.System.VirtualKey.Enter)
@@ -936,6 +1090,7 @@ public sealed partial class ChatPage : Page
             RenderAttachments();
             DraftStore.Clear(_sessionId);
             NoticeBar.IsOpen = false;
+            JumpToBottom();
             App.MainWindow?.RefreshSidebar();
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException or InvalidDataException)
@@ -962,7 +1117,7 @@ public sealed partial class ChatPage : Page
 
     // ---------------- 顶部按钮 ----------------
 
-    private void OnInterruptClick(object sender, RoutedEventArgs e) => Hosting?.Interrupt(_sessionId);
+    private void OnInterruptClick(object sender, RoutedEventArgs e) => _ = InterruptAsync();
 
     private async void OnStopClick(object sender, RoutedEventArgs e)
     {

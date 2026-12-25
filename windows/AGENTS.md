@@ -35,6 +35,7 @@
 - 文件 / 文件夹选择框用 `Views/Pickers`（`Microsoft.Windows.Storage.Pickers`，按窗口 Id 打开）；选择框挂在主窗口下，UI 自动化要从主窗口子级找，PrintWindow 截图里看不到它。
 - 目录联接只用 `Junction.Remove`（非递归）删除；对含联接的目录做 `Directory.Delete(recursive: true)` 会报拒绝访问（测试清理先摘联接）。
 - 微信流收件接口：`%USERPROFILE%\.haiyin\bin\haiyin.exe inbox --source wechatflow --chat <聊天名> [--agent] [--skill] [--meta] --json -- <md> [附件...]`，参数与 `--json` 字段对齐 Mac 端 T52/T59/T71，只增不删；CLI 经本机命名管道（`HaiyinPaths.InboxPipeName`，CurrentUserOnly）交给 App，App 没开就按 `~/.haiyin/state/app-path.txt` 拉起；退出码 0 / 2 参数错 / 4 海印没开且拉不起来（未复制材料，可重试）/ 1 其他。改接口要通知微信流（`D:\Code\WeChatKB`）。增量按「已交付消息条数」切片（微信流合并时会改 md 前部：front matter、红包金额），字节偏移只在没有消息头时兜底；CLI 交单前 `AllowSetForegroundWindow` 让出前台，后台调起时收件窗也能到最前。
+- Claude Code（2.1.358 实测）被 Esc 打断时不触发任何 hook：状态靠会话文件里的 `[Request interrupted by user]` 标记复位（`InterruptProbe`）；还没输出就打断时它会撤回这一轮、把原消息放回输入框且不写标记，下次投递前要先发一次 Ctrl+C 清空，否则两条消息会拼在一起。
 - 外部唤起时弹窗前要等页面 `XamlRoot` 就绪：App 刚被拉起就 `ShowAsync` 会抛 E_INVALIDARG，在 async void 里直接崩溃（实测崩过）。
 - 托管会话不解析终端输出；排错时可用 `HostedSessionManager.RecentOutput` 看去掉控制序列后的最近输出。
 - 双主题统一使用 WinUI `ThemeResource`，不写死黑白颜色值。

@@ -29,6 +29,8 @@ public sealed class HostedSessionManager : IDisposable
         public ConPtySession Pty { get; } = pty;
         public double StartedEpoch { get; } = startedEpoch;
         public double LastHookEpoch { get; set; }
+        /// <summary>刚打断过：Claude 可能把原消息放回了自己的输入框，下次投递前要先清掉。</summary>
+        public volatile bool InputMayHoldPrompt;
     }
 
     private readonly HaiyinPaths _paths;
@@ -133,6 +135,7 @@ public sealed class HostedSessionManager : IDisposable
         }
         if (hosted is not null && !hosted.Pty.HasExited)
         {
+            ClearRestoredPrompt(hosted);
             hosted.Pty.SendPaste(text);
             if (string.IsNullOrWhiteSpace(hosted.Session.Title))
             {
@@ -225,8 +228,84 @@ public sealed class HostedSessionManager : IDisposable
         return latest is not null && latest.UpdatedAtEpoch >= hosted.StartedEpoch - 2 ? latest : null;
     }
 
-    /// <summary>按 Esc：打断当前生成。</summary>
-    public void Interrupt(string sessionId) => WithRunning(sessionId, h => h.Pty.SendEscape());
+    /// <summary>按 Esc 打断当前生成：只在进程在跑且 AI 正在工作时发送，否则忽略。返回是否发出。</summary>
+    public bool SendEscape(string sessionId)
+    {
+        Hosted? hosted;
+        lock (_gate)
+        {
+            _hosted.TryGetValue(sessionId, out hosted);
+        }
+        if (hosted is null || hosted.Pty.HasExited || _sessions.Get(sessionId) is not { Status: SessionStatus.Working } session)
+        {
+            return false;
+        }
+        var probe = session.Tool == SessionTool.Claude && TranscriptLocator.Resolve(session, Environment().UserProfile) is { } path
+            ? new InterruptProbe(path)
+            : null;
+        try
+        {
+            hosted.Pty.SendEscape();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            // 刚好退出了（ObjectDisposedException 也属于 InvalidOperationException）
+            return false;
+        }
+        if (probe is not null)
+        {
+            hosted.InputMayHoldPrompt = true;
+            _ = SettleInterruptAsync(hosted, probe, _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Claude 被打断时不触发 Stop hook，状态会一直停在「工作中」：等会话文件里出现打断标记后置为空闲。
+    /// 还没输出就被打断时，Claude 会撤回这一轮、把原消息放回输入框，也不写标记：3 秒没有任何输出就按这种情况处理。
+    /// 期间若有更新的 hook（比如又开始了一轮），以 hook 为准。
+    /// </summary>
+    private async Task SettleInterruptAsync(Hosted hosted, InterruptProbe probe, double sentEpoch)
+    {
+        var id = hosted.Session.Id;
+        for (var i = 0; i < 75 && Volatile.Read(ref _disposed) == 0 && !hosted.Pty.HasExited; i++)
+        {
+            await Task.Delay(200).ConfigureAwait(false);
+            var outcome = probe.Check();
+            if (outcome == InterruptOutcome.Interrupted)
+            {
+                hosted.InputMayHoldPrompt = false;
+            }
+            else if (outcome == InterruptOutcome.Output || i < 14)
+            {
+                continue;
+            }
+            // 先收下打断前后刚落盘的 hook，免得随后的轮询又把状态改回「工作中」
+            await Task.Delay(300).ConfigureAwait(false);
+            PollHooks();
+            var newTurn = LatestHook(id) is { Event: "UserPromptSubmit" } hook && hook.UpdatedAtEpoch > sentEpoch;
+            if (!newTurn && !hosted.Pty.HasExited && _sessions.Get(id)?.Status == SessionStatus.Working)
+            {
+                _sessions.UpdateStatus(id, SessionStatus.Idle);
+                Raise(id);
+            }
+            return;
+        }
+    }
+
+    /// <summary>
+    /// 清掉 Claude 放回输入框的旧消息，否则会和新消息拼在一起发出去。用一次 Ctrl+C：有字就清空，没字只是一句提示（连按两次才退出）。
+    /// </summary>
+    private static void ClearRestoredPrompt(Hosted hosted)
+    {
+        if (!hosted.InputMayHoldPrompt)
+        {
+            return;
+        }
+        hosted.InputMayHoldPrompt = false;
+        hosted.Pty.SendInterrupt();
+        Thread.Sleep(250);
+    }
 
     /// <summary>结束会话进程（可之后再恢复）。</summary>
     public void Stop(string sessionId)
@@ -343,6 +422,11 @@ public sealed class HostedSessionManager : IDisposable
                 continue;
             }
             h.LastHookEpoch = latest.UpdatedAtEpoch;
+            if (latest.Event == "UserPromptSubmit")
+            {
+                // 又提交了新的一轮（比如在附着的终端里），输入框已经空了
+                h.InputMayHoldPrompt = false;
+            }
             var current = _sessions.Get(h.Session.Id);
             if (current is null)
             {
@@ -476,19 +560,6 @@ public sealed class HostedSessionManager : IDisposable
         foreach (var s in _sessions.List().Where(s => s.IsOnline))
         {
             _sessions.UpdateStatus(s.Id, SessionStatus.Offline);
-        }
-    }
-
-    private void WithRunning(string sessionId, Action<Hosted> action)
-    {
-        Hosted? hosted;
-        lock (_gate)
-        {
-            _hosted.TryGetValue(sessionId, out hosted);
-        }
-        if (hosted is not null && !hosted.Pty.HasExited)
-        {
-            action(hosted);
         }
     }
 
