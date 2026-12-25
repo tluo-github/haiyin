@@ -1,5 +1,4 @@
 using Haiyin.Core;
-using Haiyin.Core.Auth;
 using Haiyin.Core.Hosting;
 using Haiyin.Core.Models;
 using Haiyin.Core.Setup;
@@ -14,7 +13,6 @@ namespace Haiyin.App.Services;
 /// <summary>App 级共享服务：数据目录、数据库与各 Store、CLI 环境、托管会话。数据库打不开时 App 照常启动并提示原因。</summary>
 internal sealed class AppServices : IDisposable
 {
-    private static readonly HttpClient Http = CreateHttpClient();
     private static readonly TimeSpan TokenIndexInterval = TimeSpan.FromMinutes(1);
 
     private readonly Timer? _tokenTimer;
@@ -38,7 +36,6 @@ internal sealed class AppServices : IDisposable
             TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile, offsets: new SessionFileOffsetStore(db));
             _tokenTimer = new Timer(_ => IndexTokensInBackground(), null, TimeSpan.FromSeconds(5), TokenIndexInterval);
         }
-        Account = new AccountService(Http, new DpapiTokenStore(paths), MachineIdentity.ForThisMachine(paths), Settings, DailyTokens);
     }
 
     public HaiyinPaths Paths { get; }
@@ -48,7 +45,6 @@ internal sealed class AppServices : IDisposable
     public WorkspaceStore? Workspaces { get; }
     public SessionStore? Sessions { get; }
     public DailyTokenStore? DailyTokens { get; }
-    public AccountService Account { get; }
 
     /// <summary>桌面通知（W12）；App 启动时注册。</summary>
     public NotificationService Notifications { get; } = new();
@@ -82,6 +78,9 @@ internal sealed class AppServices : IDisposable
     public CliEnvironmentService CliEnvironment { get; }
     public HostedSessionManager? Hosting { get; }
     public TokenUsageIndexer? TokenIndexer { get; }
+
+    /// <summary>单会话概览（模型、上下文、Token 分项、步骤），按文件大小与修改时间缓存。</summary>
+    public SessionStatsReader SessionStats { get; } = new();
     public string? StartupError { get; }
 
     /// <summary>最近一次环境检测结果（未检测过为 null）。</summary>
@@ -256,15 +255,6 @@ internal sealed class AppServices : IDisposable
         _tokenTimer?.Dispose();
         Notifications.Dispose();
         Hosting?.Dispose();
-        Account.Dispose();
         Db?.Dispose();
-    }
-
-    /// <summary>只用于连总持（未登录时不会发请求）；走系统代理设置。</summary>
-    private static HttpClient CreateHttpClient()
-    {
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd($"Haiyin-Windows/{AppInfo.Version}");
-        return http;
     }
 }

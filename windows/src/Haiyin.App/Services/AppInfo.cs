@@ -4,7 +4,7 @@ namespace Haiyin.App.Services;
 
 internal static class AppInfo
 {
-    /// <summary>程序版本（去掉 +提交哈希 后缀），如 0.1.0。</summary>
+    /// <summary>程序版本（去掉 +提交哈希 后缀），如 1.6.0。</summary>
     public static string Version
     {
         get

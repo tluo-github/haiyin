@@ -252,6 +252,8 @@ public sealed partial class TranscriptParser(SessionTool tool)
                 Kind = TranscriptItemKind.Tool,
                 Text = ToolSummary.Summarize(name, input),
                 Detail = ToolSummary.Details(input),
+                Note = ToolSummary.Note(input),
+                Target = ToolSummary.Target(input),
                 ToolName = name,
                 ToolCallId = callId,
                 Timestamp = ts,

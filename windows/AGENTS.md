@@ -1,22 +1,22 @@
 # AGENTS.md — 海印 Windows 版（`windows/`）
 
-站长是资深开发：全程中文、精简、照实汇报。先读总架构 `../docs/windows-plan.md`、总持对接契约 `../docs/zongchi-ai-gateway.md` 与任务单 `TODO.md`。
+站长是资深开发：全程中文、精简、照实汇报。先读总架构 `../docs/windows-plan.md` 与任务单 `TODO.md`。
 
 ## 定位与红线
 - **订阅路线 + 小白无黑框壳**：WinUI 3 + C# / .NET 10 原生桌面端，本机通过 **Win32 ConPTY 后台无黑框托管**用户自己订阅的官方 **Claude Code / agy CLI**（跳过已停用的 Codex），平时不弹出黑框 Windows Terminal。
-- **凭据不出本机**：**绝不抽取、读取或中转**各家 AI CLI 的登录凭据与 OAuth token；总持登录令牌必须用 Windows DPAPI（`ProtectedData.Protect`）加密保存，绝不明文落盘或打印日志。
+- **凭据不出本机**：**绝不抽取、读取或中转**各家 AI CLI 的登录凭据与 OAuth token。
 - **AI CLI 零破坏配置**：不写 MCP、不覆盖各家原有设置；仅允许合并写入带 `# haiyin-hook` 标记的 hooks 条目与技能目录联接（Junction，`mklink /J`，无需管理员权限）。
   - **站长授权特例（2026-12-24，同 Mac「启动免信任弹窗」）**：海印托管启动 Claude Code 前，只把 `~/.claude.json` 里 `projects["<工作目录>"].hasTrustDialogAccepted` 置为 true，其他键值原样保留（`ClaudeWorkspaceTrust`）。原因：「Trust this folder?」默认选中「No, exit」，后台托管看不到画面会直接退出。
 - **只读文件、不读屏幕**：状态只认 hooks 上报（`haiyin.exe hook`），对话内容与 token 统计只读各家本机 JSONL 会话文件；不解析终端 ANSI 屏幕内容来猜状态。
-- **联网边界**：未登录总持账号时 App 100% 本地运行不联网；登录总持账号后仅连 `https://app.quotlet.com` 做账号校验与每日 Token 统计同步（只传项目短名，不传完整路径与聊天正文）。唯一例外（W13，同 Mac 端 `AppUpdater`）：站长手动点「检查更新」时连 GitHub（`releases/latest` 跳转、`SHA256SUMS.txt`、安装包，可选 Release API 取说明），启动与后台绝不自动查更新；安装包 SHA-256 不一致一律删除拒装。
+- **联网边界**：**不登录、不注册**（站长 2026-12-25 定，总持账号登录与 Token 上报已整体去掉，不要加回），App 100% 本地运行不联网。唯一例外（W13，同 Mac 端 `AppUpdater`）：站长手动点「检查更新」时连 GitHub（`releases/latest` 跳转、`SHA256SUMS.txt`、安装包，可选 Release API 取说明），启动与后台绝不自动查更新；安装包 SHA-256 不一致一律删除拒装。
 - **不碰 Mac 代码**：只改 `windows/` 目录，不改动上层 `Sources/`、`Tests/`、`Package.swift`、`app/`；装新 NuGet 包先说明；不擅自 `git push`。
 
 ## 技术栈与工程结构
 - 解决方案：`windows/Haiyin.sln`（.NET 10，WinUI 3 / Windows App SDK 2.7+）
-  - `src/Haiyin.Core`：SQLite WAL 存储、总持 PKCE 登录/DPAPI/`PUT /api/ingest/daily` 同步、Win32 ConPTY 无黑框托管、Hooks 状态读写、Claude/agy JSONL 解析、技能/卡片与 Junction 分发、微信流增量收件。
+  - `src/Haiyin.Core`：SQLite WAL 存储、Win32 ConPTY 无黑框托管、Hooks 状态读写、Claude/agy JSONL 解析、技能/卡片与 Junction 分发、微信流增量收件。
   - `src/Haiyin.Cli`（`haiyin.exe`）：轻量 CLI（`hook` / `inbox` / `attach`）。
   - `src/Haiyin.App`：WinUI 3 原生桌面端（一键安装登录引导、对话工作台、技能与卡片、微信流收件、设置）。
-  - `tests/Haiyin.Core.Tests`：xUnit 单测（全部业务逻辑、SQLite、ConPTY/Hook/JSONL/总持/技能/微信流单测，确保 `dotnet test` 零 GUI 依赖即可全跑）。
+  - `tests/Haiyin.Core.Tests`：xUnit 单测（全部业务逻辑、SQLite、ConPTY/Hook/JSONL/技能/微信流单测，确保 `dotnet test` 零 GUI 依赖即可全跑）。
 
 ## 开发与自测约定
 - 每个任务对应 `windows/tasks/Wxx.md`：开工先读对应规格，按验收标准写单测。

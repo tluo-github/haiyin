@@ -49,6 +49,17 @@ public sealed partial class ChatPage : Page
     private string? _lastPaneKey;
     private readonly WallpaperLayer _wallpaper;
     private bool _wallpaperOn;
+    // 「正在做什么」条：只在工作中每秒走一次；离开页面后不再启动
+    private readonly DispatcherTimer _workingTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private WorkingActivity? _activity;
+    private bool _left;
+    // 步骤清单
+    // 整份会话文件的概览（后台读取，右栏与步骤条共用）
+    private SessionStatsSnapshot? _stats;
+    private bool _statsReading;
+    private bool _statsDirty;
+    private SessionStepPlan? _shownSteps;
+    private bool _stepsExpanded;
     // 贴底 / 离底与「↓ 新消息」；追底窗口：新内容刚排版的一小段时间里高度再变也跟到底
     private readonly TimelinePinState _pin = new();
     private DateTimeOffset _followUntil;
@@ -66,6 +77,7 @@ public sealed partial class ChatPage : Page
         _wallpaper = new WallpaperLayer(RootGrid, welcome: false);
         Loaded += (_, _) => App.Services.WallpaperChanged += OnWallpaperChanged;
         _timer.Tick += (_, _) => Tick();
+        _workingTimer.Tick += (_, _) => RenderElapsed();
         InputBox.TextChanged += (_, _) => SaveDraft();
         InputBox.TextCompositionStarted += (_, _) => _composing = true;
         InputBox.TextCompositionEnded += (_, _) =>
@@ -91,7 +103,9 @@ public sealed partial class ChatPage : Page
                 _keyRoot = null;
             }
             SaveDraft();
+            _left = true;
             _timer.Stop();
+            _workingTimer.Stop();
             if (Hosting is { } h)
             {
                 h.SessionChanged -= OnSessionChanged;
@@ -191,6 +205,11 @@ public sealed partial class ChatPage : Page
 
     private void Tick()
     {
+        // 离开页面后还排在队列里的刷新：不处理，免得又把计时器开起来
+        if (_left)
+        {
+            return;
+        }
         _session = App.Services.Sessions?.Get(_sessionId);
         if (_session is null)
         {
@@ -212,25 +231,19 @@ public sealed partial class ChatPage : Page
             return;
         }
         var items = AllItems();
-        var key = $"{s.Status}|{IsRunning}|{s.Title}|{s.WorkspaceId}|{items.Count}|{_parser?.TurnOutputTokens}";
+        // 工作中时长一直在走，每分钟重画一次
+        var working = IsRunning && s.Status == SessionStatus.Working;
+        var minutes = working ? DateTimeOffset.Now.ToUnixTimeSeconds() / 60 : 0;
+        var key = $"{s.Status}|{IsRunning}|{s.Title}|{s.WorkspaceId}|{items.Count}|{_parser?.TurnOutputTokens}|{_stats?.GetHashCode()}|{minutes}";
         if (key == _lastPaneKey)
         {
             return;
         }
         _lastPaneKey = key;
         var messages = items.Count(i => i.Kind is TranscriptItemKind.User or TranscriptItemKind.Reply);
-        long totalIn = 0, totalOut = 0;
-        if (TranscriptLocator.Resolve(s, App.Services.UserProfile) is { } path && App.Services.DailyTokens is { } tokens)
-        {
-            foreach (var row in tokens.ListForFile(path))
-            {
-                totalIn += row.TokensIn + row.TokensCacheRead + row.TokensCacheWrite;
-                totalOut += row.TokensOut;
-            }
-        }
         var workspace = s.WorkspaceId is { } wsId ? App.Services.Workspaces?.Get(wsId) : null;
         window.ShowSessionPane(new SessionPaneInfo(
-            s, IsRunning, workspace, messages, _parser?.TurnOutputTokens ?? 0, totalIn, totalOut,
+            s, IsRunning, workspace, messages, _parser?.TurnOutputTokens ?? 0, _stats,
             SessionFilesExtractor.Extract(items, s.Cwd)));
     }
 
@@ -247,12 +260,29 @@ public sealed partial class ChatPage : Page
         OnlinePill.Visibility = kind == "online" ? Visibility.Visible : Visibility.Collapsed;
         ErrorPill.Visibility = kind == "error" ? Visibility.Visible : Visibility.Collapsed;
         OfflinePill.Visibility = kind == "offline" ? Visibility.Visible : Visibility.Collapsed;
+        WorkingDot.Visibility = WorkingPill.Visibility;
+        WaitingDot.Visibility = WaitingPill.Visibility;
+        OnlineDot.Visibility = OnlinePill.Visibility;
+        ErrorDot.Visibility = ErrorPill.Visibility;
+        OfflineDot.Visibility = OfflinePill.Visibility;
+        StatusLineText.Text = running ? text : "未运行";
+        // 工作中 / 等确认的详情已经显示在输入框上方，这里不重复
+        StatusLineDetail.Text = kind switch
+        {
+            "working" or "waiting" => "",
+            "error" when Hosting?.LatestHook(_sessionId)?.Detail is { } detail => "· " + (detail.Length <= 60 ? detail : detail[..60] + "…"),
+            _ => _stats?.LastAt is { } last ? $"· 最近活动 {last.ToLocalTime():MM-dd HH:mm}" : "",
+        };
+        ResumeButton.Visibility = !running && Hosting is not null ? Visibility.Visible : Visibility.Collapsed;
+        ModelText.Text = _stats?.Model ?? "";
         MetaText.Text = $"{(s.Tool == SessionTool.Claude ? "Claude Code" : "agy")} · {s.Cwd}";
 
         var working = running && s.Status == SessionStatus.Working;
         var interruptSent = working && DateTimeOffset.Now < _interruptNoticeUntil;
         InterruptButton.IsEnabled = working && !interruptSent;
         InterruptText.Text = interruptSent ? "已发送打断…" : "打断";
+        WorkingInterrupt.IsEnabled = !interruptSent;
+        WorkingInterruptText.Text = interruptSent ? "已发送打断…" : "Esc 打断";
         StopButton.IsEnabled = running;
         OutputButton.IsEnabled = running;
         SendButton.IsEnabled = Hosting is not null && !_sending;
@@ -275,39 +305,114 @@ public sealed partial class ChatPage : Page
     private void RenderActivity(Session s)
     {
         var running = IsRunning;
-        if (!running || s.Status is not (SessionStatus.Working or SessionStatus.Waiting))
+        var working = running && s.Status == SessionStatus.Working;
+        RenderSteps(working);
+        RenderWorkingNow(s, working && PendingQuestion() is null);
+        if (!running || s.Status != SessionStatus.Waiting)
         {
             ActivityBar.Visibility = Visibility.Collapsed;
-            ActivityRing.IsActive = false;
             return;
         }
         ActivityBar.Visibility = Visibility.Visible;
         var hook = Hosting?.LatestHook(_sessionId);
-        if (s.Status == SessionStatus.Waiting)
+        ActivityText.Text = PendingQuestion() is not null
+            ? "AI 在等你回答上方的询问"
+            : $"AI 在等你确认：{hook?.WaitingDetail ?? hook?.Detail ?? "请在终端里处理"}";
+    }
+
+    private void RenderWorkingNow(Session s, bool show)
+    {
+        if (!show)
         {
-            ActivityRing.IsActive = false;
-            ActivityRing.Visibility = Visibility.Collapsed;
-            ActivityWaitIcon.Visibility = Visibility.Visible;
-            ActivityText.Text = PendingQuestion() is not null
-                ? "AI 在等你回答上方的询问"
-                : $"AI 在等你确认：{hook?.WaitingDetail ?? hook?.Detail ?? "请在终端里处理"}";
-            ActivityStats.Text = "";
+            _workingTimer.Stop();
+            _activity = null;
+            WorkingRing.IsActive = false;
+            WorkingNowBar.Visibility = Visibility.Collapsed;
             return;
         }
-        ActivityRing.Visibility = Visibility.Visible;
-        ActivityRing.IsActive = true;
-        ActivityWaitIcon.Visibility = Visibility.Collapsed;
-        ActivityText.Text = "正在：" + (hook?.Event is "PreToolUse" or "PostToolUse" && hook.Detail is { } d ? d : "思考中…");
-        var stats = new List<string>();
-        if (_parser?.TurnStartedAt is { } started && DateTimeOffset.Now - started is { TotalHours: < 24 } elapsed && elapsed > TimeSpan.Zero)
+        // 只有工具正在执行时 hook 详情才算「正在做」；执行完就是在思考
+        var hook = Hosting?.LatestHook(_sessionId);
+        var activity = WorkingActivityExtractor.Extract(
+            _parser?.Items ?? [], _parser?.TurnStartedAt, _parser?.TurnOutputTokens ?? 0,
+            hook?.Event == "PreToolUse" ? hook.Detail : null, s.Cwd);
+        if (activity != _activity)
         {
-            stats.Add($"已 {(int)elapsed.TotalMinutes}:{elapsed.Seconds:00}");
+            _activity = activity;
+            WorkingLabel.Text = activity.ToolLabel;
+            ToolTipService.SetToolTip(WorkingLabel, activity.ToolLabel);
+            WorkingCommand.Text = activity.Command ?? "";
+            ToolTipService.SetToolTip(WorkingCommand, activity.Command);
+            WorkingCommand.Visibility = activity.Command is null ? Visibility.Collapsed : Visibility.Visible;
+            RenderElapsed();
         }
-        if (_parser?.TurnOutputTokens is > 0 and var tokens)
+        WorkingNowBar.Visibility = Visibility.Visible;
+        WorkingRing.IsActive = true;
+        if (!_workingTimer.IsEnabled)
         {
-            stats.Add($"输出 {tokens.ToString("N0", CultureInfo.CurrentCulture)} token");
+            _workingTimer.Start();
         }
-        ActivityStats.Text = string.Join(" · ", stats);
+    }
+
+    /// <summary>每秒只刷新两处用时文字。思考时没有「这一步」，只显示本轮用时，免得同一个数字出现两次。</summary>
+    private void RenderElapsed()
+    {
+        if (_activity is not { } a)
+        {
+            return;
+        }
+        var now = DateTimeOffset.Now;
+        WorkingStepTime.Text = a.StepStartedAt is { } step ? "· " + WorkingActivityExtractor.FormatElapsed(now - step) : "";
+        var round = new List<string>();
+        if (a.RoundStartedAt is { } started)
+        {
+            round.Add("本轮 " + WorkingActivityExtractor.FormatElapsed(now - started));
+        }
+        if (a.RoundOutputTokens > 0)
+        {
+            round.Add($"↓ {WorkingActivityExtractor.FormatTokens(a.RoundOutputTokens)} tokens");
+        }
+        WorkingRound.Text = string.Join(" · ", round);
+    }
+
+    // ---------------- 步骤清单条 ----------------
+
+    private void RenderSteps(bool working)
+    {
+        var plan = _stats?.Steps;
+        if (!SessionStepPlan.ShouldShow(plan, working))
+        {
+            StepsStrip.Visibility = Visibility.Collapsed;
+            return;
+        }
+        StepsStrip.Visibility = Visibility.Visible;
+        if (plan!.Equals(_shownSteps))
+        {
+            return;
+        }
+        _shownSteps = plan;
+        StepsSummary.Text = plan.Summary;
+        StepsCurrent.Text = plan.CurrentTitle ?? "";
+        StepsList.Children.Clear();
+        foreach (var step in plan.Steps)
+        {
+            StepsList.Children.Add(StepRows.Row(step));
+        }
+        RenderStepsExpanded();
+    }
+
+    private void OnStepsToggleClick(object sender, RoutedEventArgs e)
+    {
+        _stepsExpanded = !_stepsExpanded;
+        RenderStepsExpanded();
+    }
+
+    private void RenderStepsExpanded()
+    {
+        StepsScroller.Visibility = _stepsExpanded ? Visibility.Visible : Visibility.Collapsed;
+        StepsChevron.Glyph = _stepsExpanded ? "\uE70D" : "\uE70E";
+        var hint = _stepsExpanded ? "收起步骤清单" : "展开步骤清单";
+        ToolTipService.SetToolTip(StepsToggle, hint);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(StepsToggle, $"{hint}：{StepsSummary.Text}");
     }
 
     // ---------------- 时间线 ----------------
@@ -393,6 +498,7 @@ public sealed partial class ChatPage : Page
         {
             _pager = new TranscriptPager(path);
             _parser = new TranscriptParser(s.Tool);
+            _stats = null;
             ClearTimeline();
             fresh = true;
         }
@@ -417,6 +523,10 @@ public sealed partial class ChatPage : Page
         {
             _parser!.Feed(lines);
         }
+        if (lines.Count > 0 || fresh)
+        {
+            _ = RefreshStatsAsync(path, s.Tool);
+        }
         // 空闲轮询：没有新行、也没有运行状态变化（询问卡片能否作答）就什么都不做
         var interactive = IsRunning;
         if (lines.Count == 0 && !fresh && interactive == _lastInteractive)
@@ -431,6 +541,42 @@ public sealed partial class ChatPage : Page
             _newMessage = LastMessageBlock(_blocks) is { } last && !last.SameAs(previous);
         }
         SyncTimeline(lines.Count > 0);
+    }
+
+    /// <summary>在后台线程重读概览（只读新增部分）；读的过程中又有新内容就再读一次。</summary>
+    private async Task RefreshStatsAsync(string path, SessionTool tool)
+    {
+        _statsDirty = true;
+        if (_statsReading)
+        {
+            return;
+        }
+        _statsReading = true;
+        try
+        {
+            while (_statsDirty && !_left)
+            {
+                _statsDirty = false;
+                var stats = await Task.Run(() => App.Services.SessionStats.Read(path, tool));
+                if (_left || stats is null)
+                {
+                    return;
+                }
+                // 读的过程中换了会话文件（/clear）：改读新文件
+                if (_pager?.Path is { } current && !string.Equals(current, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    path = current;
+                    _statsDirty = true;
+                    continue;
+                }
+                _stats = stats;
+            }
+        }
+        finally
+        {
+            _statsReading = false;
+        }
+        Tick();
     }
 
     // 本次读到的内容里有没有新消息（工具步骤不算）
@@ -536,16 +682,20 @@ public sealed partial class ChatPage : Page
         }
     }
 
-    /// <summary>最后一条消息的复制 / 时间常显，其余悬停才显示。</summary>
+    /// <summary>每轮最后一条回复的时间 / 复制常显，其余悬停或键盘聚焦才显示。</summary>
     private void UpdateFooters()
     {
-        var lastMessage = _views.FindLastIndex(v => v.Footer is not null);
+        var blocks = _views.ConvertAll(v => v.Block);
         for (var i = 0; i < _views.Count; i++)
         {
             if (_views[i].Footer is { } footer)
             {
-                footer.Tag = i == lastMessage;
-                footer.Opacity = i == lastMessage ? 1 : 0;
+                var pinned = TimelineBlocks.IsRoundLastReply(blocks, i);
+                if (footer.Tag is not bool old || old != pinned)
+                {
+                    footer.Tag = pinned;
+                    footer.Opacity = pinned ? 1 : 0;
+                }
             }
         }
     }
@@ -765,6 +915,8 @@ public sealed partial class ChatPage : Page
         host.Children.Add(stack);
         host.PointerEntered += (_, _) => footerHost.Opacity = 1;
         host.PointerExited += (_, _) => footerHost.Opacity = footerHost.Tag is true ? 1 : 0;
+        footer.GotFocus += (_, _) => footerHost.Opacity = 1;
+        footer.LostFocus += (_, _) => footerHost.Opacity = footerHost.Tag is true ? 1 : 0;
         return new BlockView(block, host, footerHost, false);
     }
 
@@ -1030,6 +1182,20 @@ public sealed partial class ChatPage : Page
     /// <summary>菜单、下拉等弹层开着（悬停提示不算）。</summary>
     private bool HasOpenPopup() =>
         Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Any(p => p.Child is not ToolTip);
+
+    private void OnResumeClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Hosting?.Resume(_sessionId);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException)
+        {
+            ShowNotice(InfoBarSeverity.Error, "没能恢复会话", ex.Message);
+        }
+        Tick();
+        InputBox.Focus(FocusState.Programmatic);
+    }
 
     /// <summary>发出打断，按钮短暂显示「已发送打断…」（状态离开「工作中」就提前复位）。</summary>
     private async Task InterruptAsync()

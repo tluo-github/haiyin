@@ -1,5 +1,5 @@
 ﻿# 打海印 Windows 安装包：dotnet publish（x64 自带运行时）→ Inno Setup 编译 → 生成 SHA256SUMS.txt（发 Release 时一起上传）。
-# 用法：pwsh windows/installer/build.ps1 [-OutputDir <目录>] [-Version 0.1.0]
+# 用法：pwsh windows/installer/build.ps1 [-OutputDir <目录>] [-Version 1.6.0]
 param(
     [string]$OutputDir = (Join-Path $PSScriptRoot 'output'),
     [string]$Version

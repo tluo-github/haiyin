@@ -100,21 +100,74 @@
 
         <!-- 底部：正在做什么 + 附件 + 输入框；有背景图时垫一块半透明底板 -->
         <Border x:Name="InputPlate" Grid.Row="3" MaxWidth="968">
-        <StackPanel Padding="24,6,24,16" Spacing="8">
+        <StackPanel Padding="24,6,24,10" Spacing="8">
+            <!-- 步骤清单：默认折叠成一行，点开看逐条状态 -->
+            <Border x:Name="StepsStrip" Style="{StaticResource WorkspaceCardStyle}" Padding="0" Visibility="Collapsed">
+                <StackPanel>
+                    <Button x:Name="StepsToggle" Style="{StaticResource SubtleButtonStyle}" Padding="12,7" Click="OnStepsToggleClick"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="StepsSummary" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                            <TextBlock x:Name="StepsCurrent" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                            <FontIcon x:Name="StepsChevron" Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+                    <ScrollViewer x:Name="StepsScroller" MaxHeight="200" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Padding="12,2,12,10">
+                        <StackPanel x:Name="StepsList" Spacing="4" />
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+
+            <!-- 工作中：在做什么 + 这一步用时，第二行是命令 / 路径；右端本轮时长、输出与打断 -->
+            <Grid x:Name="WorkingNowBar" ColumnSpacing="8" RowSpacing="2" Visibility="Collapsed" Padding="4,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="16" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <ProgressRing x:Name="WorkingRing" Width="14" Height="14" IsActive="False" VerticalAlignment="Center" />
+                <Grid Grid.Column="1" ColumnSpacing="6" HorizontalAlignment="Left">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="WorkingLabel" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="WorkingStepTime" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </Grid>
+                <TextBlock x:Name="WorkingRound" Grid.Column="2" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Button x:Name="WorkingInterrupt" Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Center"
+                        Click="OnInterruptClick" ToolTipService.ToolTip="按 Esc 或点击打断">
+                    <TextBlock x:Name="WorkingInterruptText" Text="Esc 打断" FontSize="12" />
+                </Button>
+                <TextBlock x:Name="WorkingCommand" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" FontSize="12"
+                           FontFamily="{StaticResource MonoFontFamily}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+            </Grid>
+
+            <!-- 等你确认时的提示 -->
             <Grid x:Name="ActivityBar" ColumnSpacing="8" Visibility="Collapsed" Padding="4,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Grid Width="16" VerticalAlignment="Center">
-                    <ProgressRing x:Name="ActivityRing" Width="14" Height="14" IsActive="False" />
-                    <FontIcon x:Name="ActivityWaitIcon" Glyph="&#xE9CE;" Style="{StaticResource CautionIconStyle}" Visibility="Collapsed" />
-                </Grid>
+                <FontIcon Glyph="&#xE9CE;" Style="{StaticResource CautionIconStyle}" VerticalAlignment="Center" />
                 <TextBlock x:Name="ActivityText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                            Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <TextBlock x:Name="ActivityStats" Grid.Column="2" VerticalAlignment="Center"
-                           Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
             </Grid>
 
             <StackPanel x:Name="AttachmentsPanel" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" />
@@ -134,6 +187,31 @@
                         <TextBlock Text="发送" />
                     </StackPanel>
                 </Button>
+            </Grid>
+
+            <!-- 输入框下方：状态 + 简短详情（离线可后台恢复），右端模型名 -->
+            <Grid ColumnSpacing="8" Padding="4,0" MinHeight="20">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="8" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Ellipse x:Name="WorkingDot" Width="8" Height="8" Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                <Ellipse x:Name="WaitingDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}" />
+                <Ellipse x:Name="OnlineDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorSuccessBrush}" />
+                <Ellipse x:Name="ErrorDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
+                <Ellipse x:Name="OfflineDot" Width="8" Height="8" Fill="{ThemeResource ControlStrongFillColorDisabledBrush}" />
+                <TextBlock x:Name="StatusLineText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                    <TextBlock x:Name="StatusLineDetail" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" />
+                    <Button x:Name="ResumeButton" Style="{StaticResource SubtleButtonStyle}" Visibility="Collapsed" Click="OnResumeClick"
+                            ToolTipService.ToolTip="在后台恢复这个会话，不用先发消息">
+                        <TextBlock Text="后台恢复" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    </Button>
+                </StackPanel>
+                <TextBlock x:Name="ModelText" Grid.Column="3" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center" />
             </Grid>
         </StackPanel>
         </Border>

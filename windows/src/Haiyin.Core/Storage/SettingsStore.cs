@@ -17,8 +17,6 @@ public static class SettingKeys
     public const string RightPaneOpen = "ui.right_pane_open";
     /// <summary>左栏折叠的工作区（JSON 字符串数组，见 <c>SidebarLayout.ParseKeys</c>）。</summary>
     public const string SidebarCollapsedWorkspaces = "sidebar.collapsed_workspaces";
-    /// <summary>总持服务地址（空则用默认线上地址）。</summary>
-    public const string ZongchiBaseUrl = "zongchi.base_url";
     /// <summary>对话区背景图（本地路径，不复制原图）。</summary>
     public const string WallpaperPath = "wallpaper.path";
     /// <summary>背景图浓度 0.15～1.0，默认 0.85。</summary>
@@ -29,9 +27,9 @@ public static class SettingKeys
     public const string DefaultTool = "chat.default_tool";
     /// <summary>微信流根目录（默认「文档\微信流」）。</summary>
     public const string WeChatRoot = "wechat.root";
-    /// <summary>每日 Token 同步游标：已上报行的最大 updated_at。</summary>
+    /// <summary>旧版总持同步游标：功能已去掉，只用来在导出备份时清掉旧值。</summary>
     public const string ZongchiSyncCursor = "zongchi.sync_cursor";
-    /// <summary>最近一次同步成功的时间。</summary>
+    /// <summary>旧版总持同步时间：同上。</summary>
     public const string ZongchiLastSyncAt = "zongchi.last_sync_at";
 }
 

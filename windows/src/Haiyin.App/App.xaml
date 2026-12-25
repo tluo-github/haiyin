@@ -220,6 +220,9 @@
             </Style>
 
             <!-- 有背景图时的半透明底板：回复卡片、工具胶囊、询问卡片、时间与复制、输入区 -->
+            <Style x:Key="PaneDividerStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
+            </Style>
             <Style x:Key="WallpaperPlateStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource WallpaperPlateBrush}" />
                 <Setter Property="CornerRadius" Value="8" />

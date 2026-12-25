@@ -4,6 +4,7 @@ using System.Globalization;
 using Haiyin.Core.Models;
 using Haiyin.Core.Sidebar;
 using Haiyin.Core.Storage;
+using Haiyin.Core.Transcripts;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -47,8 +48,6 @@ public sealed partial class MainWindow : Window
         ShowSessionPane(null);
         App.Services.EnvironmentChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateSettingsDot);
         UpdateSettingsDot();
-        App.Services.Account.Changed += (_, _) => RefreshAccount();
-        RefreshAccount();
         if (App.Services.Hosting is { } hosting)
         {
             // 托管会话状态在后台线程变化，切回 UI 线程刷新左栏；会话刚回复完顺手更新 token 统计。
@@ -574,14 +573,45 @@ public sealed partial class MainWindow : Window
         var (statusText, _) = ChatPage.StatusText(s.Status, info.Running);
         overview.Children.Add(PaneRow("工具", s.Tool == SessionTool.Claude ? "Claude Code" : "agy"));
         overview.Children.Add(PaneRow("状态", statusText));
+        if (info.Stats?.Model is { } model)
+        {
+            overview.Children.Add(PaneRow("模型", model));
+        }
+        var working = info.Running && s.Status == SessionStatus.Working;
+        if (info.Stats?.Duration(working, DateTimeOffset.Now) is { } duration)
+        {
+            overview.Children.Add(PaneRow("时长", SessionStatsSnapshot.FormatDuration(duration)));
+        }
         overview.Children.Add(PaneRow("消息", string.Format(CultureInfo.CurrentCulture, "{0} 条", info.Messages)));
         if (info.TurnOutputTokens > 0)
         {
             overview.Children.Add(PaneRow("本轮输出", Tokens(info.TurnOutputTokens)));
         }
-        if (info.TotalInputTokens + info.TotalOutputTokens > 0)
+        if (info.Stats is { } stats)
         {
-            overview.Children.Add(PaneRow("累计", $"输入 {Tokens(info.TotalInputTokens)} · 输出 {Tokens(info.TotalOutputTokens)}"));
+            if (stats.ContextTokens > 0)
+            {
+                overview.Children.Add(PaneRow("上下文", Tokens(stats.ContextTokens)));
+            }
+            if (stats.TotalTokens > 0)
+            {
+                overview.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Style = Ui.Style("PaneDividerStyle") });
+                overview.Children.Add(PaneRow("Token", "共 " + Tokens(stats.TotalTokens)));
+                foreach (var (label, value) in new[]
+                {
+                    ("输入", stats.InputTokens), ("输出", stats.OutputTokens), ("缓存读", stats.CacheReadTokens), ("缓存写", stats.CacheWriteTokens),
+                })
+                {
+                    if (value > 0)
+                    {
+                        overview.Children.Add(PaneRow(label, Tokens(value)));
+                    }
+                }
+                if (stats.ReasoningTokens > 0)
+                {
+                    overview.Children.Add(PaneRow("推理", Tokens(stats.ReasoningTokens) + "（已含在输出里）"));
+                }
+            }
         }
         RightPaneContent.Children.Add(PaneSection("会话概览", PaneCard(overview)));
 
@@ -611,11 +641,20 @@ public sealed partial class MainWindow : Window
         }
         var title = info.Files.Count == 0 ? "关联文件" : string.Format(CultureInfo.CurrentCulture, "关联文件 · {0}", info.Files.Count);
         RightPaneContent.Children.Add(PaneSection(title, PaneCard(files, padding: info.Files.Count == 0 ? 12 : 4)));
+
+        // 步骤清单（与对话区同一份数据、同样的显隐规则）
+        if (info.Stats?.Steps is { } plan && SessionStepPlan.ShouldShow(plan, working))
+        {
+            var steps = new StackPanel { Spacing = 6 };
+            foreach (var step in plan.Steps)
+            {
+                steps.Children.Add(StepRows.Row(step));
+            }
+            RightPaneContent.Children.Add(PaneSection($"步骤 · {plan.CompletedCount}/{plan.Steps.Count}", PaneCard(steps)));
+        }
     }
 
-    private static string Tokens(long n) => n >= 10_000
-        ? (n / 10_000.0).ToString("0.#", CultureInfo.CurrentCulture) + " 万"
-        : n.ToString("N0", CultureInfo.CurrentCulture);
+    private static string Tokens(long n) => WorkingActivityExtractor.FormatTokens(n);
 
     private static StackPanel PaneSection(string title, UIElement body)
     {
@@ -703,12 +742,6 @@ public sealed partial class MainWindow : Window
         menu.Items.Add(MenuItem("\uE8C8", "复制路径", () => Ui.CopyText(file.Path)));
         button.ContextFlyout = menu;
         return button;
-    }
-
-    private void RefreshAccount()
-    {
-        var account = App.Services.Account;
-        AccountButtonText.Text = account.IsSignedIn ? $"总持 · {account.Credential!.DisplayName}" : "总持账号（未登录）";
     }
 
     private void SizeAndCenter()
@@ -852,9 +885,6 @@ public sealed partial class MainWindow : Window
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _ = NativeMethods.SetForegroundWindow(hwnd);
     }
-
-    private void OnAccountClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(SettingsPage));
 
     private void OnSettingsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(SettingsPage));

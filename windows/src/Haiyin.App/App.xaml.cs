@@ -83,7 +83,6 @@ public partial class App : Application
         {
             _window.OpenFromNotification(launchSession);
         }
-        Services.Account.Start();
         StartInboxServer();
         _ = Task.Run(() =>
         {

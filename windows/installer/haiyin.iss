@@ -1,9 +1,9 @@
 ﻿; 海印 Windows 安装包（Inno Setup 6）。由 build.ps1 调用：
-;   ISCC /DAppVersion=0.1.0 /DSourceDir=<publish 目录> /DOutputDir=<输出目录> haiyin.iss
+;   ISCC /DAppVersion=1.6.0 /DSourceDir=<publish 目录> /DOutputDir=<输出目录> haiyin.iss
 ; 按用户安装到 %LOCALAPPDATA%\Programs\Haiyin，不要管理员；卸载不动 %USERPROFILE%\.haiyin\ 里的数据。
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "1.6.0"
 #endif
 #ifndef SourceDir
   #error 需要 /DSourceDir=<dotnet publish 输出目录>
