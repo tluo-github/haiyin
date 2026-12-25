@@ -1403,7 +1403,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
 
     let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
       do {
-        _ = try TabManager.close(sessionId, force: force, forget: false, allowBrain: force)
+        _ = try TabManager.close(sessionId, force: force, forget: false, allowBrain: force, allowOwnPane: true)
         return .success(())
       } catch {
         return .failure(error)
