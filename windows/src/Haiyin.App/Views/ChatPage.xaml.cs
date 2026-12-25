@@ -1133,10 +1133,10 @@ public sealed partial class ChatPage : Page
     /// <summary>AI 还在处理时结束进程会中断这一轮，先确认。</summary>
     private Task<bool> ConfirmStopIfBusyAsync() => SessionActions.ConfirmStopIfBusyAsync(XamlRoot, ActualTheme, _session);
 
-    /// <summary>排错兜底：结束后台进程，在 Windows Terminal 里恢复同一会话（同一会话不能两边同时开）。</summary>
-    private async void OnOpenTerminalClick(object sender, RoutedEventArgs e)
+    /// <summary>在 Windows Terminal 里接上后台这个会话，直接看和操作；不结束会话。</summary>
+    private void OnOpenTerminalClick(object sender, RoutedEventArgs e)
     {
-        if (_session is null || !await ConfirmStopIfBusyAsync())
+        if (_session is null)
         {
             return;
         }
@@ -1146,7 +1146,7 @@ public sealed partial class ChatPage : Page
         }
         else
         {
-            ShowNotice(InfoBarSeverity.Informational, "已在终端打开", "在终端里处理完后关掉它，回到这里发消息会自动恢复后台会话。");
+            ShowNotice(InfoBarSeverity.Informational, "已在终端打开", "终端里看到的就是后台这个会话，可以直接操作；看完关掉终端或按 Ctrl+] 断开，会话照常运行。");
         }
         App.MainWindow?.RefreshSidebar();
         Tick();

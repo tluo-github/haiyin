@@ -32,22 +32,50 @@ internal static class SessionActions
     }
 
     /// <summary>
-    /// 排错兜底：结束后台进程，在 Windows Terminal 里恢复同一会话（同一会话不能两边同时开）。
-    /// 成功返回 null，失败返回（标题, 说明）。调用前先 <see cref="ConfirmStopIfBusyAsync"/>。
+    /// 在终端打开：把 Windows Terminal 接到后台正在跑的同一个会话上，不结束、不重启；关掉终端会话照常运行。
+    /// 会话没在跑就先在后台恢复再接上。成功返回 null，失败返回（标题, 说明）。
     /// </summary>
     public static (string Title, string Message)? OpenInTerminal(Session session)
     {
         ArgumentNullException.ThrowIfNull(session);
-        var exe = session.Tool == SessionTool.Claude ? App.Services.CliEnvironment.FindClaude() : App.Services.CliEnvironment.FindAgy();
-        if (exe is null)
+        if (App.Services.Hosting is not { } hosting)
         {
-            return ("没找到 CLI", "请先在「设置 → 权限与工具」里安装。");
+            return ("没能打开终端", "托管服务不可用");
         }
-        App.Services.Hosting?.Stop(session.Id);
+        var paths = App.Services.Paths;
+        var cli = File.Exists(paths.CliExe) ? paths.CliExe : Path.Combine(AppServices.BundledCliDir, "haiyin.exe");
+        if (!File.Exists(cli))
+        {
+            return ("没能打开终端", "缺少 haiyin.exe，请重新安装海印。");
+        }
+        try
+        {
+            hosting.Resume(session.Id);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException)
+        {
+            return ("没能恢复会话", ex.Message);
+        }
+
+        var cwd = Directory.Exists(session.Cwd) ? session.Cwd : null;
         try
         {
             var psi = new ProcessStartInfo("wt.exe") { UseShellExecute = false };
-            foreach (var arg in LaunchPlanner.WindowsTerminalArguments(session.Tool, exe, session.Cwd, session.CliSessionId))
+            foreach (var arg in LaunchPlanner.TerminalAttachArguments(cli, session.Id, paths.PtyAttachPipeName, session.Title, cwd))
+            {
+                psi.ArgumentList.Add(arg);
+            }
+            using var _ = Process.Start(psi);
+            return null;
+        }
+        catch (Win32Exception)
+        {
+            // 没装 Windows Terminal：下面直接开一个控制台窗口
+        }
+        try
+        {
+            var psi = new ProcessStartInfo(cli) { UseShellExecute = true };
+            foreach (var arg in LaunchPlanner.AttachArguments(session.Id, paths.PtyAttachPipeName))
             {
                 psi.ArgumentList.Add(arg);
             }
@@ -56,7 +84,7 @@ internal static class SessionActions
         }
         catch (Win32Exception ex)
         {
-            return ("没能打开 Windows Terminal", ex.Message);
+            return ("没能打开终端", ex.Message);
         }
     }
 

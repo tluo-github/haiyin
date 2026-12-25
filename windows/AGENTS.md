@@ -14,7 +14,7 @@
 ## 技术栈与工程结构
 - 解决方案：`windows/Haiyin.sln`（.NET 10，WinUI 3 / Windows App SDK 2.7+）
   - `src/Haiyin.Core`：SQLite WAL 存储、总持 PKCE 登录/DPAPI/`PUT /api/ingest/daily` 同步、Win32 ConPTY 无黑框托管、Hooks 状态读写、Claude/agy JSONL 解析、技能/卡片与 Junction 分发、微信流增量收件。
-  - `src/Haiyin.Cli`（`haiyin.exe`）：轻量 CLI（`hook` / `inbox`）。
+  - `src/Haiyin.Cli`（`haiyin.exe`）：轻量 CLI（`hook` / `inbox` / `attach`）。
   - `src/Haiyin.App`：WinUI 3 原生桌面端（一键安装登录引导、对话工作台、技能与卡片、微信流收件、设置）。
   - `tests/Haiyin.Core.Tests`：xUnit 单测（全部业务逻辑、SQLite、ConPTY/Hook/JSONL/总持/技能/微信流单测，确保 `dotnet test` 零 GUI 依赖即可全跑）。
 
@@ -38,5 +38,7 @@
 - Claude Code（2.1.358 实测）被 Esc 打断时不触发任何 hook：状态靠会话文件里的 `[Request interrupted by user]` 标记复位（`InterruptProbe`）；还没输出就打断时它会撤回这一轮、把原消息放回输入框且不写标记，下次投递前要先发一次 Ctrl+C 清空，否则两条消息会拼在一起。
 - 外部唤起时弹窗前要等页面 `XamlRoot` 就绪：App 刚被拉起就 `ShowAsync` 会抛 E_INVALIDARG，在 async void 里直接崩溃（实测崩过）。
 - 托管会话不解析终端输出；排错时可用 `HostedSessionManager.RecentOutput` 看去掉控制序列后的最近输出。
+- 「在终端打开」= `haiyin.exe attach` 经命名管道附着到同一个伪终端，断开绝不结束会话；`ConPtySession.SubscribeOutput` 的回调在读线程上，只能入队，不能写管道或加锁等待。
+- 从 Git Bash / 脚本后台启动的进程可能继承「忽略 Ctrl+C」标志并传给子进程：测试里验证 Ctrl+C 前先 `SetConsoleCtrlHandler(NULL, FALSE)`。
 - 双主题统一使用 WinUI `ThemeResource`，不写死黑白颜色值。
 - 严禁把任何真实邮箱或本机敏感路径写进代码或测试；做完一项任务更新 `windows/TODO.md` 并做本地提交。

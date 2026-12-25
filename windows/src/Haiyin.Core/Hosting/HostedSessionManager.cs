@@ -41,6 +41,7 @@ public sealed class HostedSessionManager : IDisposable
     private readonly Lock _gate = new();
     private readonly FileSystemWatcher? _watcher;
     private readonly Timer _poll;
+    private readonly PtyAttachServer _attach;
     private int _disposed;
 
     public HostedSessionManager(HaiyinPaths paths, SessionStore sessions, WorkspaceStore workspaces, Func<HostingEnvironment> environment, TimeProvider? clock = null)
@@ -67,6 +68,8 @@ public sealed class HostedSessionManager : IDisposable
         }
         // 文件监视偶尔丢事件，再加一个慢速轮询兜底。
         _poll = new Timer(_ => PollHooks(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        // 「在终端打开」：haiyin attach 连到正在跑的伪终端，断开不影响会话
+        _attach = new PtyAttachServer(_paths.PtyAttachPipeName, FindRunningPty);
     }
 
     public Func<HostingEnvironment> Environment { get; }
@@ -305,6 +308,14 @@ public sealed class HostedSessionManager : IDisposable
         hosted.InputMayHoldPrompt = false;
         hosted.Pty.SendInterrupt();
         Thread.Sleep(250);
+    }
+
+    private ConPtySession? FindRunningPty(string sessionId)
+    {
+        lock (_gate)
+        {
+            return _hosted.TryGetValue(sessionId, out var h) && !h.Pty.HasExited ? h.Pty : null;
+        }
     }
 
     /// <summary>结束会话进程（可之后再恢复）。</summary>
@@ -578,6 +589,7 @@ public sealed class HostedSessionManager : IDisposable
             return;
         }
         _poll.Dispose();
+        _attach.Dispose();
         _watcher?.Dispose();
         List<Hosted> all;
         lock (_gate)

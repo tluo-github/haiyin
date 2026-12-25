@@ -28,7 +28,10 @@ public sealed class ConPtySession : IDisposable
 {
     public const string BracketedPasteStart = "\u001b[200~";
     public const string BracketedPasteEnd = "\u001b[201~";
-    private const int TailCapacity = 64 * 1024;
+    /// <summary>原始输出环形缓冲：供新附着的终端回放最近画面。</summary>
+    private const int TailCapacity = 128 * 1024;
+    /// <summary>排错文本只看最后这么多。</summary>
+    private const int RecentTextBytes = 64 * 1024;
 
     private readonly IntPtr _pseudoConsole;
     private readonly SafeFileHandle _job;
@@ -42,11 +45,16 @@ public sealed class ConPtySession : IDisposable
     private readonly object _tailLock = new();
     private readonly object _inputLock = new();
     private readonly LinkedList<byte[]> _tail = new();
+    private readonly List<Action<ReadOnlyMemory<byte>>> _subscribers = [];
+    private readonly Lock _consoleLock = new();
     private int _tailBytes;
+    private bool _tailTruncated;
+    private (short Columns, short Rows) _size;
     private int _disposed;
 
-    private ConPtySession(IntPtr pseudoConsole, SafeFileHandle job, SafeProcessHandle process, int processId, FileStream input, FileStream output)
+    private ConPtySession(IntPtr pseudoConsole, SafeFileHandle job, SafeProcessHandle process, int processId, FileStream input, FileStream output, (short Columns, short Rows) size)
     {
+        _size = size;
         _pseudoConsole = pseudoConsole;
         _job = job;
         _process = process;
@@ -136,7 +144,7 @@ public sealed class ConPtySession : IDisposable
 
             var input = new FileStream(inputWrite, FileAccess.Write, 1, isAsync: false);
             var output = new FileStream(outputRead, FileAccess.Read, 1, isAsync: false);
-            var session = new ConPtySession(pseudoConsole, job, process, pi.dwProcessId, input, output);
+            var session = new ConPtySession(pseudoConsole, job, process, pi.dwProcessId, input, output, (info.Columns, info.Rows));
             pseudoConsole = IntPtr.Zero;
             job = null;
             inputWrite = null;
@@ -170,14 +178,19 @@ public sealed class ConPtySession : IDisposable
     public void Write(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        WriteRaw(Encoding.UTF8.GetBytes(text));
+    }
+
+    /// <summary>原样写入字节（附着的终端透传按键用）。</summary>
+    public void WriteRaw(ReadOnlySpan<byte> data)
+    {
         if (HasExited || Volatile.Read(ref _disposed) != 0)
         {
             throw new InvalidOperationException("会话已结束");
         }
-        var bytes = Encoding.UTF8.GetBytes(text);
         lock (_inputLock)
         {
-            _input.Write(bytes);
+            _input.Write(data);
             _input.Flush();
         }
     }
@@ -194,10 +207,72 @@ public sealed class ConPtySession : IDisposable
 
     public void Resize(short columns, short rows)
     {
-        if (Volatile.Read(ref _disposed) == 0)
+        // 与关闭伪终端互斥，避免对已关闭的句柄操作
+        lock (_consoleLock)
         {
-            _ = ResizePseudoConsole(_pseudoConsole, new COORD { X = columns, Y = rows });
+            if (Volatile.Read(ref _disposed) == 0 && ResizePseudoConsole(_pseudoConsole, new COORD { X = columns, Y = rows }) == 0)
+            {
+                _size = (columns, rows);
+            }
         }
+    }
+
+    /// <summary>调到指定尺寸并确保程序整屏重绘：尺寸没变时系统不会通知程序，先差一行再调回来。</summary>
+    public async Task RepaintAsync(short columns, short rows)
+    {
+        bool same;
+        lock (_consoleLock)
+        {
+            same = _size == (columns, rows);
+        }
+        if (same)
+        {
+            Resize(columns, (short)(rows > 2 ? rows - 1 : rows + 1));
+            await Task.Delay(80).ConfigureAwait(false);
+        }
+        Resize(columns, rows);
+    }
+
+    /// <summary>
+    /// 订阅原始输出，同时拿到最近一段历史（已去掉终端查询），两者无缝衔接、不重不漏。
+    /// 回调在读线程上执行，必须立刻返回；收到的内存不会被复用，可以直接留存。
+    /// </summary>
+    public (IDisposable Subscription, byte[] Snapshot) SubscribeOutput(Action<ReadOnlyMemory<byte>> onBytes)
+    {
+        ArgumentNullException.ThrowIfNull(onBytes);
+        byte[] history;
+        bool truncated;
+        lock (_tailLock)
+        {
+            history = TailBytes(TailCapacity);
+            truncated = _tailTruncated;
+            _subscribers.Add(onBytes);
+        }
+        return (new Subscription(this, onBytes), PtyReplay.Sanitize(history, truncated));
+    }
+
+    private sealed class Subscription(ConPtySession owner, Action<ReadOnlyMemory<byte>> callback) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner._tailLock)
+            {
+                owner._subscribers.Remove(callback);
+            }
+        }
+    }
+
+    /// <summary>缓冲里最后不超过 <paramref name="max"/> 字节（调用方持有 <see cref="_tailLock"/>）。</summary>
+    private byte[] TailBytes(int max)
+    {
+        var all = new byte[_tailBytes];
+        var at = 0;
+        foreach (var chunk in _tail)
+        {
+            chunk.CopyTo(all, at);
+            at += chunk.Length;
+        }
+        return all.Length <= max ? all : all[^max..];
     }
 
     /// <summary>立即结束整棵进程树。</summary>
@@ -215,7 +290,7 @@ public sealed class ConPtySession : IDisposable
         byte[] all;
         lock (_tailLock)
         {
-            all = _tail.SelectMany(b => b).ToArray();
+            all = TailBytes(RecentTextBytes);
         }
         return Ansi.Strip(Encoding.UTF8.GetString(all));
     }
@@ -295,6 +370,7 @@ public sealed class ConPtySession : IDisposable
                     break;
                 }
                 var chunk = buffer.AsSpan(0, read).ToArray();
+                Action<ReadOnlyMemory<byte>>[] subscribers;
                 lock (_tailLock)
                 {
                     _tail.AddLast(chunk);
@@ -303,9 +379,16 @@ public sealed class ConPtySession : IDisposable
                     {
                         _tailBytes -= first.Value.Length;
                         _tail.RemoveFirst();
+                        _tailTruncated = true;
                     }
+                    subscribers = [.. _subscribers];
                 }
                 OutputReceived?.Invoke(this, chunk);
+                // 锁外回调，避免订阅者拖住缓冲或造成死锁
+                foreach (var subscriber in subscribers)
+                {
+                    subscriber(chunk);
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -316,7 +399,16 @@ public sealed class ConPtySession : IDisposable
 
     private void OnExited()
     {
-        var code = GetExitCodeProcess(_process, out var exitCode) ? unchecked((int)exitCode) : -1;
+        int code;
+        try
+        {
+            code = GetExitCodeProcess(_process, out var exitCode) ? unchecked((int)exitCode) : -1;
+        }
+        catch (ObjectDisposedException)
+        {
+            // 退出回调与 Dispose 撞上：句柄已释放。这里在线程池回调里，漏出去会让整个程序崩溃
+            code = -1;
+        }
         _exited.TrySetResult(code);
     }
 
@@ -328,7 +420,10 @@ public sealed class ConPtySession : IDisposable
         }
         // 关 Job 句柄即结束整棵进程树；再关伪终端，输出管道随之断开，读线程退出。
         _job.Dispose();
-        ClosePseudoConsole(_pseudoConsole);
+        lock (_consoleLock)
+        {
+            ClosePseudoConsole(_pseudoConsole);
+        }
         _input.Dispose();
         _reader.Join(TimeSpan.FromSeconds(2));
         _output.Dispose();

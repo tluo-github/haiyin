@@ -379,7 +379,7 @@ public sealed partial class MainWindow : Window
         menu.Items.Add(MenuItem("\uE8AC", "重命名标题", () => _ = RenameSessionAsync(session)));
         if (running)
         {
-            menu.Items.Add(MenuItem("\uE756", "在终端打开", () => _ = OpenSessionInTerminalAsync(session)));
+            menu.Items.Add(MenuItem("\uE756", "在终端打开", () => OpenSessionInTerminal(session)));
         }
         else
         {
@@ -431,12 +431,8 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task OpenSessionInTerminalAsync(Session session)
+    private void OpenSessionInTerminal(Session session)
     {
-        if (!await SessionActions.ConfirmStopIfBusyAsync(RootGrid.XamlRoot, RootGrid.ActualTheme, session))
-        {
-            return;
-        }
         if (SessionActions.OpenInTerminal(session) is { } error)
         {
             ShowSidebarError(error.Title, error.Message);

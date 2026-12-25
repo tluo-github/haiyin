@@ -98,6 +98,21 @@ public class ConPtySessionTests
         Assert.Equal(1, await session.Exited.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
+    /// <summary>回归：进程退出回调与 Dispose 同时发生时不能抛出未处理异常（会让整个程序崩溃）。</summary>
+    [Fact]
+    public async Task DisposeRacingWithExitNeverCrashes()
+    {
+        using var dir = new TempDir();
+        await Parallel.ForEachAsync(Enumerable.Range(0, 40), new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (i, _) =>
+        {
+            var session = ConPtySession.Start(new ConPtyStartInfo { FileName = Cmd, Arguments = ["/q", "/k"], WorkingDirectory = dir.Path });
+            session.Kill();
+            await Task.Delay(i % 4, CancellationToken.None);
+            session.Dispose();
+            await session.Exited.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+        });
+    }
+
     [Fact]
     public void StartFailsClearlyForMissingExecutable()
     {

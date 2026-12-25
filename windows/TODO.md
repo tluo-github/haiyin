@@ -37,4 +37,4 @@
 | 编号 | 内容 | 依赖 | 状态 | 规格 |
 |---|---|---|---|---|
 | W15 | 单会话按 `Esc` 直接打断运行中的 AI 会话 + 状态跃迁即刻补读、追底加固与离底「↓ 新消息」浮标 | W11 | 已完成 | `tasks/W15.md` |
-| W16 | ConPTY 无损附着到 Windows Terminal（`haiyin.exe attach` 命名管道透传，点「在终端打开」不结束后台会话） | W15 | 待开始 | `tasks/W16.md` |
+| W16 | ConPTY 无损附着到 Windows Terminal（`haiyin.exe attach` 命名管道透传，点「在终端打开」不结束后台会话） | W15 | 已完成 | `tasks/W16.md` |

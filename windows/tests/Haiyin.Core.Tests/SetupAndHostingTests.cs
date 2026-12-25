@@ -179,10 +179,12 @@ public class LaunchPlannerTests
     }
 
     [Fact]
-    public void WindowsTerminalArgumentsResumeSession()
+    public void TerminalAttachArgumentsEscapeTitleAndDirectory()
     {
-        Assert.Equal(["-d", @"D:\w", @"C:\claude.exe", "--permission-mode", "auto", "--resume", "s1"],
-            LaunchPlanner.WindowsTerminalArguments(SessionTool.Claude, @"C:\claude.exe", @"D:\w", "s1"));
+        Assert.Equal(["new-tab", "--title", @"修 a\;b", "--suppressApplicationTitle", "-d", @"D:\w\;x", @"C:\bin\haiyin.exe", "attach", "s1", "--pipe", "p1"],
+            LaunchPlanner.TerminalAttachArguments(@"C:\bin\haiyin.exe", "s1", "p1", "--修 a;b\n", @"D:\w;x"));
+        Assert.Equal(["new-tab", "--title", "海印会话", "--suppressApplicationTitle", "haiyin.exe", "attach", "s1", "--pipe", "p1"],
+            LaunchPlanner.TerminalAttachArguments("haiyin.exe", "s1", "p1", null, null));
     }
 }
 
@@ -192,7 +194,7 @@ public class LaunchPlannerTests
 /// </summary>
 public class HostedSessionManagerTests
 {
-    private static string CliExe()
+    internal static string CliExe()
     {
         var baseDir = AppContext.BaseDirectory;
         var parts = baseDir.TrimEnd(Path.DirectorySeparatorChar).Split(Path.DirectorySeparatorChar);

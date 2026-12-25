@@ -59,7 +59,7 @@
                         <TextBlock Text="结束" />
                     </StackPanel>
                 </Button>
-                <Button Click="OnOpenTerminalClick" ToolTipService.ToolTip="排错用：在 Windows Terminal 里恢复这个会话">
+                <Button Click="OnOpenTerminalClick" ToolTipService.ToolTip="在 Windows Terminal 里实时查看并操作这个会话（关掉终端不会结束会话）">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE756;" FontSize="13" />
                         <TextBlock Text="在终端打开" />

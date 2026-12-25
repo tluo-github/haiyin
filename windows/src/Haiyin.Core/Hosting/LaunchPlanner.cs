@@ -50,26 +50,24 @@ public static class LaunchPlanner
         return new LaunchPlan(agyPath, args, new Dictionary<string, string?> { [HookStore.PaneIdEnvironmentVariable] = paneId });
     }
 
-    /// <summary>「在终端打开」排错兜底：<c>wt.exe -d &lt;目录&gt; &lt;CLI&gt; 恢复参数</c>。</summary>
-    public static IReadOnlyList<string> WindowsTerminalArguments(SessionTool tool, string exePath, string cwd, string? cliSessionId)
+    /// <summary>「在终端打开」：<c>wt.exe new-tab --title &lt;会话名&gt; -d &lt;目录&gt; haiyin.exe attach &lt;会话 id&gt;</c>，附着到后台正在跑的会话。</summary>
+    /// <param name="cwd">标签页起始目录；目录已不存在时传 null。</param>
+    public static IReadOnlyList<string> TerminalAttachArguments(string cliExe, string sessionId, string pipeName, string? title, string? cwd)
     {
-        var args = new List<string> { "-d", cwd, exePath };
-        if (tool == SessionTool.Claude)
+        var name = Pty.ConPtySession.OneLine(title ?? "").Trim().TrimStart('-').Trim();
+        var args = new List<string> { "new-tab", "--title", EscapeForTerminal(name.Length == 0 ? "海印会话" : name), "--suppressApplicationTitle" };
+        if (cwd is not null)
         {
-            args.AddRange(["--permission-mode", "auto"]);
-            if (!string.IsNullOrWhiteSpace(cliSessionId))
-            {
-                args.AddRange(["--resume", cliSessionId]);
-            }
+            args.AddRange(["-d", EscapeForTerminal(cwd)]);
         }
-        else
-        {
-            args.Add("--dangerously-skip-permissions");
-            if (!string.IsNullOrWhiteSpace(cliSessionId))
-            {
-                args.AddRange(["--conversation", cliSessionId]);
-            }
-        }
+        args.Add(EscapeForTerminal(cliExe));
+        args.AddRange(AttachArguments(sessionId, pipeName));
         return args;
     }
+
+    /// <summary><c>haiyin.exe</c> 的附着参数。管道名显式传：新标签页不一定继承海印的环境变量。</summary>
+    public static IReadOnlyList<string> AttachArguments(string sessionId, string pipeName) => ["attach", sessionId, "--pipe", pipeName];
+
+    /// <summary>Windows Terminal 把参数里的分号当命令分隔符，要写成 <c>\;</c>。</summary>
+    private static string EscapeForTerminal(string value) => value.Replace(";", "\\;", StringComparison.Ordinal);
 }

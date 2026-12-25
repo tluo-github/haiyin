@@ -11,6 +11,7 @@ namespace Haiyin.Cli;
 /// haiyin.exe：轻量 CLI。
 /// <list type="bullet">
 /// <item><c>haiyin hook &lt;claude|agy&gt;</c>：供各家 CLI 的 <c># haiyin-hook</c> 调用、落盘会话状态（W03 实现）。</item>
+/// <item><c>haiyin attach &lt;会话 id&gt;</c>：把当前终端接到海印后台的会话上（W16）。</item>
 /// <item><c>haiyin inbox --chat 群名 -- 文件...</c>：供微信流唤起收件（经命名管道交给 App）。</item>
 /// </list>
 /// </summary>
@@ -26,6 +27,7 @@ internal static class Program
           haiyin inbox --source wechatflow --chat "<群名>" [--agent claude|agy] [--skill <id>]
                        [--meta <json>] [--json] -- <聊天.md> [附件...]
                                      微信流收件：把材料交给海印，在收件窗里选择交给谁
+          haiyin attach <会话 id>    在当前终端查看并操作海印后台的会话（Ctrl+] 断开，会话继续运行）
           haiyin paths               显示本机数据目录
           haiyin --version           显示版本
           haiyin help                显示本帮助
@@ -41,6 +43,7 @@ internal static class Program
         {
             "hook" => Hook(rest),
             "inbox" => Inbox(rest),
+            "attach" => AttachCommand.Run(rest),
             "paths" => ShowPaths(),
             "--version" or "-v" or "version" => ShowVersion(),
             "help" or "--help" or "-h" or "/?" => ShowUsage(Console.Out, 0),
