@@ -385,7 +385,7 @@ public final class PtyHostServer: @unchecked Sendable {
       outbound.closeAndDrain()
     }
 
-    outbound.deliverSnapshot(snapshot)
+    outbound.deliverSnapshot(PtyAttachReplay.stripTerminalQueries(snapshot))
 
     if let cols = req.columns, let rows = req.rows, cols > 0, rows > 0 {
       try? session.resize(columns: cols, rows: rows)
