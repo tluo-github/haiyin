@@ -1249,6 +1249,14 @@ public enum HaiyinCoordinator {
     }
   }
 
+  /// 斜杠命令确认等待上限（秒）：Claude / Codex 默认 12 秒，agy 为 2.5 秒（agy 执行 `/clear` 未必立刻建新会话并触发 `SessionStart`）。
+  static let defaultSlashWaitLimit: TimeInterval = 12
+  static let agySlashWaitLimit: TimeInterval = 2.5
+
+  static func slashWaitLimit(for tool: AITool) -> TimeInterval {
+    tool == .agy ? agySlashWaitLimit : defaultSlashWaitLimit
+  }
+
   /// 回车后通过 hooks 事件流确认这条消息真的提交了（Claude/Codex 认 `UserPromptSubmit`，agy 认 `PreInvocation`）：
   /// - 斜杠命令（如 `/clear`、`/compact`）不触发提交事件且不补按回车，另走 `confirmSlashDelivery`；
   /// - 约 3 秒没收到任何新 hook 事件，就补按一次回车，最多补两次；
@@ -1262,7 +1270,9 @@ public enum HaiyinCoordinator {
     probe: inout DeliveryProbe,
     state: SessionState,
     allowEnterRetry: Bool = true,
-    deadline: Date
+    deadline: Date,
+    slashWaitLimit: TimeInterval? = nil,
+    slashPollInterval: TimeInterval = 0.25
   ) -> DeliveryReport {
     guard probe.canVerify else {
       return DeliveryReport(target: target.name, delivered: true, state: state, note: "对方不是 AI 会话，没法核对")
@@ -1274,7 +1284,9 @@ public enum HaiyinCoordinator {
         line: line,
         probe: &probe,
         state: state,
-        deadline: deadline
+        deadline: deadline,
+        waitLimit: slashWaitLimit ?? Self.slashWaitLimit(for: target.tool),
+        pollInterval: slashPollInterval
       )
     }
 
@@ -1361,14 +1373,14 @@ public enum HaiyinCoordinator {
 
   /// 斜杠命令投递确认：不补按回车（免得误选命令菜单）；
   /// `/clear`、`/new`、`/reset` 认同分屏 `SessionStart`，其他斜杠命令认同分屏任意新 hook 事件；
-  /// 12 秒内（且不超过总时限）没收到任何确认事件也按「已投递（未核对）」处理，不报失败。
+  /// 超出等待上限（Claude / Codex 12 秒，agy 2.5 秒，且不超过总时限）没收到任何确认事件也按「已投递（未核对）」处理，不报失败。
   static func confirmSlashDelivery(
     target: AgentPresence,
     line: String,
     probe: inout DeliveryProbe,
     state: SessionState,
     deadline: Date,
-    waitLimit: TimeInterval = 12,
+    waitLimit: TimeInterval = defaultSlashWaitLimit,
     pollInterval: TimeInterval = 0.25
   ) -> DeliveryReport {
     let slashDeadline = min(Date().addingTimeInterval(waitLimit), deadline)
