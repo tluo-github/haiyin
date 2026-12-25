@@ -393,15 +393,149 @@ final class AppLaunchSessionTests: XCTestCase {
   // MARK: - Terminal.openTabAppleScript
 
   func testOpenTabAppleScriptReturnsUniqueSessionIdAndSetsTitle() {
-    let script = Terminal.openTabAppleScript(launchCommand: "/bin/zsh -l '/tmp/test.zsh'", title: "调度大脑")
-    XCTAssertTrue(script.contains("activate"))
-    XCTAssertTrue(script.contains("if not wasRunning then delay 1"))
-    XCTAssertTrue(script.contains("set name of targetSession to \"调度大脑\""))
-    XCTAssertTrue(script.contains("return (unique ID of targetSession) as text"))
+    let silentScript = Terminal.openTabAppleScript(
+      launchCommand: "/bin/zsh -l '/tmp/test.zsh'",
+      title: "调度大脑"
+    )
+    XCTAssertFalse(silentScript.contains("activate"), "默认静默开标签不应调用 activate")
+    XCTAssertTrue(silentScript.contains("if not wasRunning then delay 1"))
+    XCTAssertTrue(silentScript.contains("set name of targetSession to \"调度大脑\""))
+    XCTAssertTrue(silentScript.contains("return (unique ID of targetSession) as text"))
 
-    let untitled = Terminal.openTabAppleScript(launchCommand: "/bin/zsh -l '/tmp/test.zsh'", title: nil)
+    let activeScript = Terminal.openTabAppleScript(
+      launchCommand: "/bin/zsh -l '/tmp/test.zsh'",
+      title: "调度大脑",
+      activate: true
+    )
+    XCTAssertTrue(activeScript.contains("\n  activate\n"), "显式 activate: true 应生成 activate 指令")
+    XCTAssertTrue(activeScript.contains("return (unique ID of targetSession) as text"))
+
+    let untitled = Terminal.openTabAppleScript(
+      launchCommand: "/bin/zsh -l '/tmp/test.zsh'",
+      title: nil
+    )
+    XCTAssertFalse(untitled.contains("activate"))
     XCTAssertFalse(untitled.contains("set name of targetSession"))
     XCTAssertTrue(untitled.contains("return (unique ID of targetSession) as text"))
+
+    let silentWriteText = Terminal.openTabWriteTextAppleScript(
+      text: "cd '/Users/tester/Code/demo' && claude",
+      title: "自由对话"
+    )
+    XCTAssertFalse(silentWriteText.contains("activate"))
+    XCTAssertTrue(silentWriteText.contains("set name of targetSession to \"自由对话\""))
+
+    let activeWriteText = Terminal.openTabWriteTextAppleScript(
+      text: "cd '/Users/tester/Code/demo' && claude",
+      title: nil,
+      activate: true
+    )
+    XCTAssertTrue(activeWriteText.contains("\n  activate\n"))
+  }
+
+  // MARK: - Collab 新建会话定位与二次刷新同步
+
+  private func makeRow(id: String, paneSessionId: String?, project: String = "demo") -> AgentRow {
+    let pane = paneSessionId.map {
+      ITermPane(
+        window: 1,
+        tab: 1,
+        pane: 1,
+        sessionId: $0,
+        tty: "/dev/ttys001",
+        path: "/Users/tester/Code/\(project)",
+        name: id
+      )
+    }
+    return AgentRow(
+      id: id,
+      pane: pane,
+      tool: "claude",
+      path: "/Users/tester/Code/\(project)",
+      project: project,
+      state: pane == nil ? .missing : .idle
+    )
+  }
+
+  func testResolveLaunchedRowIdPrefersPaneSessionIdThenBoundMemberId() {
+    let rows = [
+      makeRow(id: "claude-old", paneSessionId: "PANE-OLD"),
+      makeRow(id: "pane-new", paneSessionId: "PANE-NEW"),
+    ]
+
+    // 优先命中 paneSessionId 对应行，即使 boundMemberId 不同
+    XCTAssertEqual(
+      Collab.resolveLaunchedRowId(paneSessionId: "PANE-NEW", boundMemberId: "agy3", in: rows),
+      "pane-new"
+    )
+
+    // 未在 rows 中命中 paneSessionId 时，回退到 boundMemberId
+    XCTAssertEqual(
+      Collab.resolveLaunchedRowId(paneSessionId: "PANE-PENDING", boundMemberId: "agy3", in: rows),
+      "agy3"
+    )
+
+    // 既未命中也没有 boundMemberId（或为空串）时返回 nil
+    XCTAssertNil(
+      Collab.resolveLaunchedRowId(paneSessionId: "PANE-PENDING", boundMemberId: nil, in: rows)
+    )
+    XCTAssertNil(
+      Collab.resolveLaunchedRowId(paneSessionId: "PANE-PENDING", boundMemberId: "", in: rows)
+    )
+  }
+
+  func testShouldSyncSelectedAfterSecondaryRefreshRespectsUserSwitch() {
+    // 自由对话临时 ID 升级为自动登记 ID，且用户停留在原初选中项 -> 同步
+    XCTAssertTrue(
+      Collab.shouldSyncSelectedAfterSecondaryRefresh(
+        currentSelected: "pane-1234",
+        initialSelected: "pane-1234",
+        resolvedId: "claude-demo"
+      )
+    )
+
+    // 首次刷新未命中（currentSelected == nil），二次刷新命中 -> 同步
+    XCTAssertTrue(
+      Collab.shouldSyncSelectedAfterSecondaryRefresh(
+        currentSelected: nil,
+        initialSelected: nil,
+        resolvedId: "claude-demo"
+      )
+    )
+
+    // 已经选中目标 ID -> 不重复切换
+    XCTAssertFalse(
+      Collab.shouldSyncSelectedAfterSecondaryRefresh(
+        currentSelected: "claude-demo",
+        initialSelected: "claude-demo",
+        resolvedId: "claude-demo"
+      )
+    )
+
+    // 用户已手动切到其他会话 -> 尊重用户选择，不强行抢回
+    XCTAssertFalse(
+      Collab.shouldSyncSelectedAfterSecondaryRefresh(
+        currentSelected: "other-session",
+        initialSelected: "pane-1234",
+        resolvedId: "claude-demo"
+      )
+    )
+
+    // resolvedId 为空或 nil -> 不切换
+    XCTAssertFalse(
+      Collab.shouldSyncSelectedAfterSecondaryRefresh(
+        currentSelected: "pane-1234",
+        initialSelected: "pane-1234",
+        resolvedId: nil
+      )
+    )
+    XCTAssertFalse(
+      Collab.shouldSyncSelectedAfterSecondaryRefresh(
+        currentSelected: "pane-1234",
+        initialSelected: "pane-1234",
+        resolvedId: ""
+      )
+    )
   }
 
   // MARK: - agy 投递失败提示判定

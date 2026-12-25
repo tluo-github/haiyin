@@ -365,6 +365,11 @@ struct CollabLiveView: View {
       if let sel = collab.selected, ids.contains(sel) { return }
       collab.selected = recentRows.first?.id
     }
+    .onChange(of: collab.sidebarFilterResetNonce) { _, _ in
+      if activityFilter == .waiting || activityFilter == .error {
+        activityFilter = .all
+      }
+    }
     .onChange(of: projectsToRemember, initial: true) { _, names in
       guard !names.isEmpty else { return }
       configStore.rememberSidebarProjects(names)
