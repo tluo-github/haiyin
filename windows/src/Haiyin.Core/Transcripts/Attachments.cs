@@ -35,6 +35,41 @@ public static partial class Attachments
         return new Attachment(path, ImageExtensions.Contains(Path.GetExtension(path)) ? AttachmentKind.Image : AttachmentKind.File);
     }
 
+    private const string SectionHeader = "附件（本机路径，请直接读取或处理）：";
+
+    /// <summary>
+    /// <see cref="BuildMessage"/> 的逆操作，给界面显示用：拆成正文与附件路径。
+    /// 末尾不是完整的附件清单（用户自己写了类似的话）时原样返回。
+    /// </summary>
+    public static (string Body, IReadOnlyList<Attachment> Files) SplitMessage(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var at = text.LastIndexOf(SectionHeader, StringComparison.Ordinal);
+        if (at < 0)
+        {
+            return (text, []);
+        }
+        var files = new List<Attachment>();
+        foreach (var line in text[(at + SectionHeader.Length)..].Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var m = SectionLineRegex().Match(line);
+            if (!m.Success)
+            {
+                return (text, []);
+            }
+            files.Add(new Attachment(m.Groups["path"].Value.Trim(), m.Groups["kind"].Value switch
+            {
+                "文件夹" => AttachmentKind.Folder,
+                "图片" => AttachmentKind.Image,
+                _ => AttachmentKind.File,
+            }));
+        }
+        return files.Count == 0 ? (text, []) : (text[..at].TrimEnd(), files);
+    }
+
+    [GeneratedRegex(@"^- (?<kind>文件夹|图片|文件)：(?<fence>`+)(?<path>.+?)\k<fence>$")]
+    private static partial Regex SectionLineRegex();
+
     /// <summary>把附件拼到消息后面；没有附件时原样返回正文。</summary>
     public static string BuildMessage(string text, IReadOnlyList<Attachment> attachments)
     {
@@ -49,7 +84,7 @@ public static partial class Attachments
         {
             sb.Append(body).Append("\n\n");
         }
-        sb.Append("附件（本机路径，请直接读取或处理）：");
+        sb.Append(SectionHeader);
         foreach (var a in attachments)
         {
             var label = a.Kind switch

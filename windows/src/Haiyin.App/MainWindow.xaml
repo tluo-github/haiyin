@@ -10,7 +10,8 @@
         <MicaBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid x:Name="RootGrid">
+    <!-- 窗口底色：中性灰盖住大半 Mica，免得桌面壁纸把左右栏染花 -->
+    <Grid x:Name="RootGrid" Background="{ThemeResource WindowChromeBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="48" />
             <RowDefinition Height="*" />
@@ -19,7 +20,7 @@
         <!-- 自定义标题栏（可拖动区域） -->
         <Grid x:Name="AppTitleBar" Grid.Row="0" Background="Transparent">
             <StackPanel Orientation="Horizontal" Spacing="10" Margin="16,0,0,0" VerticalAlignment="Center">
-                <Image Source="ms-appx:///Assets/haiyin-256.png" Width="18" Height="18" />
+                <Image Source="ms-appx:///Assets/haiyin-256.png" Width="26" Height="26" />
                 <TextBlock Text="海印" FontFamily="{StaticResource KaiFontFamily}" FontSize="15" VerticalAlignment="Center" />
             </StackPanel>
         </Grid>
@@ -40,9 +41,9 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Button Grid.Row="0" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
-                        Padding="10,8" Click="OnNewChatClick" AutomationProperties.Name="新建对话">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Grid.Row="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                        Padding="10,8" CornerRadius="8" Click="OnNewChatClick" AutomationProperties.Name="新建对话">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE710;" FontSize="14" />
                         <TextBlock Text="新建对话" />
                     </StackPanel>
@@ -141,12 +142,8 @@
                                                     <Grid Tag="{x:Bind Id}" Background="Transparent"
                                                           PointerEntered="OnRowPointerEntered" PointerExited="OnRowPointerExited"
                                                           PointerCanceled="OnRowPointerExited" ContextRequested="OnSessionContextRequested">
-                                                        <!-- 当前选中：底色 + 左侧强调条 -->
-                                                        <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4"
-                                                                Visibility="{x:Bind SelectedVisibility}" />
-                                                        <Border Width="3" Height="16" Margin="16,0,0,0" CornerRadius="1.5"
-                                                                HorizontalAlignment="Left" VerticalAlignment="Center"
-                                                                Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                                        <!-- 当前选中：圆角底色 -->
+                                                        <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8"
                                                                 Visibility="{x:Bind SelectedVisibility}" />
                                                         <Button Style="{StaticResource NavButtonStyle}" Padding="0" Tag="{x:Bind Id}"
                                                                 Click="OnSessionClick" ToolTipService.ToolTip="{x:Bind ToolTip}"
@@ -186,7 +183,8 @@
                                         </ItemsControl>
 
                                         <HyperlinkButton Content="{x:Bind LoadMoreText}" Tag="{x:Bind Key}" Margin="22,0,0,2" Padding="6,3"
-                                                         FontSize="12" Visibility="{x:Bind LoadMoreVisibility}" Click="OnLoadMoreClick" />
+                                                         FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                         Visibility="{x:Bind LoadMoreVisibility}" Click="OnLoadMoreClick" />
                                     </StackPanel>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
@@ -216,7 +214,6 @@
                 </ScrollViewer>
 
                 <StackPanel Grid.Row="2" Spacing="2">
-                    <Rectangle Height="1" Margin="10,0,10,6" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
                     <Button Style="{StaticResource NavButtonStyle}" Click="OnSettingsClick" AutomationProperties.Name="设置">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon Glyph="&#xE713;" FontSize="14" />
@@ -232,7 +229,7 @@
 
             <!-- 中栏 -->
             <Border Grid.Column="1" x:Name="CenterCard"
-                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    Background="{ThemeResource ChatSurfaceBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1,1,1,0" CornerRadius="8,8,0,0">
                 <Grid>
@@ -243,7 +240,7 @@
                     <InfoBar x:Name="StartupInfoBar" Grid.Row="0" Severity="Error" IsClosable="True" Margin="12,12,12,0" />
                     <Frame x:Name="ContentFrame" Grid.Row="1" />
                     <Button x:Name="RightPaneToggle" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Top"
-                            Margin="0,10,10,0" Padding="8,6" Background="Transparent" BorderThickness="0"
+                            Margin="0,12,12,0" Style="{StaticResource IconButtonStyle}"
                             AutomationProperties.Name="切换右栏" Click="OnToggleRightPaneClick">
                         <FontIcon x:Name="RightPaneToggleIcon" Glyph="&#xE89F;" FontSize="14" />
                     </Button>

@@ -15,71 +15,40 @@
 
         <!-- 顶部：标题、状态、操作（右侧留出右栏开关按钮的位置）；有背景图时垫一块半透明底板 -->
         <Border x:Name="HeaderPlate" Grid.Row="0">
-        <Grid Padding="24,14,56,10" ColumnSpacing="12">
+        <Grid Padding="24,10,52,8" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel Spacing="4">
-                <TextBlock x:Name="TitleText" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="NoWrap"
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold" TextWrapping="NoWrap"
                            MaxLines="1" TextTrimming="CharacterEllipsis" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Border x:Name="WorkingPill" CornerRadius="9" Padding="8,1,8,2" Background="{ThemeResource AccentFillColorDefaultBrush}">
-                        <TextBlock x:Name="WorkingPillText" FontSize="11" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
-                    </Border>
-                    <Border x:Name="WaitingPill" CornerRadius="9" Padding="8,1,8,2" Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
-                            BorderBrush="{ThemeResource SystemFillColorCautionBrush}" BorderThickness="1">
-                        <TextBlock x:Name="WaitingPillText" FontSize="11" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
-                    </Border>
-                    <Border x:Name="OnlinePill" Style="{StaticResource OnlinePillBorderStyle}">
-                        <TextBlock x:Name="OnlinePillText" Style="{StaticResource OnlinePillTextStyle}" />
-                    </Border>
-                    <Border x:Name="ErrorPill" CornerRadius="9" Padding="8,1,8,2" Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}"
-                            BorderBrush="{ThemeResource SystemFillColorCriticalBrush}" BorderThickness="1">
-                        <TextBlock x:Name="ErrorPillText" FontSize="11" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
-                    </Border>
-                    <Border x:Name="OfflinePill" CornerRadius="9" Padding="8,1,8,2" BorderThickness="1"
-                            BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}">
-                        <TextBlock x:Name="OfflinePillText" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    </Border>
-                    <TextBlock x:Name="MetaText" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"
-                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                <TextBlock x:Name="MetaText" Style="{StaticResource TertiaryCaptionStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button x:Name="InterruptButton" Click="OnInterruptClick" ToolTipService.ToolTip="按 Esc 或点击打断">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE71A;" FontSize="13" />
-                        <TextBlock x:Name="InterruptText" Text="打断" />
-                    </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconButtonStyle}" Click="OnOpenTerminalClick" AutomationProperties.Name="在终端打开"
+                        ToolTipService.ToolTip="在 Windows Terminal 里实时查看并操作这个会话（关掉终端不会结束会话）">
+                    <FontIcon Glyph="&#xE756;" FontSize="14" />
                 </Button>
-                <Button x:Name="StopButton" Click="OnStopClick" ToolTipService.ToolTip="结束后台进程，之后发消息会自动恢复会话">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE7E8;" FontSize="13" />
-                        <TextBlock Text="结束" />
-                    </StackPanel>
+                <Button x:Name="OutputButton" Style="{StaticResource IconButtonStyle}" Click="OnShowOutputClick" AutomationProperties.Name="后台终端输出"
+                        ToolTipService.ToolTip="查看后台终端最近的输出">
+                    <FontIcon Glyph="&#xE9D9;" FontSize="14" />
                 </Button>
-                <Button Click="OnOpenTerminalClick" ToolTipService.ToolTip="在 Windows Terminal 里实时查看并操作这个会话（关掉终端不会结束会话）">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE756;" FontSize="13" />
-                        <TextBlock Text="在终端打开" />
-                    </StackPanel>
-                </Button>
-                <Button x:Name="OutputButton" Click="OnShowOutputClick" ToolTipService.ToolTip="查看后台终端最近的输出">
-                    <FontIcon Glyph="&#xE9D9;" FontSize="13" />
+                <Button x:Name="StopButton" Style="{StaticResource IconButtonStyle}" Click="OnStopClick" AutomationProperties.Name="结束会话"
+                        ToolTipService.ToolTip="结束后台进程，之后发消息会自动恢复会话">
+                    <FontIcon Glyph="&#xE7E8;" FontSize="14" />
                 </Button>
             </StackPanel>
         </Grid>
-
         </Border>
 
-        <InfoBar x:Name="NoticeBar" Grid.Row="1" Margin="24,0,24,8" IsClosable="True" MaxWidth="920" />
+        <InfoBar x:Name="NoticeBar" Grid.Row="1" Margin="24,0,24,8" IsClosable="True" MaxWidth="820" />
 
         <!-- 时间线：居中阅读列 -->
-        <ScrollViewer x:Name="Scroller" Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="24,4,24,12"
+        <ScrollViewer x:Name="Scroller" Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="24,4,24,4"
                       HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" SizeChanged="OnScrollerSizeChanged"
                       ViewChanged="OnScrollerViewChanged">
-            <Grid x:Name="ReadingColumn" HorizontalAlignment="Center" SizeChanged="OnReadingColumnSizeChanged">
+            <Grid x:Name="ReadingColumn" HorizontalAlignment="Center" Padding="0,0,0,20" SizeChanged="OnReadingColumnSizeChanged">
                 <TextBlock x:Name="EmptyText" Margin="0,40,0,0" HorizontalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" Text="对话内容会显示在这里。" />
                 <StackPanel Spacing="10">
@@ -87,6 +56,8 @@
                     <HyperlinkButton x:Name="LoadEarlierButton" HorizontalAlignment="Center" Visibility="Collapsed"
                                      Click="OnLoadEarlierClick" />
                     <StackPanel x:Name="TimelineStack" Spacing="14" />
+                    <!-- AI 忙时发出、还没被读到的消息 -->
+                    <StackPanel x:Name="QueuedStack" Spacing="8" Visibility="Collapsed" Margin="0,8,0,4" />
                 </StackPanel>
             </Grid>
         </ScrollViewer>
@@ -98,9 +69,9 @@
             <TextBlock Text="↓ 新消息" FontSize="12.5" />
         </Button>
 
-        <!-- 底部：正在做什么 + 附件 + 输入框；有背景图时垫一块半透明底板 -->
-        <Border x:Name="InputPlate" Grid.Row="3" MaxWidth="968">
-        <StackPanel Padding="24,6,24,10" Spacing="8">
+        <!-- 底部：正在做什么 + 附件 + 输入框 -->
+        <Border x:Name="InputPlate" Grid.Row="3" MaxWidth="868">
+        <StackPanel Padding="24,6,24,16" Spacing="8">
             <!-- 步骤清单：默认折叠成一行，点开看逐条状态 -->
             <Border x:Name="StepsStrip" Style="{StaticResource WorkspaceCardStyle}" Padding="0" Visibility="Collapsed">
                 <StackPanel>
@@ -125,8 +96,11 @@
                 </StackPanel>
             </Border>
 
+            <!-- 状态行；有背景图时垫底板 -->
+            <Border x:Name="ActivityPlate">
+            <StackPanel>
             <!-- 工作中：在做什么 + 这一步用时，第二行是命令 / 路径；右端本轮时长、输出与打断 -->
-            <Grid x:Name="WorkingNowBar" ColumnSpacing="8" RowSpacing="2" Visibility="Collapsed" Padding="4,0">
+            <Grid x:Name="WorkingNowBar" ColumnSpacing="8" RowSpacing="2" Visibility="Collapsed" Padding="8,4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="16" />
                     <ColumnDefinition Width="*" />
@@ -160,7 +134,7 @@
             </Grid>
 
             <!-- 等你确认时的提示 -->
-            <Grid x:Name="ActivityBar" ColumnSpacing="8" Visibility="Collapsed" Padding="4,0">
+            <Grid x:Name="ActivityBar" ColumnSpacing="8" Visibility="Collapsed" Padding="8,4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -169,50 +143,72 @@
                 <TextBlock x:Name="ActivityText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                            Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </Grid>
+            </StackPanel>
+            </Border>
 
-            <StackPanel x:Name="AttachmentsPanel" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" />
-
-            <Grid ColumnSpacing="10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBox x:Name="InputBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="44" MaxHeight="200"
-                         PlaceholderText="输入消息：Enter 发送，Shift + Enter 换行；可粘贴截图、拖入文件或文件夹"
-                         PreviewKeyDown="OnInputPreviewKeyDown" Paste="OnInputPaste" />
-                <Button x:Name="SendButton" Grid.Column="1" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom"
-                        Padding="16,9" Click="OnSendClick">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE724;" FontSize="14" />
-                        <TextBlock Text="发送" />
-                    </StackPanel>
-                </Button>
-            </Grid>
-
-            <!-- 输入框下方：状态 + 简短详情（离线可后台恢复），右端模型名 -->
-            <Grid ColumnSpacing="8" Padding="4,0" MinHeight="20">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="8" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Ellipse x:Name="WorkingDot" Width="8" Height="8" Fill="{ThemeResource AccentFillColorDefaultBrush}" />
-                <Ellipse x:Name="WaitingDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}" />
-                <Ellipse x:Name="OnlineDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorSuccessBrush}" />
-                <Ellipse x:Name="ErrorDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
-                <Ellipse x:Name="OfflineDot" Width="8" Height="8" Fill="{ThemeResource ControlStrongFillColorDisabledBrush}" />
-                <TextBlock x:Name="StatusLineText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
-                    <TextBlock x:Name="StatusLineDetail" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" />
-                    <Button x:Name="ResumeButton" Style="{StaticResource SubtleButtonStyle}" Visibility="Collapsed" Click="OnResumeClick"
-                            ToolTipService.ToolTip="在后台恢复这个会话，不用先发消息">
-                        <TextBlock Text="后台恢复" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                    </Button>
+            <!-- 输入卡片：附件 + 输入框 + 一行操作（添加、状态、模型、发送 / 打断） -->
+            <Border x:Name="ComposerCard" Style="{StaticResource ComposerCardStyle}" Translation="0,0,12">
+                <Border.Shadow>
+                    <ThemeShadow />
+                </Border.Shadow>
+                <StackPanel Spacing="4">
+                    <ScrollViewer x:Name="AttachmentsScroller" HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                  VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled" Visibility="Collapsed" Padding="4,2,4,4">
+                        <StackPanel x:Name="AttachmentsPanel" Orientation="Horizontal" Spacing="6" />
+                    </ScrollViewer>
+                    <TextBox x:Name="InputBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="40" MaxHeight="220" Padding="8,8,8,6"
+                             PlaceholderText="随时提问，可粘贴截图、拖入文件" AutomationProperties.Name="输入消息"
+                             ToolTipService.ToolTip="Enter 发送，Shift + Enter 换行"
+                             GotFocus="OnInputFocusChanged" LostFocus="OnInputFocusChanged"
+                             PreviewKeyDown="OnInputPreviewKeyDown" Paste="OnInputPaste">
+                        <TextBox.Resources>
+                            <!-- 边框与底色由外层卡片负责，输入框自己全透明 -->
+                            <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
+                            <Thickness x:Key="TextControlBorderThemeThickness">0</Thickness>
+                            <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
+                        </TextBox.Resources>
+                    </TextBox>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="AttachButton" Style="{StaticResource IconButtonStyle}" CornerRadius="16" Click="OnAttachClick"
+                                ToolTipService.ToolTip="添加文件（也可以粘贴截图、拖入文件或文件夹）" AutomationProperties.Name="添加文件">
+                            <FontIcon Glyph="&#xE710;" FontSize="14" />
+                        </Button>
+                        <Ellipse Grid.Column="1" x:Name="WorkingDot" Width="8" Height="8" Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                        <Ellipse Grid.Column="1" x:Name="WaitingDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}" />
+                        <Ellipse Grid.Column="1" x:Name="OnlineDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorSuccessBrush}" />
+                        <Ellipse Grid.Column="1" x:Name="ErrorDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
+                        <Ellipse Grid.Column="1" x:Name="OfflineDot" Width="8" Height="8" Fill="{ThemeResource ControlStrongFillColorDisabledBrush}" />
+                        <TextBlock x:Name="StatusLineText" Grid.Column="2" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button x:Name="ResumeButton" Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Visibility="Collapsed" Click="OnResumeClick"
+                                VerticalAlignment="Center" ToolTipService.ToolTip="在后台恢复这个会话，不用先发消息">
+                            <TextBlock Text="后台恢复" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                        </Button>
+                        <TextBlock x:Name="StatusLineDetail" Grid.Column="4" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="ModelText" Grid.Column="5" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,4,0" />
+                        <Button x:Name="SendButton" Grid.Column="6" Style="{StaticResource ComposerActionButtonStyle}" Click="OnSendClick"
+                                AutomationProperties.Name="发送">
+                            <FontIcon x:Name="SendIcon" Glyph="&#xE74A;" FontSize="14" />
+                        </Button>
+                    </Grid>
                 </StackPanel>
-                <TextBlock x:Name="ModelText" Grid.Column="3" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center" />
-            </Grid>
+            </Border>
         </StackPanel>
         </Border>
     </Grid>
