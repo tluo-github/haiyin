@@ -64,6 +64,9 @@ public sealed partial class MainWindow : Window
         StartupInfoBar.Title = "本地数据不可用";
         StartupInfoBar.Message = error ?? "";
         StartupInfoBar.IsOpen = error is not null;
+        // 提示条关着时不占位（否则外边距会在对话区背景图顶上留一条缝）
+        StartupInfoBar.Visibility = error is not null ? Visibility.Visible : Visibility.Collapsed;
+        StartupInfoBar.Closed += (_, _) => StartupInfoBar.Visibility = Visibility.Collapsed;
 
         ContentFrame.Navigate(typeof(WelcomePage));
         AppWindow.Closing += OnAppWindowClosing;
@@ -414,6 +417,7 @@ public sealed partial class MainWindow : Window
         StartupInfoBar.Severity = InfoBarSeverity.Error;
         StartupInfoBar.Title = title;
         StartupInfoBar.Message = message;
+        StartupInfoBar.Visibility = Visibility.Visible;
         StartupInfoBar.IsOpen = true;
     }
 

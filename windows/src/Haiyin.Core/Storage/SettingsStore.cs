@@ -19,6 +19,10 @@ public static class SettingKeys
     public const string SidebarCollapsedWorkspaces = "sidebar.collapsed_workspaces";
     /// <summary>总持服务地址（空则用默认线上地址）。</summary>
     public const string ZongchiBaseUrl = "zongchi.base_url";
+    /// <summary>对话区背景图（本地路径，不复制原图）。</summary>
+    public const string WallpaperPath = "wallpaper.path";
+    /// <summary>背景图浓度 0.15～1.0，默认 0.85。</summary>
+    public const string WallpaperOpacity = "wallpaper.opacity";
     /// <summary>后台完成 / 等确认 / 出错时发桌面通知（默认开）。</summary>
     public const string NotificationsEnabled = "notifications.enabled";
     /// <summary>新建对话的全局默认 AI 工具（claude / agy，没设为 Claude Code）。</summary>
@@ -80,6 +84,37 @@ public sealed class SettingsStore(HaiyinDb db)
     }
 
     public void SetBool(string key, bool value) => Set(key, value ? "true" : "false");
+
+    public const double WallpaperOpacityMin = 0.15;
+    public const double WallpaperOpacityMax = 1.0;
+    public const double WallpaperOpacityDefault = 0.85;
+
+    /// <summary>背景图路径；没设为 null。</summary>
+    public string? GetWallpaperPath() => Get(SettingKeys.WallpaperPath) is { Length: > 0 } path ? path : null;
+
+    /// <summary>设置背景图；传 null 或空清除。</summary>
+    public void SetWallpaperPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Remove(SettingKeys.WallpaperPath);
+        }
+        else
+        {
+            Set(SettingKeys.WallpaperPath, path.Trim());
+        }
+    }
+
+    /// <summary>背景图浓度，钳在 0.15～1.0；没设或坏值为 0.85。</summary>
+    public double GetWallpaperOpacity() =>
+        double.TryParse(Get(SettingKeys.WallpaperOpacity), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && double.IsFinite(v)
+            ? ClampOpacity(v)
+            : WallpaperOpacityDefault;
+
+    public void SetWallpaperOpacity(double value) =>
+        Set(SettingKeys.WallpaperOpacity, ClampOpacity(double.IsFinite(value) ? value : WallpaperOpacityDefault).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+
+    public static double ClampOpacity(double value) => Math.Clamp(value, WallpaperOpacityMin, WallpaperOpacityMax);
 
     public bool GetNotificationsEnabled() => GetBool(SettingKeys.NotificationsEnabled, fallback: true);
 

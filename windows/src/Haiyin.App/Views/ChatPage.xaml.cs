@@ -47,15 +47,20 @@ public sealed partial class ChatPage : Page
     private int _windowStart = -1;
     private bool? _lastInteractive;
     private string? _lastPaneKey;
+    private readonly WallpaperLayer _wallpaper;
+    private bool _wallpaperOn;
 
     public ChatPage()
     {
         InitializeComponent();
         NoticeBar.IsOpen = false;
+        _wallpaper = new WallpaperLayer(RootGrid, welcome: false);
+        Loaded += (_, _) => App.Services.WallpaperChanged += OnWallpaperChanged;
         _timer.Tick += (_, _) => Tick();
         InputBox.TextChanged += (_, _) => SaveDraft();
         Unloaded += (_, _) =>
         {
+            App.Services.WallpaperChanged -= OnWallpaperChanged;
             SaveDraft();
             _timer.Stop();
             if (Hosting is { } h)
@@ -78,10 +83,47 @@ public sealed partial class ChatPage : Page
             h.SessionChanged += OnSessionChanged;
         }
         RestoreDraft();
+        ApplyWallpaper();
         Tick();
         _timer.Start();
         InputBox.Focus(FocusState.Programmatic);
     }
+
+    // ---------------- 背景图（W14） ----------------
+
+    private void OnWallpaperChanged(object? sender, EventArgs e) => ApplyWallpaper();
+
+    /// <summary>按设置铺背景图；开关变化时给顶部 / 输入区垫底板，并重建时间线换成半透明卡片。</summary>
+    private void ApplyWallpaper()
+    {
+        var on = _wallpaper.Apply();
+        if (on == _wallpaperOn)
+        {
+            return;
+        }
+        _wallpaperOn = on;
+        HeaderPlate.Style = on ? Ui.Style("WallpaperPlateStyle") : null;
+        HeaderPlate.Margin = on ? new Thickness(12, 8, 52, 4) : new Thickness(0);
+        InputPlate.Style = on ? Ui.Style("WallpaperPlateStyle") : null;
+        InputPlate.Margin = on ? new Thickness(12, 4, 12, 12) : new Thickness(0);
+        if (!on)
+        {
+            HeaderPlate.ClearValue(Border.BackgroundProperty);
+            InputPlate.ClearValue(Border.BackgroundProperty);
+        }
+        // 已渲染的块按新样式重建（保留窗口起点与已解析内容）
+        _views.Clear();
+        TimelineStack.Children.Clear();
+        _lastInteractive = null;
+        if (_parser is not null)
+        {
+            SyncTimeline(false);
+        }
+    }
+
+    /// <summary>有背景图时给元素垫一块半透明底板。</summary>
+    private FrameworkElement Plate(FrameworkElement element, Thickness? padding = null) =>
+        _wallpaperOn ? new Border { Style = Ui.Style("WallpaperPlateStyle"), Padding = padding ?? new Thickness(0), Child = element } : element;
 
     // ---------------- 草稿（切会话不丢） ----------------
 
@@ -511,10 +553,10 @@ public sealed partial class ChatPage : Page
                     interactive ? answer => SubmitAnswerAsync(answer, item.ToolCallId) : null,
                     () => OnOpenTerminalClick(this, new RoutedEventArgs()),
                     item.Question!.IsResolved ? null : "会话没在运行：直接在下面发消息说明你的选择即可");
-                return new BlockView(block, card, null, interactive);
+                return new BlockView(block, Plate(card), null, interactive);
             }
             default:
-                return new BlockView(block, ToolCapsule(block), null, false);
+                return new BlockView(block, Plate(ToolCapsule(block)), null, false);
         }
     }
 
@@ -528,7 +570,7 @@ public sealed partial class ChatPage : Page
         var key = $"{block.Kind}|{item.Timestamp:O}|{item.Text.Length}|{item.Text.GetHashCode(StringComparison.Ordinal)}";
         var container = user
             ? new Border { Style = Ui.Style("UserBubbleStyle"), MaxWidth = 680, HorizontalAlignment = HorizontalAlignment.Right }
-            : new Border { Style = Ui.Style("ReplyCardStyle") };
+            : new Border { Style = Ui.Style(_wallpaperOn ? "ReplyCardWallpaperStyle" : "ReplyCardStyle") };
         var extras = new List<FrameworkElement>();
         HyperlinkButton? toggle = null;
         void Render()
@@ -604,13 +646,21 @@ public sealed partial class ChatPage : Page
             });
         }
         footer.Children.Add(Ui.SubtleButton("\uE8C8", "复制", "复制这条消息", (_, _) => Ui.CopyText(item.Text)));
-        stack.Children.Add(footer);
+        // 有背景图时时间与复制垫底板；悬停显隐作用在底板上
+        var footerHost = Plate(footer, new Thickness(2, 0, 2, 0));
+        if (!ReferenceEquals(footerHost, footer))
+        {
+            footerHost.HorizontalAlignment = align;
+            footerHost.Opacity = 0;
+            footer.Opacity = 1;
+        }
+        stack.Children.Add(footerHost);
 
         var host = new Grid { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         host.Children.Add(stack);
-        host.PointerEntered += (_, _) => footer.Opacity = 1;
-        host.PointerExited += (_, _) => footer.Opacity = footer.Tag is true ? 1 : 0;
-        return new BlockView(block, host, footer, false);
+        host.PointerEntered += (_, _) => footerHost.Opacity = 1;
+        host.PointerExited += (_, _) => footerHost.Opacity = footerHost.Tag is true ? 1 : 0;
+        return new BlockView(block, host, footerHost, false);
     }
 
     /// <summary>连续工具调用折叠成一个胶囊，展开可看每一步的命令 / 文件路径。</summary>

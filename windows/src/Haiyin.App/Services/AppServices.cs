@@ -53,6 +53,27 @@ internal sealed class AppServices : IDisposable
     /// <summary>桌面通知（W12）；App 启动时注册。</summary>
     public NotificationService Notifications { get; } = new();
 
+    /// <summary>对话区背景图路径（没设为 null；文件可能已被删）。</summary>
+    public string? WallpaperPath => Settings?.GetWallpaperPath();
+
+    /// <summary>背景图浓度 0.15～1.0。</summary>
+    public double WallpaperOpacity => Settings?.GetWallpaperOpacity() ?? SettingsStore.WallpaperOpacityDefault;
+
+    /// <summary>背景图或浓度变了（对话页、欢迎页实时刷新）。</summary>
+    public event EventHandler? WallpaperChanged;
+
+    public void SetWallpaper(string? path)
+    {
+        Settings?.SetWallpaperPath(path);
+        WallpaperChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetWallpaperOpacity(double opacity)
+    {
+        Settings?.SetWallpaperOpacity(opacity);
+        WallpaperChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     public bool NotificationsEnabled
     {
         get => Settings?.GetNotificationsEnabled() ?? true;

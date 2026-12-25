@@ -81,3 +81,8 @@
 - **交付**：`Updates/AppUpdater`（+ `UpdateModels`）：请求 `releases/latest` 读 302 的 tag（不走 API）→ 下载该 tag 的 `SHA256SUMS.txt` → 找 `*-win-x64-setup.exe` 行，版本取自文件名（最新发布没有 Windows 包 / 没有清单都按「已是最新」并说明原因，所以 Mac 版 v1.x 不会误报）→ 可选 Release API 取更新说明（失败忽略）→ 流式下载并算 SHA-256，不一致 / 清单格式不对 / 下载失败一律删临时文件拒装；跳转由本类手动跟随，注入 `HttpMessageHandler` 单测不联网。`Views/UpdateDialog`：检查中 → 已是最新 / 发现新版（版本 + 说明）→ 进度条下载（可取消）→ 校验通过 → 有运行中会话先提醒 → `StopAll` 后以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` 拉起安装包并退出；`haiyin.iss` 加了静默安装后自动重开海印。入口只有「设置 → 关于 → 检查更新」和「关于海印」弹窗，启动与后台不联网。`windows/AGENTS.md` 联网边界补了这条例外。
 - **发版约定变化**：安装包改名 `haiyin-<版本>-win-x64-setup.exe`（GitHub Release 附件名不支持中文），`build.ps1` 同目录生成 / 合并 `SHA256SUMS.txt`（`<小写sha256>  <文件名>`，LF，同名替换、其他条目保留）。**发 Windows 版时把 exe 和 SHA256SUMS.txt 都传到同一个 Release**；若与 Mac 共用一个 Release，两边的清单要合并成一份。
 - **实测**：`build.ps1` 产出 exe + 清单，清单哈希与本地复算一致；合并逻辑重复跑不产生重复行、保留 Mac 条目；测试实例里点「检查更新」约 6 秒得到「最新发布 v1.5.0 里没有 Windows 安装包。当前版本 0.1.0」。下载安装整条链路只做了单测（目前 GitHub 上没有 Windows 安装包可下）。
+
+### W14 对话区背景图（2026-12-25，Windows 大脑）
+- **交付**：`SettingsStore` 新增 `wallpaper.path`（只记路径）与 `wallpaper.opacity`（钳在 0.15～1.0，默认 0.85，坏值回默认）；`AppServices.SetWallpaper / SetWallpaperOpacity` + `WallpaperChanged`。`Views/WallpaperLayer` 在宿主 Grid 最底层铺 `UniformToFill`、偏下取景的图（解码宽度封顶 2560），上盖按主题的遮罩（浓度越低遮罩越厚；欢迎页遮罩更薄）。只用于 `ChatPage` 与 `WelcomePage`：对话页顶部与输入区垫半透明底板，回复卡片换 `ReplyCardWallpaperStyle`，工具胶囊 / 询问卡片 / 时间与复制各垫底板（主题字典 `WallpaperPlateBrush`，不做模糊），开关变化时按新样式重建时间线；欢迎页有图时只留底部按钮，不堆文字。设置页「外观」加缩略预览、选择图片 / 清除、浓度滑块（拖动实时生效，预览同步浓淡），原图被删提示「原图片已不存在」并回退默认画布。
+- **顺手修**：主窗口中栏顶部的启动提示条关着时仍占 12px 外边距，背景图顶上会留缝；现在关着就折叠。
+- **实测**：浅色 85% 与暗夜 40% 下对话页卡片、时间、输入框都清楚，左栏 / 顶栏 / 右栏不变；欢迎页干净展示原图；清除后完全恢复默认；路径指向已删除文件时欢迎页照常、设置页给提示。

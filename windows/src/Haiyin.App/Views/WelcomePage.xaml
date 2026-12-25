@@ -5,14 +5,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6" MaxWidth="520" Padding="24">
-        <Image Source="ms-appx:///Assets/haiyin-256.png" Width="72" Height="72" />
-        <TextBlock Text="海印" FontFamily="{StaticResource KaiFontFamily}" FontSize="34"
+    <Grid x:Name="RootGrid">
+    <StackPanel x:Name="ContentPanel" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6" MaxWidth="520" Padding="24">
+        <Image x:Name="LogoImage" Source="ms-appx:///Assets/haiyin-256.png" Width="72" Height="72" />
+        <TextBlock x:Name="BrandText" Text="海印" FontFamily="{StaticResource KaiFontFamily}" FontSize="34"
                    HorizontalAlignment="Center" Margin="0,8,0,0" />
-        <TextBlock Text="在本机托管你自己订阅的 Claude Code / agy，全程图形界面，不弹黑框。"
+        <TextBlock x:Name="TaglineText" Text="在本机托管你自己订阅的 Claude Code / agy，全程图形界面，不弹黑框。"
                    HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,22,0,0">
+        <StackPanel x:Name="ActionsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,22,0,0">
             <Button Style="{StaticResource AccentButtonStyle}" Padding="16,8" Click="OnNewChatClick">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <FontIcon Glyph="&#xE710;" FontSize="14" />
@@ -32,9 +33,10 @@
                 <Button Content="去设置" Click="OnSetupClick" />
             </InfoBar.ActionButton>
         </InfoBar>
-        <TextBlock Text="数据只存在这台电脑上 · 未登录总持账号时完全不联网"
+        <TextBlock x:Name="FooterText" Text="数据只存在这台电脑上 · 未登录总持账号时完全不联网"
                    HorizontalAlignment="Center" Margin="0,28,0,0"
                    Style="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
     </StackPanel>
+    </Grid>
 </Page>

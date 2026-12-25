@@ -9,6 +9,18 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
+            <!-- 对话区背景图（W14）：遮罩与卡片底板按浅色 / 暗夜各一套，不做模糊以免拖慢滚动 -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#EBFFFFFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FF0F0F0F" />
+                    <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#E6262626" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
             <!-- 楷体：经文与品牌字，本机没有时退回微软雅黑 -->
             <FontFamily x:Key="KaiFontFamily">KaiTi, STKaiti, Microsoft YaHei UI</FontFamily>
 
@@ -205,6 +217,18 @@
                 <Setter Property="Padding" Value="6,2" />
                 <Setter Property="MinHeight" Value="0" />
                 <Setter Property="MinWidth" Value="0" />
+            </Style>
+
+            <!-- 有背景图时的半透明底板：回复卡片、工具胶囊、询问卡片、时间与复制、输入区 -->
+            <Style x:Key="WallpaperPlateStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource WallpaperPlateBrush}" />
+                <Setter Property="CornerRadius" Value="8" />
+            </Style>
+            <Style x:Key="WallpaperScrimStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource WallpaperScrimBrush}" />
+            </Style>
+            <Style x:Key="ReplyCardWallpaperStyle" TargetType="Border" BasedOn="{StaticResource ReplyCardStyle}">
+                <Setter Property="Background" Value="{ThemeResource WallpaperPlateBrush}" />
             </Style>
 
             <Style x:Key="SectionHeaderTextStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">

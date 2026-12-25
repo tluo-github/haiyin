@@ -26,6 +26,8 @@ public sealed partial class SettingsPage : Page
         DefaultToolButtons.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
         DataNotice.IsOpen = false;
         NotificationsSwitch.IsOn = App.Services.NotificationsEnabled;
+        WallpaperOpacitySlider.Value = Math.Round(App.Services.WallpaperOpacity * 100);
+        RefreshWallpaper();
         if (!App.Services.Notifications.IsAvailable)
         {
             NotificationsHint.Text += "（本机现在发不了系统通知：可能在「Windows 设置 → 通知」里关掉了，或当前是调试运行。）";
@@ -144,6 +146,56 @@ public sealed partial class SettingsPage : Page
 
     private async void OnCheckUpdateClick(object sender, RoutedEventArgs e) =>
         await UpdateDialog.RunAsync(XamlRoot, ActualTheme);
+
+    // ---------------- 对话区背景图 ----------------
+
+    private void RefreshWallpaper()
+    {
+        var path = App.Services.WallpaperPath;
+        var exists = path is not null && File.Exists(path);
+        ClearWallpaperButton.IsEnabled = path is not null;
+        WallpaperOpacitySlider.IsEnabled = exists;
+        WallpaperNameText.Text = path is null ? "未设置（默认画布）"
+            : exists ? Path.GetFileName(path)
+            : $"原图片已不存在：{path}（已回退默认画布）";
+        WallpaperPlaceholder.Visibility = exists ? Visibility.Collapsed : Visibility.Visible;
+        WallpaperPreview.Source = null;
+        if (exists)
+        {
+            _ = ImagePreview.LoadAsync(WallpaperPreview, path!, 180);
+        }
+    }
+
+    private async void OnPickWallpaperClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (await Pickers.PickFileAsync(".png", ".jpg", ".jpeg", ".webp", ".bmp") is { } path)
+            {
+                App.Services.SetWallpaper(path);
+                RefreshWallpaper();
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            ShowDataNotice(InfoBarSeverity.Error, "没打开选择框", ex.Message);
+        }
+    }
+
+    private void OnClearWallpaperClick(object sender, RoutedEventArgs e)
+    {
+        App.Services.SetWallpaper(null);
+        RefreshWallpaper();
+    }
+
+    private void OnWallpaperOpacityChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (!_loading)
+        {
+            App.Services.SetWallpaperOpacity(e.NewValue / 100.0); // 拖动实时生效
+        }
+        WallpaperPreview.Opacity = e.NewValue / 100.0;
+    }
 
     private void OnNotificationsToggled(object sender, RoutedEventArgs e)
     {

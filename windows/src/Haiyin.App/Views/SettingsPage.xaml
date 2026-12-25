@@ -140,11 +140,43 @@
             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <StackPanel Spacing="16">
                 <RadioButtons x:Name="AppearanceButtons" Header="主题" SelectionChanged="OnAppearanceChanged">
                     <x:String>跟随系统</x:String>
                     <x:String>浅色</x:String>
                     <x:String>暗夜</x:String>
                 </RadioButtons>
+                <StackPanel Spacing="8">
+                    <TextBlock Text="对话区背景图" />
+                    <TextBlock TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                               Text="照片只铺在对话区和欢迎页，左栏、右栏和其他页面保持原样；只记住图片路径，不复制原图。" />
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="160" Height="90" CornerRadius="6" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                            <Grid>
+                                <Image x:Name="WallpaperPreview" Stretch="UniformToFill" VerticalAlignment="Bottom" />
+                                <FontIcon x:Name="WallpaperPlaceholder" Glyph="&#xEB9F;" FontSize="22"
+                                          Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                            </Grid>
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock x:Name="WallpaperNameText" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="选择图片" Click="OnPickWallpaperClick" />
+                                <Button x:Name="ClearWallpaperButton" Content="清除背景图" Click="OnClearWallpaperClick" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                    <Slider x:Name="WallpaperOpacitySlider" Header="背景浓度" Minimum="15" Maximum="100" StepFrequency="1"
+                            MaxWidth="360" HorizontalAlignment="Left" ValueChanged="OnWallpaperOpacityChanged" />
+                </StackPanel>
+                </StackPanel>
             </Border>
 
             <TextBlock Text="新建对话" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
