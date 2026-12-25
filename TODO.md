@@ -6,5 +6,4 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T227 | 修复 Claude Code 被 `Esc` 打断后状态卡 `working` 与残留输入框拼接（`docs/tasks/T227.md`） | agy | 进行中 |
-| T228 | 移除左栏会话行运行中标题后的 `inlineDesc` 灰字（`docs/tasks/T228.md`） | agy | 待派（等 T227 合并） |
+| T228 | 移除左栏会话行运行中标题后的 `inlineDesc` 灰字（`docs/tasks/T228.md`） | agy | 进行中 |
