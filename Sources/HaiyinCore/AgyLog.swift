@@ -25,6 +25,10 @@ public enum AgyLog {
   public static let readyMarker = "Experiments refreshed after login"
   /// 送达行标记：`input_loop.go:145] HandleUserInput called with text: "<原文>"`
   public static let userInputMarker = "HandleUserInput called with text: \""
+  /// 当前流式会话行标记：`Streaming conversation <id>`
+  public static let streamingConversationMarker = "Streaming conversation "
+  /// 新建会话行标记：`Created conversation <id> (backend=...)`
+  public static let createdConversationMarker = "Created conversation "
 
   /// 在 `dir` 里找修改时间不早于 `startDate - 2s` 的 `cli-*.log`，
   /// 读前 40 行，匹配 `Starting language server process with pid <pid>`。找不到返回 nil。
@@ -98,13 +102,58 @@ public enum AgyLog {
     return lhs.prefix(matchPrefixLength) == rhs.prefix(matchPrefixLength)
   }
 
+  /// 从日志文本中提取当前最新会话 ID：优先取最后一条 `Streaming conversation <id>`，
+  /// 若无则取最后一条 `Created conversation <id>`（自动去掉尾部空白及括号后附加信息）。
+  public static func latestConversationId(logText: String) -> String? {
+    var lastStreaming: String?
+    var lastCreated: String?
+    logText.enumerateLines { line, _ in
+      guard !line.contains(userInputMarker) else { return }
+      if let id = extractConversationId(after: streamingConversationMarker, in: line) {
+        lastStreaming = id
+      } else if let id = extractConversationId(after: createdConversationMarker, in: line) {
+        lastCreated = id
+      }
+    }
+    return lastStreaming ?? lastCreated
+  }
+
   /// 以宽容 UTF-8 解码读取日志文件全文（避免局部异常字节导致整份日志不可读）
   public static func readLog(at path: String) -> String? {
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
     return String(decoding: data, as: UTF8.self)
   }
 
+  /// 只读日志文件末尾最多 `maxBytes` 字节（宽容 UTF-8 解码，避免长会话日志爆内存）
+  public static func readLogTail(at path: String, maxBytes: Int = 64 * 1024) -> String? {
+    guard maxBytes > 0, let handle = FileHandle(forReadingAtPath: path) else { return nil }
+    defer { try? handle.close() }
+    guard let fileSize = try? handle.seekToEnd() else { return nil }
+    if fileSize == 0 { return "" }
+    let count = min(fileSize, UInt64(maxBytes))
+    let offset = fileSize - count
+    do {
+      try handle.seek(toOffset: offset)
+      guard let data = try handle.read(upToCount: Int(count)) else { return nil }
+      return String(decoding: data, as: UTF8.self)
+    } catch {
+      return nil
+    }
+  }
+
   // MARK: - 内部实现
+
+  private static func extractConversationId(after marker: String, in line: String) -> String? {
+    guard let range = line.range(of: marker) else { return nil }
+    var rest = line[range.upperBound...]
+    if let paren = rest.firstIndex(of: "(") {
+      rest = rest[..<paren]
+    }
+    let trimmed = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let token = trimmed.prefix(while: { !$0.isWhitespace })
+    return token.isEmpty ? nil : String(token)
+  }
 
   private static func readFirstLines(at path: String, maxLines: Int) -> [String]? {
     guard maxLines > 0, let handle = FileHandle(forReadingAtPath: path) else { return nil }

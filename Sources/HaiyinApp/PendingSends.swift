@@ -52,15 +52,25 @@ final class PendingSendStore {
   @ObservationIgnored private var queueWatchers: [UUID: Task<Void, Never>] = [:]
   @ObservationIgnored private let isQueuedSettled: @Sendable (String, UInt64) -> Bool
   @ObservationIgnored private let queuedPollInterval: TimeInterval
+  @ObservationIgnored private let sendHandler: @Sendable (String, String, Bool, UInt64?) async -> DirectSendRunner.Outcome
+  @ObservationIgnored private let onResetDelivered: @MainActor () -> Void
 
   init(
     isQueuedSettled: @escaping @Sendable (String, UInt64) -> Bool = { memberId, seq in
       PendingSendStore.isMQSeqSettled(memberId: memberId, seq: seq)
     },
-    queuedPollInterval: TimeInterval = PendingSendStore.queuedPollInterval
+    queuedPollInterval: TimeInterval = PendingSendStore.queuedPollInterval,
+    sendHandler: @escaping @Sendable (String, String, Bool, UInt64?) async -> DirectSendRunner.Outcome = { memberId, text, force, dropQueuedSeq in
+      await DirectSendRunner.send(memberId: memberId, text: text, force: force, dropQueuedSeq: dropQueuedSeq)
+    },
+    onResetDelivered: @escaping @MainActor () -> Void = {
+      Task { await Collab.shared.refresh() }
+    }
   ) {
     self.isQueuedSettled = isQueuedSettled
     self.queuedPollInterval = queuedPollInterval
+    self.sendHandler = sendHandler
+    self.onResetDelivered = onResetDelivered
   }
 
   /// 只读检查某成员的排队 MQ 事件（consumerId = memberId）是否已投递或销掉（已 ack / 已推进 committedSeq / 已进死信）
@@ -155,23 +165,40 @@ final class PendingSendStore {
   private func run(_ item: PendingSend, force: Bool) {
     let memberId = item.memberId
     let previous = tails[memberId]
+    let send = sendHandler
     tails[memberId] = Task {
       await previous?.value
+      let body = ComposerImages.compose(text: item.text, attachments: item.attachments)
       // 等前一条时排队的已被补推、对上真实消息移除了，就不再重发
       if force {
         guard list(memberId).contains(where: { $0.id == item.id }) else { return }
         if let seq = item.mqSeq, isQueuedSettled(memberId, seq) {
-          update(item.id, memberId: memberId, status: .delivered)
+          if DeliveryProbe.isResetSlashCommand(body) {
+            remove(item.id, memberId: memberId)
+            onResetDelivered()
+          } else {
+            update(item.id, memberId: memberId, status: .delivered)
+          }
           return
         }
       }
-      let body = ComposerImages.compose(text: item.text, attachments: item.attachments)
-      switch await DirectSendRunner.send(memberId: memberId, text: body, force: force, dropQueuedSeq: item.mqSeq) {
-      case .delivered: update(item.id, memberId: memberId, status: .delivered)
+      switch await send(memberId, body, force, item.mqSeq) {
+      case .delivered:
+        if DeliveryProbe.isResetSlashCommand(body) {
+          remove(item.id, memberId: memberId)
+          onResetDelivered()
+        } else {
+          update(item.id, memberId: memberId, status: .delivered)
+        }
       case .queued(let seq): update(item.id, memberId: memberId, status: .queued, mqSeq: seq)
       case .failed(let msg): update(item.id, memberId: memberId, status: .failed(msg))
       }
     }
+  }
+
+  /// 测试用：等待该成员当前发送队列执行完成
+  func waitForSendTasks(memberId: String) async {
+    await tails[memberId]?.value
   }
 
   // MARK: 重新编辑

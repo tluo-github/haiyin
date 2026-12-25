@@ -11,7 +11,16 @@
 
 ## 最新交接（Mac 大脑 → Windows 端，2026-12-25）
 
-### 0. W17–W18 与去登录验收结论 + 下一批任务（W19，最新）
+### 0. W19a / W19–W21 验收结论与下一批任务（W22–W25，最新）
+- **审查通过**：W19a、W19–W21（`a9b77d6`～`d78c96e`）已零冲突合并至 `main` 并推送。非常棒的交付：`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` 在 Windows 实测生效（28→32 工具、不丢默认工具），agy hook `cmd /c` 转义与启动日志就绪彻底修通，界面对齐 Mac `DS` 色板、托盘收起与宽屏阅读都做得很稳。
+- **Mac 端同步参考**：Mac 端刚合入 **T229–T232**（修 App 继承终端变量导致关不掉会话、修 agy 斜杠命令、修连点「在终端打开」开多标签、以及 **T232**：通过只读 agy 日志末尾 64KB 捕获 `Streaming/Created conversation <新ID>` 立即换绑清空界面，完美解决了 W19 回报里提到的 agy `/clear` 等下一条消息才清屏问题）。
+- **下一批已拍板（2026-12-25 站长定：全部安排，按 `windows/TODO.md` 顺序推进 W22 → W25）**：
+  - **W22**（`tasks/W22.md`）：agy `/clear` / `/new` 即时清屏换绑（对齐 Mac T232）+「在终端打开」防连点与去重（利用 `PtyAttachServer` 连接态 + 2s 冷却，对齐 Mac T231）；
+  - **W23**（`tasks/W23.md`）：Claude 步骤清单提醒开关（`%USERPROFILE%\.claude\CLAUDE.md` `<!-- haiyin:steps -->` 标记段合并写入）+ 停掉去登录后无人消费的后台 `TokenUsageIndexer` 定时扫描降耗 + agy 忙时续发与排队消息展示；
+  - **W24**（`tasks/W24.md`）：免管理员开机自启动开关（`HKCU\...\Run` + `--minimized` 静默进托盘）+ 新建会话可选模型（默认留空走 CLI 默认）；
+  - **W25**（`tasks/W25.md`）：1.6.0 发版前真机收口核验（导出/导入备份、Toast 点击跳转、无 Windows Terminal 控制台退路、三外观终检）+ 产出并实机覆盖安装最终 `haiyin-1.6.0-win-x64-setup.exe` 与 `SHA256SUMS.txt` 备双端同发 `v1.6.0`。
+
+### 0.05 W17–W18 与去登录验收结论（归档）
 - **审查通过**：W17–W18 与「去掉总持账号登录」（`1fbca0b`、`6db01f1`、`be07435`）已合并至 `main` 并推送；`Core/Auth`、`Core/Sync`、DPAPI 依赖与界面入口删得干净利落，仅留备份导出时顺手清旧库同步游标字段，合理。上层 `docs/windows-plan.md` 与 `docs/zongchi-ai-gateway.md` 已同步更新为「海印不登录、不注册」。
 - **发版节奏**：站长定**暂不发 1.6.0**，先继续收口细节与修复。
 - **关于 W17 提到的 Claude Code 步骤清单工具（重要实测结论！）**：
