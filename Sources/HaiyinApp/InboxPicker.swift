@@ -15,9 +15,13 @@ extension Haiyin {
     switch session {
     case let .card(command, directory, deferredAgyPrompt):
       let prompt = deferredAgyPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      if !prompt.isEmpty {
-        Task {
-          guard let sessionId = try? await Terminal.openTab(command, in: directory) else { return }
+      Task { @MainActor in
+        guard let sessionId = try? await Terminal.openTab(command, in: directory, activate: false) else {
+          return
+        }
+        await Collab.shared.refresh()
+        let initialSelected = Collab.shared.focusLaunchedSession(paneSessionId: sessionId)
+        if !prompt.isEmpty {
           let outcome = await Task.detached(priority: .userInitiated) {
             AgyStartupDelivery.deliverOpeningTask(
               paneId: sessionId,
@@ -26,10 +30,19 @@ extension Haiyin {
             )
           }.value
           await Collab.shared.refresh()
+          Collab.shared.syncLaunchedSelectionIfUnchanged(
+            paneSessionId: sessionId,
+            initialSelected: initialSelected
+          )
           Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
+        } else {
+          try? await Task.sleep(for: .milliseconds(1500))
+          await Collab.shared.refresh()
+          Collab.shared.syncLaunchedSelectionIfUnchanged(
+            paneSessionId: sessionId,
+            initialSelected: initialSelected
+          )
         }
-      } else {
-        Terminal.run(command, in: directory)
       }
     case let .inbox(id, skill, agent, account, model, continueMember, continueConversationId, completion):
       // 续办参数随面板一起改（T59 加了 --agent / --account，T71 加了 --continue / --conversation，T158 加了 --model），优先用同一个 App 里的 haiyin

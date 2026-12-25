@@ -49,11 +49,12 @@ enum Terminal {
   }
 
   /// 在 iTerm 里新开一个标签页（未运行 iTerm 时自动拉起），可选设置会话名，并在后台队列跑完 AppleScript 后返回新分屏的 `unique ID`。
-  /// 失败时默认沿用原有弹窗提示用户检查 iTerm 自动化权限，并把错误抛给调用方。
+  /// 默认 `activate: false` 静默后台开标签，不抢占前台焦点；失败时默认弹窗提示用户检查 iTerm 自动化权限，并把错误抛给调用方。
   static func openTab(
     _ command: String,
     in dir: String,
     title: String? = nil,
+    activate: Bool = false,
     showAlertOnFailure: Bool = true
   ) async throws -> String {
     let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -61,13 +62,24 @@ enum Terminal {
     let created = makeLaunchScript(command: cmd, dir: dir, title: cleanTitle.isEmpty ? nil : cleanTitle)
     let script: String
     if let created {
-      script = openTabAppleScript(launchCommand: created.launchCmd, title: cleanTitle.isEmpty ? nil : cleanTitle)
+      script = openTabAppleScript(
+        launchCommand: created.launchCmd,
+        title: cleanTitle.isEmpty ? nil : cleanTitle,
+        activate: activate
+      )
     } else {
       let text = cmd.isEmpty ? "cd \(shq(dir))" : "cd \(shq(dir)) && \(cmd)"
-      script = openTabWriteTextAppleScript(text: text, title: cleanTitle.isEmpty ? nil : cleanTitle)
+      script = openTabWriteTextAppleScript(
+        text: text,
+        title: cleanTitle.isEmpty ? nil : cleanTitle,
+        activate: activate
+      )
     }
 
     do {
+      if !activate && !ProcessScanner.isITermRunning() {
+        await launchITermSilentlyIfNeeded()
+      }
       let raw = try await runOsascriptReturningStdout(script)
       let sessionId = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !sessionId.isEmpty else {
@@ -85,13 +97,40 @@ enum Terminal {
     }
   }
 
-  /// 生成新开标签并返回 `unique ID of targetSession` 的 AppleScript（纯函数，保留 `activate` 与未运行 iTerm 时 `delay 1`）。
-  static func openTabAppleScript(launchCommand: String, title: String?) -> String {
+  /// 后台静默拉起 iTerm2 并轮询等待进程就绪（最长约 5 秒，每 0.15 秒检查一次），避免冷启动时抢占前台焦点。
+  private static func launchITermSilentlyIfNeeded() async {
+    guard !ProcessScanner.isITermRunning() else { return }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-g", "-b", "com.googlecode.iterm2"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do {
+          try p.run()
+          p.waitUntilExit()
+        } catch {}
+        continuation.resume()
+      }
+    }
+    let deadline = Date().addingTimeInterval(5)
+    while !ProcessScanner.isITermRunning(), Date() < deadline {
+      try? await Task.sleep(for: .milliseconds(150))
+    }
+  }
+
+  /// 生成新开标签并返回 `unique ID of targetSession` 的 AppleScript（纯函数，默认不调用 `activate`，保留未运行 iTerm 时 `delay 1`）。
+  static func openTabAppleScript(launchCommand: String, title: String?, activate: Bool = false) -> String {
     let cleanTitle = ITermBridge.normalizeTitle(title)
     var lines = [
       "set wasRunning to application \"iTerm\" is running",
       "tell application \"iTerm\"",
-      "  activate",
+    ]
+    if activate {
+      lines.append("  activate")
+    }
+    lines += [
       "  if wasRunning and (count of windows) > 0 then",
       "    tell current window",
       "      set t to (create tab with default profile command \(appleString(launchCommand)))",
@@ -123,12 +162,16 @@ enum Terminal {
     return lines.joined(separator: "\n")
   }
 
-  private static func openTabWriteTextAppleScript(text: String, title: String?) -> String {
+  static func openTabWriteTextAppleScript(text: String, title: String?, activate: Bool = false) -> String {
     let cleanTitle = ITermBridge.normalizeTitle(title)
     var lines = [
       "set wasRunning to application \"iTerm\" is running",
       "tell application \"iTerm\"",
-      "  activate",
+    ]
+    if activate {
+      lines.append("  activate")
+    }
+    lines += [
       "  if wasRunning and (count of windows) > 0 then",
       "    tell current window",
       "      set t to (create tab with default profile)",

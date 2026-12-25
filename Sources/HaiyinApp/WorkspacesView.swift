@@ -545,14 +545,18 @@ struct WorkspaceButtons: View {
   }
 
   private func launchQuick(tool: String) {
-    Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: nil, directory: workspace.fullPath)
-    // 快捷按钮一律自由对话：干净打开，一字不加
-    let cmd = Clix.promptLaunchCommand(tool: tool, account: nil, prompt: "", preset: nil, directory: workspace.fullPath)
-    Terminal.run(cmd, in: workspace.fullPath)
+    Collab.shared.launchCLI(
+      tool: tool,
+      role: .none,
+      path: workspace.fullPath,
+      project: workspace.name,
+      register: false,
+      useDefaultPreset: false
+    )
   }
 
   private func quickHelp(tool: String) -> String {
     let label = tool == "claude" ? "Claude" : tool == "agy" ? "agy" : "Codex"
-    return "在 iTerm 新标签页进入此目录并直接启动 \(label)（自由对话）"
+    return "在海印里进入此目录并直接启动 \(label)（自由对话）"
   }
 }

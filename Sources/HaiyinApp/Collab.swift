@@ -1021,6 +1021,8 @@ enum CollabTab: String, CaseIterable, Identifiable {
   }
   /// 「会话」页右栏正在显示成员信息卡（T28）：点左栏头像或再点一次已选中的成员行切换，点「返回」回到会话概览
   var sessionMemberCard = false
+  /// 递增时通知左栏在处于 `.waiting` / `.error` 战时筛选时自动退回 `.all`（新建会话跳转用）
+  var sidebarFilterResetNonce: Int = 0
   let inspectorEvents = MQInspectorModel()
   var data = CollabData()
   var rows: [AgentRow] = []
@@ -1504,6 +1506,99 @@ enum CollabTab: String, CaseIterable, Identifiable {
     return mutated
   }
 
+  /// 解析刚开启会话在 `rows` 中对应的行 ID：优先按 `paneSessionId` 精确匹配，未命中时回退到 `boundMemberId`。
+  nonisolated static func resolveLaunchedRowId(
+    paneSessionId: String,
+    boundMemberId: String?,
+    in rows: [AgentRow]
+  ) -> String? {
+    if !paneSessionId.isEmpty, let row = rows.first(where: { $0.paneSessionId == paneSessionId }) {
+      return row.id
+    }
+    if let boundMemberId, !boundMemberId.isEmpty {
+      return boundMemberId
+    }
+    return nil
+  }
+
+  /// 二次刷新后判定是否应同步更新 `selected`（自由对话由临时 `pane-xxxx` 升级为正式 ID 或首次未命中，且用户尚未手动切走）。
+  nonisolated static func shouldSyncSelectedAfterSecondaryRefresh(
+    currentSelected: String?,
+    initialSelected: String?,
+    resolvedId: String?
+  ) -> Bool {
+    guard let resolvedId, !resolvedId.isEmpty else { return false }
+    guard resolvedId != currentSelected else { return false }
+    return currentSelected == nil || currentSelected == initialSelected
+  }
+
+  private func expandWorkspaceForLaunchedSession(resolvedId: String?, expectedProject: String?) {
+    let matchedProject: String? = {
+      if let id = resolvedId, let row = rows.first(where: { $0.id == id }), !row.project.isEmpty {
+        return row.project
+      }
+      if let expected = expectedProject?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty {
+        return expected
+      }
+      return nil
+    }()
+    if let matchedProject {
+      collapsedProjects.remove(matchedProject)
+    }
+    if let fp = focusedProject, !fp.isEmpty, fp != matchedProject {
+      focusedProject = nil
+    }
+  }
+
+  /// 切回海印主窗口的「会话」单会话视图并选中刚开启的会话。
+  @MainActor @discardableResult
+  func focusLaunchedSession(
+    paneSessionId: String,
+    boundMemberId: String? = nil,
+    expectedProject: String? = nil
+  ) -> String? {
+    Haiyin.shared.pane = .collab
+    Haiyin.shared.chatThread = nil
+    Haiyin.shared.showingAsks = false
+    view = .live
+    sessionMemberCard = false
+
+    let targetId = Self.resolveLaunchedRowId(
+      paneSessionId: paneSessionId,
+      boundMemberId: boundMemberId,
+      in: rows
+    )
+    expandWorkspaceForLaunchedSession(resolvedId: targetId, expectedProject: expectedProject)
+    sidebarFilterResetNonce &+= 1
+    if let targetId {
+      selected = targetId
+    }
+    Haiyin.shared.showMain()
+    return targetId
+  }
+
+  /// 二次刷新后，若用户未手动切走且会话行 ID 已就绪或升级，同步更新 `selected` 并展开所属工作区。
+  @MainActor
+  func syncLaunchedSelectionIfUnchanged(
+    paneSessionId: String,
+    boundMemberId: String? = nil,
+    expectedProject: String? = nil,
+    initialSelected: String?
+  ) {
+    let resolvedId = Self.resolveLaunchedRowId(
+      paneSessionId: paneSessionId,
+      boundMemberId: boundMemberId,
+      in: rows
+    )
+    guard Self.shouldSyncSelectedAfterSecondaryRefresh(
+      currentSelected: selected,
+      initialSelected: initialSelected,
+      resolvedId: resolvedId
+    ), let resolvedId else { return }
+    expandWorkspaceForLaunchedSession(resolvedId: resolvedId, expectedProject: expectedProject)
+    selected = resolvedId
+  }
+
   func launchCLI(tool: String, role: AgentRole, path: String, project: String? = nil,
                  task: String? = nil,
                  label: String? = nil, account: String? = nil, model: String? = nil, lmContext: Int? = nil, port: Int? = nil, register: Bool = false,
@@ -1534,8 +1629,8 @@ enum CollabTab: String, CaseIterable, Identifiable {
 
     let normalizedTool = tool.lowercased()
     Task {
-      // 拿到新分屏 ID 后再原子绑定成员，避免打开标签失败时留下残留空槽位
-      guard let sessionId = try? await Terminal.openTab(plan.command, in: expanded, title: explicitTitle) else {
+      // 拿到新分屏 ID 后再原子绑定成员，避免打开标签失败时留下残留空槽位；默认静默后台开标签，不弹出 iTerm
+      guard let sessionId = try? await Terminal.openTab(plan.command, in: expanded, title: explicitTitle, activate: false) else {
         return
       }
       let bound = await Task.detached(priority: .userInitiated) {
@@ -1554,6 +1649,11 @@ enum CollabTab: String, CaseIterable, Identifiable {
         )
       }.value
       await refresh()
+      let initialSelected = focusLaunchedSession(
+        paneSessionId: sessionId,
+        boundMemberId: bound?.id,
+        expectedProject: project
+      )
 
       if normalizedTool == "agy" {
         let memberId = bound?.id ?? ""
@@ -1568,6 +1668,12 @@ enum CollabTab: String, CaseIterable, Identifiable {
             )
           }.value
           await refresh()
+          syncLaunchedSelectionIfUnchanged(
+            paneSessionId: sessionId,
+            boundMemberId: bound?.id,
+            expectedProject: project,
+            initialSelected: initialSelected
+          )
           Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
         } else if let explicitTitle {
           await Task.detached(priority: .userInitiated) {
@@ -1577,10 +1683,32 @@ enum CollabTab: String, CaseIterable, Identifiable {
               deadline: Date().addingTimeInterval(6)
             )
           }.value
+          await refresh()
+          syncLaunchedSelectionIfUnchanged(
+            paneSessionId: sessionId,
+            boundMemberId: bound?.id,
+            expectedProject: project,
+            initialSelected: initialSelected
+          )
+        } else {
+          try? await Task.sleep(for: .milliseconds(1500))
+          await refresh()
+          syncLaunchedSelectionIfUnchanged(
+            paneSessionId: sessionId,
+            boundMemberId: bound?.id,
+            expectedProject: project,
+            initialSelected: initialSelected
+          )
         }
       } else {
         try? await Task.sleep(for: .milliseconds(1500))
         await refresh()
+        syncLaunchedSelectionIfUnchanged(
+          paneSessionId: sessionId,
+          boundMemberId: bound?.id,
+          expectedProject: project,
+          initialSelected: initialSelected
+        )
       }
     }
   }
