@@ -624,3 +624,27 @@ struct ChatScrollPinState: Equatable {
     return isFirstContent || pinnedToBottom
   }
 }
+
+/// 单会话非懒加载 VStack 的尾部渲染窗口：默认只渲染尾部最近若干条，上翻到顶时先扩展本地窗口，再触发磁盘分页。
+struct ChatTimelineWindow: Equatable {
+  static let defaultPageSize = 60
+
+  var visibleLimit: Int = defaultPageSize
+
+  func sliceRange(totalCount: Int) -> Range<Int> {
+    guard totalCount > 0 else { return 0..<0 }
+    let limit = max(0, visibleLimit)
+    return max(0, totalCount - limit)..<totalCount
+  }
+
+  func hasHiddenLocalEarlier(totalCount: Int) -> Bool {
+    totalCount > visibleLimit
+  }
+
+  /// 若本地还有未展示的更早消息，则增加 `visibleLimit`（上限 `totalCount`）并返回 `true`；否则返回 `false` 交由磁盘加载。
+  mutating func expandLocalEarlier(totalCount: Int, step: Int = defaultPageSize) -> Bool {
+    guard hasHiddenLocalEarlier(totalCount: totalCount) else { return false }
+    visibleLimit = min(totalCount, visibleLimit + max(1, step))
+    return true
+  }
+}

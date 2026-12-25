@@ -79,4 +79,43 @@ final class ChatScrollPinStateTests: XCTestCase {
     XCTAssertTrue(pin.initialSettled)
     XCTAssertFalse(pin.shouldScrollOnTailChange(isFirstContent: false, loadingEarlier: false))
   }
+
+  func testTimelineWindowDefaultTailSlice() {
+    let window = ChatTimelineWindow()
+    XCTAssertEqual(window.visibleLimit, ChatTimelineWindow.defaultPageSize)
+    XCTAssertEqual(window.sliceRange(totalCount: 150), 90..<150)
+    XCTAssertTrue(window.hasHiddenLocalEarlier(totalCount: 150))
+  }
+
+  func testTimelineWindowShowsAllWhenUnderOnePage() {
+    var window = ChatTimelineWindow()
+    XCTAssertEqual(window.sliceRange(totalCount: 0), 0..<0)
+    XCTAssertFalse(window.hasHiddenLocalEarlier(totalCount: 0))
+    XCTAssertFalse(window.expandLocalEarlier(totalCount: 0))
+
+    XCTAssertEqual(window.sliceRange(totalCount: 25), 0..<25)
+    XCTAssertFalse(window.hasHiddenLocalEarlier(totalCount: 25))
+    XCTAssertFalse(window.expandLocalEarlier(totalCount: 25))
+
+    XCTAssertEqual(window.sliceRange(totalCount: 60), 0..<60)
+    XCTAssertFalse(window.hasHiddenLocalEarlier(totalCount: 60))
+    XCTAssertFalse(window.expandLocalEarlier(totalCount: 60))
+  }
+
+  func testTimelineWindowExpandsLocalEarlierUntilTop() {
+    var window = ChatTimelineWindow()
+    XCTAssertTrue(window.expandLocalEarlier(totalCount: 150))
+    XCTAssertEqual(window.visibleLimit, 120)
+    XCTAssertEqual(window.sliceRange(totalCount: 150), 30..<150)
+    XCTAssertTrue(window.hasHiddenLocalEarlier(totalCount: 150))
+
+    XCTAssertTrue(window.expandLocalEarlier(totalCount: 150))
+    XCTAssertEqual(window.visibleLimit, 150)
+    XCTAssertEqual(window.sliceRange(totalCount: 150), 0..<150)
+    XCTAssertFalse(window.hasHiddenLocalEarlier(totalCount: 150))
+
+    // 本地全部展开后返回 false，交由调用方触发磁盘分页
+    XCTAssertFalse(window.expandLocalEarlier(totalCount: 150))
+    XCTAssertEqual(window.visibleLimit, 150)
+  }
 }

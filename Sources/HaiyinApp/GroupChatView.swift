@@ -37,6 +37,7 @@ struct GroupChatView: View {
   /// 贴底滚动状态机（T91）：放进非 Observable 引用盒，滚动几何回调更新 lastMetrics 时不触发 body 重绘
   @State private var scrollPinBox = ScrollPinBox()
   @State private var settleTask: Task<Void, Never>?
+  @State private var bottomScrollTask: Task<Void, Never>?
   @State private var expanded: Set<String> = []
   /// 顶部筛选状态（只影响显示，不改文件）：项目多选胶囊 + 成员下拉
   @State private var selectedProjects: Set<String> = []
@@ -447,7 +448,7 @@ struct GroupChatView: View {
     let firstId = visible.first?.id
     return ScrollViewReader { proxy in
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 14) {
           if start > 0 {
             loadEarlierButton(remaining: start) {
               loadEarlier(in: displayRows)
@@ -502,6 +503,7 @@ struct GroupChatView: View {
         scrollPinBox.state.updateScrollPhase(isUserDriven: userDriven)
         if !scrollPinBox.state.pinnedToBottom {
           settleTask?.cancel()
+          cancelBottomScroll()
         }
       }
       .onScrollGeometryChange(for: ScrollViewportMetrics.self) { geometry in
@@ -514,7 +516,7 @@ struct GroupChatView: View {
       } action: { _, metrics in
         let suppress = jumpToMessageId != nil || keepTopMessageId != nil || highlightedMessageId != nil
         if scrollPinBox.state.updateGeometry(metrics, suppressAutoScroll: suppress) == .scrollToBottom {
-          proxy.scrollTo("chat-bottom", anchor: .bottom)
+          scheduleScrollToBottom(proxy: proxy, threadId: thread.id)
           if !scrollPinBox.state.initialSettled {
             bumpGroupSettleTimer(proxy: proxy, threadId: thread.id)
           }
@@ -530,6 +532,7 @@ struct GroupChatView: View {
       .onChange(of: jumpToMessageId) { _, target in
         guard let target else { return }
         settleTask?.cancel()
+        cancelBottomScroll()
         scrollPinBox.state.detachForManualNavigation()
         let needSettle = jumpSettledExpand
         jumpSettledExpand = false
@@ -571,12 +574,34 @@ struct GroupChatView: View {
       }
       .onDisappear {
         settleTask?.cancel()
+        cancelBottomScroll()
       }
     }
     .id(thread.id)
   }
 
-  /// 首次打开群聊时等 LazyVStack / 富文本定型再收尾，期间用户一旦手动上滚立刻停止追底
+  /// 将置底滚动合并到下一微步执行一次，避免在 onScrollGeometryChange 回调内同步重入 proxy.scrollTo
+  private func scheduleScrollToBottom(proxy: ScrollViewProxy, threadId: String) {
+    guard bottomScrollTask == nil else { return }
+    bottomScrollTask = Task { @MainActor in
+      await Task.yield()
+      bottomScrollTask = nil
+      guard !Task.isCancelled,
+            loadedThreadId == threadId,
+            scrollPinBox.state.pinnedToBottom,
+            jumpToMessageId == nil,
+            keepTopMessageId == nil,
+            highlightedMessageId == nil else { return }
+      proxy.scrollTo("chat-bottom", anchor: .bottom)
+    }
+  }
+
+  private func cancelBottomScroll() {
+    bottomScrollTask?.cancel()
+    bottomScrollTask = nil
+  }
+
+  /// 首次打开群聊时等富文本 / 卡片高度定型再收尾，期间用户一旦手动上滚立刻停止追底
   private func bumpGroupSettleTimer(proxy: ScrollViewProxy, threadId: String) {
     settleTask?.cancel()
     settleTask = Task { @MainActor in
@@ -624,6 +649,7 @@ struct GroupChatView: View {
     let start = visibleStart(for: list)
     guard start > 0 else { return }
     settleTask?.cancel()
+    cancelBottomScroll()
     scrollPinBox.state.detachForManualNavigation()
     let keep = list[start].id
     shownFrom = max(0, start - Self.pageSize)
