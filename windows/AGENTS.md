@@ -8,7 +8,7 @@
 - **AI CLI 零破坏配置**：不写 MCP、不覆盖各家原有设置；仅允许合并写入带 `# haiyin-hook` 标记的 hooks 条目与技能目录联接（Junction，`mklink /J`，无需管理员权限）。
   - **站长授权特例（2026-12-24，同 Mac「启动免信任弹窗」）**：海印托管启动 Claude Code 前，只把 `~/.claude.json` 里 `projects["<工作目录>"].hasTrustDialogAccepted` 置为 true，其他键值原样保留（`ClaudeWorkspaceTrust`）。原因：「Trust this folder?」默认选中「No, exit」，后台托管看不到画面会直接退出。
 - **只读文件、不读屏幕**：状态只认 hooks 上报（`haiyin.exe hook`），对话内容与 token 统计只读各家本机 JSONL 会话文件；不解析终端 ANSI 屏幕内容来猜状态。
-- **联网边界**：未登录总持账号时 App 100% 本地运行不联网；登录总持账号后仅连 `https://app.quotlet.com` 做账号校验与每日 Token 统计同步（只传项目短名，不传完整路径与聊天正文）。
+- **联网边界**：未登录总持账号时 App 100% 本地运行不联网；登录总持账号后仅连 `https://app.quotlet.com` 做账号校验与每日 Token 统计同步（只传项目短名，不传完整路径与聊天正文）。唯一例外（W13，同 Mac 端 `AppUpdater`）：站长手动点「检查更新」时连 GitHub（`releases/latest` 跳转、`SHA256SUMS.txt`、安装包，可选 Release API 取说明），启动与后台绝不自动查更新；安装包 SHA-256 不一致一律删除拒装。
 - **不碰 Mac 代码**：只改 `windows/` 目录，不改动上层 `Sources/`、`Tests/`、`Package.swift`、`app/`；装新 NuGet 包先说明；不擅自 `git push`。
 
 ## 技术栈与工程结构
@@ -20,6 +20,7 @@
 
 ## 开发与自测约定
 - 每个任务对应 `windows/tasks/Wxx.md`：开工先读对应规格，按验收标准写单测。
+- 发版：`pwsh installer/build.ps1 -OutputDir <目录>` 产出 `haiyin-<版本>-win-x64-setup.exe` 与 `SHA256SUMS.txt`，两个文件一起传到 GitHub Release（附件名必须 ASCII，中文会被 GitHub 改成点）；版本号在 `Directory.Build.props`。
 - 常用命令（在 `windows/` 下运行）：
   - `dotnet test tests/Haiyin.Core.Tests`（零错误零警告）
   - `dotnet build src/Haiyin.App -p:Platform=x64`（零错误零警告）

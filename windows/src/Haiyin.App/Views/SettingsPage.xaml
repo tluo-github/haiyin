@@ -241,7 +241,11 @@
                         <TextBlock x:Name="VersionText" Style="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
-                    <Button Grid.Column="1" Content="关于海印" VerticalAlignment="Center" Click="OnAboutClick" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Content="检查更新" Click="OnCheckUpdateClick"
+                                ToolTipService.ToolTip="只在点这里时连 GitHub 查新版本；下载后校验 SHA-256 再安装" />
+                        <Button Content="关于海印" Click="OnAboutClick" />
+                    </StackPanel>
                 </Grid>
             </Border>
         </StackPanel>

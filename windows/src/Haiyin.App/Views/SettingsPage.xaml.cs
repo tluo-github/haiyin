@@ -131,11 +131,19 @@ public sealed partial class SettingsPage : Page
             XamlRoot = XamlRoot,
             RequestedTheme = ActualTheme,
             Content = new AboutView(),
+            PrimaryButtonText = "检查更新",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
         };
-        await Ui.ShowDialogAsync(dialog);
+        // 同一时间只能开一个弹窗：关掉「关于」再开「检查更新」
+        if (await Ui.ShowDialogAsync(dialog) == ContentDialogResult.Primary)
+        {
+            await UpdateDialog.RunAsync(XamlRoot, ActualTheme);
+        }
     }
+
+    private async void OnCheckUpdateClick(object sender, RoutedEventArgs e) =>
+        await UpdateDialog.RunAsync(XamlRoot, ActualTheme);
 
     private void OnNotificationsToggled(object sender, RoutedEventArgs e)
     {

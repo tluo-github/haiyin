@@ -26,7 +26,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
-OutputBaseFilename=海印-{#AppVersion}-x64-安装包
+; 发布到 GitHub Release 的附件名只能用 ASCII（中文会被改成点），检查更新按 *-win-x64-setup.exe 找包
+OutputBaseFilename=haiyin-{#AppVersion}-win-x64-setup
 SetupIconFile=..\src\Haiyin.App\Assets\haiyin.ico
 UninstallDisplayIcon={app}\Haiyin.exe
 UninstallDisplayName=海印
@@ -57,3 +58,5 @@ Name: "{autodesktop}\海印"; Filename: "{app}\Haiyin.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Haiyin.exe"; Description: "{cm:LaunchProgram,海印}"; Flags: nowait postinstall skipifsilent
+; 应用内「检查更新」用 /SILENT 覆盖安装：装完自动重新打开海印
+Filename: "{app}\Haiyin.exe"; Flags: nowait skipifnotsilent
