@@ -76,4 +76,13 @@
     <Copy SourceFiles="@(HaiyinCliFiles)" DestinationFiles="@(HaiyinCliFiles->'$(OutDir)cli\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 
+  <!-- dotnet publish 不走上面的 OutDir，cli\ 要再复制一份到发布目录（安装包从这里取） -->
+  <Target Name="PublishHaiyinCli" AfterTargets="Publish">
+    <ItemGroup>
+      <HaiyinCliOutFiles Include="$(OutDir)cli\**\*" />
+    </ItemGroup>
+    <Error Condition="'@(HaiyinCliOutFiles)' == ''" Text="没有找到 cli\ 目录：$(OutDir)cli\" />
+    <Copy SourceFiles="@(HaiyinCliOutFiles)" DestinationFiles="@(HaiyinCliOutFiles->'$(PublishDir)cli\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>
