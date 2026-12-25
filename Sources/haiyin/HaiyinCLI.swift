@@ -1012,7 +1012,7 @@ enum HaiyinCLI {
     return out
   }
 
-  // MARK: - start（大脑一条命令开工人：定位仓库 → 建/复用副本 → iTerm 新标签启动 → 登记成员）
+  // MARK: - start（大脑一条命令开工人：定位仓库 → 建/复用副本 → 后台 PTY 或 iTerm 启动 → 登记成员）
 
   private static var startUsage: String {
     HaiyinHelp.detail(for: "start") ?? ""
@@ -1031,6 +1031,7 @@ enum HaiyinCLI {
     var worktreeAction: String?
     var worktreeSummary: String?
     var sessionId: String?
+    var hostMode: String = "pty"
     var command: String
     var dryRun: Bool
     var warning: String? = nil
@@ -1048,7 +1049,7 @@ enum HaiyinCLI {
       // 站长 12-12 定：工人一律用各家默认权限，不开免批准模式（AI 开出来的 AI，危险操作照样要问人）
       throw HaiyinError.invalidArgument("--yolo 已取消（站长 12-12 定）：工人一律用固定的自动审核模式（不用人点批准），去掉 --yolo 重发即可")
     }
-    let boolFlags: Set<String> = ["--dry-run", "--json"]
+    let boolFlags: Set<String> = ["--dry-run", "--json", "--iterm"]
     var values: [String: String] = [:]
     var flags: Set<String> = []
     var positionals: [String] = []
@@ -1092,23 +1093,28 @@ enum HaiyinCLI {
     let openingTask = positionals.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     let dryRun = flags.contains("--dry-run")
     let jsonMode = flags.contains("--json")
+    let preferITerm = flags.contains("--iterm")
 
     let effectiveOpening: String = {
       if !openingTask.isEmpty { return openingTask }
       return RoleStore.defaultOpeningPrompt(for: role)
     }()
     let result = try launch(tool: tool, projectArg: projectArg, role: role, values: values,
-                            openingTask: effectiveOpening, dryRun: dryRun)
+                            openingTask: effectiveOpening, dryRun: dryRun, preferITerm: preferITerm)
     if dryRun {
       if jsonMode {
         try printJSON(result)
       } else {
-        print("（试运行，没开窗口、没建副本、没改 members.json）")
-        printStartSummary(result)
-        print("  启动脚本：")
-        for line in ITermBridge.launchScriptBody(command: result.command, directory: result.path, title: result.name, scriptRemovesItself: false)
-          .split(separator: "\n", omittingEmptySubsequences: false) {
-          print("    " + line)
+        print(preferITerm
+          ? "（试运行，没开窗口、没建副本、没改 members.json）"
+          : "（试运行，没开后台 PTY、没建副本、没改 members.json）")
+        printStartSummary(result, preferITerm: preferITerm)
+        if preferITerm {
+          print("  启动脚本：")
+          for line in ITermBridge.launchScriptBody(command: result.command, directory: result.path, title: result.name, scriptRemovesItself: false)
+            .split(separator: "\n", omittingEmptySubsequences: false) {
+            print("    " + line)
+          }
         }
       }
       return
@@ -1117,20 +1123,23 @@ enum HaiyinCLI {
     if jsonMode {
       try printJSON(result)
     } else {
-      printStartSummary(result)
+      printStartSummary(result, preferITerm: preferITerm)
       print(result.id)
     }
   }
 
   /// start 保留工作区与副本解析；收件已选好实际目录，并与复制、唤起共用时限。
   static func launch(tool: AccountTool, projectArg: String, role: CollabRole, values: [String: String],
-                     openingTask: String, dryRun: Bool = false, restoring: InboxSession? = nil, inboxTimeout: (() throws -> TimeInterval)? = nil) throws -> StartResult {
+                     openingTask: String, dryRun: Bool = false, restoring: InboxSession? = nil,
+                     inboxTimeout: (() throws -> TimeInterval)? = nil, preferITerm: Bool = false) throws -> StartResult {
     try launch(tool: AITool(rawValue: tool.rawValue) ?? .unknown, projectArg: projectArg, role: role, values: values,
-               openingTask: openingTask, dryRun: dryRun, restoring: restoring, inboxTimeout: inboxTimeout)
+               openingTask: openingTask, dryRun: dryRun, restoring: restoring, inboxTimeout: inboxTimeout,
+               preferITerm: preferITerm)
   }
 
   static func launch(tool: AITool, projectArg: String, role: CollabRole, values: [String: String],
-                     openingTask: String, dryRun: Bool = false, restoring: InboxSession? = nil, inboxTimeout: (() throws -> TimeInterval)? = nil) throws -> StartResult {
+                     openingTask: String, dryRun: Bool = false, restoring: InboxSession? = nil,
+                     inboxTimeout: (() throws -> TimeInterval)? = nil, preferITerm: Bool = false) throws -> StartResult {
     // 1. 定位项目目录与主仓库
     let target: StartTarget = try {
       if inboxTimeout != nil {
@@ -1229,7 +1238,8 @@ enum HaiyinCLI {
     let explicitId = values["--id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
     let explicitName = values["--name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
     // 在线分屏：同工具同角色同目录的旧登记只有已下线才沿用 ID，避免抢走在线大脑的登记（T165）
-    let livePanes: Set<String>? = dryRun ? nil : (try? ITermBridge.listPanes(timeout: 5)).map { Set($0.map(\.sessionId)) }
+    // 双轨扫描后台 PTY 与 iTerm2，避免 iTerm2 未开时漏掉后台 PTY 在线检查
+    let livePanes: Set<String>? = dryRun ? nil : (try? ITermBridge.listAllPanes(timeout: 5)).map { Set($0.map(\.sessionId)) }
     func pickId(_ list: [MemberRecord], ownSession: String? = nil) -> String {
       if let explicitId, !explicitId.isEmpty { return explicitId }
       let rawStem = task ?? projectName
@@ -1263,6 +1273,7 @@ enum HaiyinCLI {
       worktreeAction: plan?.action.rawValue,
       worktreeSummary: plan?.summary,
       sessionId: nil,
+      hostMode: preferITerm ? "iterm" : "pty",
       command: command,
       dryRun: dryRun
     )
@@ -1270,14 +1281,25 @@ enum HaiyinCLI {
 
     if dryRun { return result }
 
-    // 6. 在 iTerm2 新标签里启动并立即设为会话名（--name 或成员 ID），拿到分屏 ID
+    // 6. 默认走后台 PTY 无窗口托管，传 --iterm 时在 iTerm2 新标签里启动并设会话名，拿到分屏/会话 ID
     let initialTitle = ITermBridge.normalizeTitle(result.name)
-    let sessionId = try ITermBridge.openTab(
-      command: command,
-      directory: workDir,
-      title: initialTitle,
-      timeout: try inboxTimeout?() ?? 20
-    )
+    let launchTimeout = try inboxTimeout?() ?? 20
+    let sessionId: String
+    if preferITerm {
+      sessionId = try ITermBridge.openTab(
+        command: command,
+        directory: workDir,
+        title: initialTitle,
+        timeout: launchTimeout
+      )
+    } else {
+      sessionId = try PtyHostClient.start(
+        command: command,
+        directory: workDir,
+        title: initialTitle.isEmpty ? nil : initialTitle,
+        timeout: launchTimeout
+      ).sessionId
+    }
     result.sessionId = sessionId
 
     // 7. 合并登记进 members.json（先读最新、只改这一条）
@@ -1351,18 +1373,34 @@ enum HaiyinCLI {
     return result
   }
 
-  private static func printStartSummary(_ r: StartResult) {
-    print("  成员：\(r.id)（\(r.name)） · \(r.tool) · 身份 \(r.role)")
+  static func formatStartSummaryLines(_ r: StartResult, preferITerm: Bool? = nil) -> [String] {
+    var lines: [String] = []
+    lines.append("  成员：\(r.id)（\(r.name)） · \(r.tool) · 身份 \(r.role)")
     if !r.project.isEmpty || r.task != nil {
       let projText = r.project.isEmpty ? "（跨项目）" : r.project
-      print("  项目：\(projText)\(r.task.map { " · 任务 \($0)" } ?? "")")
+      lines.append("  项目：\(projText)\(r.task.map { " · 任务 \($0)" } ?? "")")
     }
-    if let m = r.model { print("  模型：\(m)") }
-    print("  目录：\(HaiyinPaths.pretty(r.path))\(r.branch.map { " · 分支 \($0)" } ?? "")")
-    if let s = r.worktreeSummary { print("  副本：\(s)") }
-    if let sid = r.sessionId { print("  分屏：\(sid)") }
-    print("  命令：\(r.command)")
-    if let w = r.warning, !w.isEmpty { print("  提示：\(w)") }
+    if let m = r.model { lines.append("  模型：\(m)") }
+    lines.append("  目录：\(HaiyinPaths.pretty(r.path))\(r.branch.map { " · 分支 \($0)" } ?? "")")
+    if let s = r.worktreeSummary { lines.append("  副本：\(s)") }
+    if let sid = r.sessionId {
+      if PtyHostProtocol.isPtySessionId(sid) {
+        lines.append("  后台托管：\(sid)")
+      } else {
+        lines.append("  分屏：\(sid)")
+      }
+    } else if let preferITerm {
+      lines.append("  启动方式：\(preferITerm ? "iTerm2 新标签（--iterm）" : "后台 PTY 托管")")
+    }
+    lines.append("  命令：\(r.command)")
+    if let w = r.warning, !w.isEmpty { lines.append("  提示：\(w)") }
+    return lines
+  }
+
+  private static func printStartSummary(_ r: StartResult, preferITerm: Bool? = nil) {
+    for line in formatStartSummaryLines(r, preferITerm: preferITerm) {
+      print(line)
+    }
   }
 
   /// 当前 haiyin 的绝对路径（优先用 ~/.haiyin/bin/haiyin 软链，指向同一个文件时）
@@ -1491,6 +1529,29 @@ enum HaiyinCLI {
     HaiyinHelp.detail(for: "tab") ?? ""
   }
 
+  static func formatTabListLine(_ pane: TabManager.TabPane) -> String {
+    let isHostedPty = pane.sessionId.map(PtyHostProtocol.isPtySessionId) ?? false
+    if isHostedPty {
+      let title = pane.tabTitle.isEmpty ? pane.name : pane.tabTitle
+      let member = pane.member.map { "\($0.name)（\($0.id)）" } ?? "未绑定"
+      let cwd = pane.cwd.isEmpty ? "未知目录" : pane.cwd
+      return "pty  \(pane.sessionId ?? "未知分屏")  \(title)  \(cwd)  \(member)  \(pane.state?.rawValue ?? "未知状态")"
+    }
+    guard let tab = pane.tab else {
+      return "窗口 \(pane.window)（无标签）"
+    }
+    guard let index = pane.pane else {
+      return "\(pane.window).\(tab)  \(pane.tabTitle)（无分屏）"
+    }
+    let member = pane.member.map { "\($0.name)（\($0.id)）" } ?? "未绑定"
+    let cwd = pane.cwd.isEmpty ? "未知目录" : pane.cwd
+    return "\(pane.window).\(tab).\(index)  \(pane.sessionId ?? "未知分屏")  \(pane.tabTitle)  \(cwd)  \(member)  \(pane.state?.rawValue ?? "未知状态")"
+  }
+
+  static func hostedPtyFocusMessage(name: String, sessionId: String) -> String {
+    "该会话在后台 PTY 运行（\(name)，\(sessionId)），请在海印单会话页查看或点『在终端打开』"
+  }
+
   private static func handleTab(_ args: [String]) throws {
     if args.isEmpty {
       print(tabHelp)
@@ -1502,20 +1563,10 @@ enum HaiyinCLI {
       if args.count == 2 {
         try printJSON(panes)
       } else if panes.isEmpty {
-        print("iTerm2 没有打开的分屏。")
+        print("当前没有在线的后台 PTY 或 iTerm2 分屏。")
       } else {
         for pane in panes {
-          guard let tab = pane.tab else {
-            print("窗口 \(pane.window)（无标签）")
-            continue
-          }
-          guard let index = pane.pane else {
-            print("\(pane.window).\(tab)  \(pane.tabTitle)（无分屏）")
-            continue
-          }
-          let member = pane.member.map { "\($0.name)（\($0.id)）" } ?? "未绑定"
-          let cwd = pane.cwd.isEmpty ? "未知目录" : pane.cwd
-          print("\(pane.window).\(tab).\(index)  \(pane.sessionId ?? "未知分屏")  \(pane.tabTitle)  \(cwd)  \(member)  \(pane.state?.rawValue ?? "未知状态")")
+          print(formatTabListLine(pane))
         }
       }
     case "close" where args.count >= 2 && !args[1].hasPrefix("--"):
@@ -1544,6 +1595,10 @@ enum HaiyinCLI {
     let list = try HaiyinCoordinator.who(includeOfflineMembers: false)
     guard let hit = HaiyinCoordinator.matchPresence(query: query, in: list), let pane = hit.pane else {
       throw HaiyinError.targetNotFound(query)
+    }
+    if pane.isHostedPty {
+      print(hostedPtyFocusMessage(name: hit.name, sessionId: pane.sessionId))
+      return
     }
     try ITermBridge.focus(sessionId: pane.sessionId)
     print("已切到 \(hit.name)（\(pane.coordinate)）。")
