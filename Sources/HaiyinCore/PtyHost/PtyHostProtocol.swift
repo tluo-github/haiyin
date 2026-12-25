@@ -422,6 +422,7 @@ public enum PtyHostAction: String, Codable, Sendable {
   case pasteText
   case pressEnter
   case pressEscape
+  case pressCtrlC
   case rename
   case stop
   case tail

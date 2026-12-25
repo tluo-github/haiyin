@@ -380,6 +380,13 @@ public final class PtySession: @unchecked Sendable {
     }
   }
 
+  /// 发送一次 Ctrl+C（`0x03`，用于清空 CLI 输入框残留内容）
+  public func pressCtrlC() throws {
+    try writeLock.withLock {
+      try writeAllLocked(Data([0x03]))
+    }
+  }
+
   /// 停止会话：向整组发 `SIGTERM`，等待 `graceSeconds`（默认 2 秒）后仍存活则补发 `SIGKILL`，彻底回收进程树。
   public func stop(graceSeconds: TimeInterval = 2.0) {
     if !isAlive {

@@ -336,4 +336,116 @@ final class DirectSendTests: XCTestCase {
     XCTAssertEqual(escCalls, 2)
     XCTAssertEqual(deliveredText, "回答：继续")
   }
+
+  // MARK: - T227：PendingLineClearStore 与投递前自动 Ctrl+C 清行保护
+
+  func testPendingLineClearStoreSingleConsumeAndExpiration() throws {
+    let clearDir = tempDir.appendingPathComponent("pending-clear-store").path
+    let t0 = Date(timeIntervalSince1970: 1_765_500_000)
+
+    XCTAssertFalse(PendingLineClearStore.hasValidMark(paneId: "pty-c1", dir: clearDir, now: t0))
+    XCTAssertFalse(PendingLineClearStore.consume(paneId: "pty-c1", dir: clearDir, now: t0))
+
+    PendingLineClearStore.mark(paneId: "pty-c1", ttl: 600, dir: clearDir, now: t0)
+    XCTAssertTrue(PendingLineClearStore.hasValidMark(paneId: "pty-c1", dir: clearDir, now: t0.addingTimeInterval(100)))
+    XCTAssertTrue(PendingLineClearStore.consume(paneId: "pty-c1", dir: clearDir, now: t0.addingTimeInterval(100)), "首次消费应返回 true")
+    XCTAssertFalse(PendingLineClearStore.consume(paneId: "pty-c1", dir: clearDir, now: t0.addingTimeInterval(101)), "同一标记只能消费一次")
+
+    // 过期标记不应触发清行，并在下次写入时自动清理
+    PendingLineClearStore.mark(paneId: "pty-expired", ttl: 10, dir: clearDir, now: t0)
+    XCTAssertFalse(PendingLineClearStore.hasValidMark(paneId: "pty-expired", dir: clearDir, now: t0.addingTimeInterval(11)))
+    XCTAssertFalse(PendingLineClearStore.consume(paneId: "pty-expired", dir: clearDir, now: t0.addingTimeInterval(11)))
+
+    PendingLineClearStore.mark(paneId: "pty-old", ttl: 10, dir: clearDir, now: t0)
+    PendingLineClearStore.mark(paneId: "pty-fresh", ttl: 600, dir: clearDir, now: t0.addingTimeInterval(30))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: PendingLineClearStore.filePath(for: "pty-old", dir: clearDir)))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: PendingLineClearStore.filePath(for: "pty-fresh", dir: clearDir)))
+  }
+
+  func testDirectSendClearsPendingLineBeforeDeliveryOnceAndIgnoresLegacyHostFailure() throws {
+    let clearDir = tempDir.appendingPathComponent("pending-clear-send").path
+    let t0 = Date(timeIntervalSince1970: 1_765_501_000)
+
+    // 1. 命中 pending-clear：先发 Ctrl+C，再投递正文，且仅消费一次
+    PendingLineClearStore.mark(paneId: "PANE-CLAUDE", ttl: 600, dir: clearDir, now: t0)
+    var events: [String] = []
+
+    let out1 = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "新消息 1",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .idle, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(5),
+      pressCtrlC: { paneId, _ in
+        XCTAssertEqual(paneId, "PANE-CLAUDE")
+        events.append("ctrlC")
+      },
+      deliver: { target, paneId, text, _ in
+        XCTAssertEqual(paneId, "PANE-CLAUDE")
+        XCTAssertEqual(text, "新消息 1")
+        events.append("deliver")
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+    XCTAssertEqual(out1.status, .delivered)
+    XCTAssertEqual(events, ["ctrlC", "deliver"], "必须先按 Ctrl+C 清行再投递正文")
+
+    // 第二次发送：标记已消费，不再按 Ctrl+C
+    events.removeAll()
+    let out2 = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "新消息 2",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .idle, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(10),
+      pressCtrlC: { _, _ in events.append("ctrlC") },
+      deliver: { target, _, _, _ in
+        events.append("deliver")
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+    XCTAssertEqual(out2.status, .delivered)
+    XCTAssertEqual(events, ["deliver"], "标记只消费一次，后续发送不应重复发 Ctrl+C")
+
+    // 2. 忙时入队不消耗标记
+    PendingLineClearStore.mark(paneId: "PANE-CLAUDE", ttl: 600, dir: clearDir, now: t0)
+    let queued = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "先排队",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .working, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(1),
+      pressCtrlC: { _, _ in XCTFail("排队时不应发送 Ctrl+C") }
+    )
+    XCTAssertEqual(queued.status, .queued)
+    XCTAssertTrue(PendingLineClearStore.hasValidMark(paneId: "PANE-CLAUDE", dir: clearDir, now: t0.addingTimeInterval(2)))
+
+    // 3. 旧版 haiyin host 不认识 pressCtrlC 抛错时，静默忽略并正常投递，绝不阻断发送
+    var deliveredAfterLegacyErr = false
+    let out3 = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "兼容旧版守护进程",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .idle, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(3),
+      pressCtrlC: { _, _ in
+        throw HaiyinError.itermError("请求 JSON 解析失败：Cannot initialize PtyHostAction from invalid String value pressCtrlC")
+      },
+      deliver: { target, _, _, _ in
+        deliveredAfterLegacyErr = true
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+    XCTAssertEqual(out3.status, .delivered)
+    XCTAssertTrue(deliveredAfterLegacyErr)
+
+    // 4. iTerm2 Ctrl+C AppleScript 模板检查
+    let ctrlCScript = ITermBridge.pressCtrlCScript()
+    XCTAssertTrue(ctrlCScript.contains("ASCII character 3"))
+    XCTAssertTrue(ctrlCScript.contains("newline no"))
+  }
 }

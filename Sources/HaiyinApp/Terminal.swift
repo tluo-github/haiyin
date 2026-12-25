@@ -126,9 +126,68 @@ enum Terminal {
 
   /// 向在线会话（后台 PTY 或 iTerm2 分屏）发送 Esc 打断当前操作（异步执行，不阻塞主线程）
   static func interruptSession(sessionId: String) {
+    interruptSession(
+      sessionId: sessionId,
+      tool: nil,
+      sessionFile: nil,
+      conversationId: nil,
+      cwd: nil
+    )
+  }
+
+  /// 向在线会话（后台 PTY 或 iTerm2 分屏）发送 Esc 打断当前操作；
+  /// 若为 Claude Code 会话，发 Esc 前记录会话文件基线与 hook 基准时间戳，发出后在后台启动 3 秒只读探查，
+  /// 修复 Claude Code 被 Esc 打断不触发 hook 卡在 working 及未输出撤回输入框导致下次拼接的问题。
+  static func interruptSession(
+    sessionId: String,
+    tool: String?,
+    sessionFile: String?,
+    conversationId: String? = nil,
+    cwd: String? = nil
+  ) {
     guard !sessionId.isEmpty else { return }
+    let normalizedTool = tool?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let trimmedFile = sessionFile?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedConversationId = conversationId?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedCwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+
     DispatchQueue.global(qos: .userInitiated).async {
-      try? ITermBridge.pressEscape(sessionId: sessionId)
+      let preparedWatch: ClaudeInterruptWatch.Prepared?
+      if normalizedTool == "claude" {
+        let resolvedFile: String? = {
+          if let f = trimmedFile, !f.isEmpty { return f }
+          let states = HookStore().loadStates()
+          return HookStore.matchRecord(
+            paneId: sessionId,
+            tool: .claude,
+            processStartDate: nil,
+            boundSessionId: (trimmedConversationId?.isEmpty == false) ? trimmedConversationId : nil,
+            in: states
+          )?.transcriptPath
+        }()
+        if let file = resolvedFile, !file.isEmpty {
+          preparedWatch = ClaudeInterruptWatch.prepare(
+            paneId: sessionId,
+            sessionFile: file,
+            sessionId: (trimmedConversationId?.isEmpty == false) ? trimmedConversationId : nil,
+            cwd: (trimmedCwd?.isEmpty == false) ? trimmedCwd : nil
+          )
+        } else {
+          preparedWatch = nil
+        }
+      } else {
+        preparedWatch = nil
+      }
+
+      do {
+        try ITermBridge.pressEscape(sessionId: sessionId)
+      } catch {
+        return
+      }
+
+      if let preparedWatch {
+        ClaudeInterruptWatch.shared.start(preparedWatch)
+      }
     }
   }
 

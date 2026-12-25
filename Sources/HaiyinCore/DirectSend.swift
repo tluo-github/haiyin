@@ -46,6 +46,12 @@ extension HaiyinCoordinator {
   /// 发送一次 Esc 钩子（单测注入，默认走 ITermBridge.pressEscape）
   typealias EscapePresser = (_ paneId: String, _ timeout: TimeInterval) throws -> Void
 
+  /// 发送一次 Ctrl+C 钩子（单测注入，默认走 ITermBridge.pressCtrlC）
+  typealias CtrlCPresser = (_ paneId: String, _ timeout: TimeInterval) throws -> Void
+
+  /// 清空 Claude 输入框残留后短等时长（秒）
+  static let pendingLineClearDelay: TimeInterval = 0.12
+
   /// 等待询问弹窗关闭的探测钩子：在单轮等待窗口内检查是否收到关闭信号（单测注入）
   typealias PromptDismissWaiter = (_ target: AgentPresence, _ paneId: String, _ deadline: Date) -> Bool
 
@@ -92,8 +98,10 @@ extension HaiyinCoordinator {
     store: MQStore = .shared,
     topic: String = MQStore.defaultTopic,
     hooksDir: String = HaiyinPaths.hooksDir,
+    pendingClearDir: String = PendingLineClearStore.defaultDir,
     now: Date = Date(),
     pressEscape: EscapePresser? = nil,
+    pressCtrlC: CtrlCPresser? = nil,
     waitPromptDismissed: PromptDismissWaiter? = nil,
     deliver: DirectDeliver? = nil
   ) throws -> DirectSendOutcome {
@@ -118,8 +126,10 @@ extension HaiyinCoordinator {
         store: store,
         topic: topic,
         hooksDir: hooksDir,
+        pendingClearDir: pendingClearDir,
         now: now,
         pressEscape: pressEscape,
+        pressCtrlC: pressCtrlC,
         waitPromptDismissed: waitPromptDismissed,
         deliver: deliver
       )
@@ -131,6 +141,13 @@ extension HaiyinCoordinator {
       return DirectSendOutcome(target: target.id, name: target.name, status: .queued, state: target.state, mqSeq: event.seq)
     case .working, .waiting, .idle, .done, .error, .off:
       let deadline = now.addingTimeInterval(sayTimeLimit)
+      clearPendingInputLineIfNeeded(
+        paneId: pane.sessionId,
+        timeout: min(5, max(1, deadline.timeIntervalSinceNow)),
+        pendingClearDir: pendingClearDir,
+        now: now,
+        pressCtrlC: pressCtrlC
+      )
       let report = (deliver ?? deliverDirect)(target, pane.sessionId, text, deadline)
       guard report.delivered else {
         throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
@@ -152,6 +169,7 @@ extension HaiyinCoordinator {
     store: MQStore = .shared,
     topic: String = MQStore.defaultTopic,
     hooksDir: String = HaiyinPaths.hooksDir,
+    pendingClearDir: String = PendingLineClearStore.defaultDir,
     now: Date = Date(),
     maxEscapes: Int = cancelPromptMaxEscapes,
     escapeInterval: TimeInterval = cancelPromptEscapeInterval,
@@ -159,6 +177,7 @@ extension HaiyinCoordinator {
     postCancelDelay: TimeInterval = cancelPromptPostDelay,
     sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
     pressEscape: EscapePresser? = nil,
+    pressCtrlC: CtrlCPresser? = nil,
     waitPromptDismissed: PromptDismissWaiter? = nil,
     deliver: DirectDeliver? = nil
   ) throws -> DirectSendOutcome {
@@ -229,6 +248,14 @@ extension HaiyinCoordinator {
       deliveryTarget.state = .idle
     }
     let deadline = Date().addingTimeInterval(sayTimeLimit)
+    clearPendingInputLineIfNeeded(
+      paneId: paneId,
+      timeout: min(5, max(1, deadline.timeIntervalSinceNow)),
+      pendingClearDir: pendingClearDir,
+      now: now,
+      sleep: sleep,
+      pressCtrlC: pressCtrlC
+    )
     let report = (deliver ?? deliverDirect)(deliveryTarget, paneId, text, deadline)
     guard report.delivered else {
       throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
@@ -345,10 +372,44 @@ extension HaiyinCoordinator {
     return event.summary
   }
 
+  /// 若目标分屏存在未过期的待清行标记（Claude Code 未输出被 Esc 撤回回输入框），
+  /// 原子消耗该标记、发送一次 Ctrl+C 并等待 0.12s；
+  /// 若旧版 `haiyin host` 不认识 `pressCtrlC` 或发键失败，静默忽略并继续正常投递，绝不阻断发送。
+  @discardableResult
+  static func clearPendingInputLineIfNeeded(
+    paneId: String,
+    timeout: TimeInterval = 5,
+    pendingClearDir: String = PendingLineClearStore.defaultDir,
+    now: Date = Date(),
+    delay: TimeInterval = pendingLineClearDelay,
+    sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+    pressCtrlC: CtrlCPresser? = nil
+  ) -> Bool {
+    guard PendingLineClearStore.consume(paneId: paneId, dir: pendingClearDir, now: now) else {
+      return false
+    }
+    let sendCtrlC: CtrlCPresser = pressCtrlC ?? { sid, t in
+      try ITermBridge.pressCtrlC(sessionId: sid, timeout: t)
+    }
+    do {
+      try sendCtrlC(paneId, min(5, max(1, timeout)))
+      if delay > 0 {
+        sleep(delay)
+      }
+    } catch {
+      // 旧版 haiyin host 不认识 pressCtrlC 等失败静默忽略，绝不阻断发送
+    }
+    return true
+  }
+
   /// 默认立即投递：
   /// - agy：复用 `AgyStartupDelivery.deliverOpeningTask`（直打 / 括号粘贴 / 超长落盘，读启动日志确认，没送达重投同一份全文）；
   /// - Claude / Codex：单行 ≤ 500 字直打，否则括号粘贴保留换行；再按 hooks `UserPromptSubmit` 确认（同 say，不整段重投以免重复）。
   static func deliverDirect(target: AgentPresence, paneId: String, text: String, deadline: Date) -> DeliveryReport {
+    clearPendingInputLineIfNeeded(
+      paneId: paneId,
+      timeout: max(1, min(5, deadline.timeIntervalSinceNow))
+    )
     if target.tool == .agy {
       let env = AgyStartupDelivery.Environment(openingsDir: HaiyinPaths.stateDir + "/sends")
       let out = AgyStartupDelivery.deliverOpeningTask(

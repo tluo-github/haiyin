@@ -2884,7 +2884,13 @@ struct AgentDetail: View {
   private func triggerInterrupt(now: Date) {
     guard let sid = row.paneSessionId, !sid.isEmpty else { return }
     lastInterruptAt = now
-    Terminal.interruptSession(sessionId: sid)
+    Terminal.interruptSession(
+      sessionId: sid,
+      tool: row.tool,
+      sessionFile: row.session?.file,
+      conversationId: row.session?.id,
+      cwd: row.path.isEmpty ? nil : row.path
+    )
     showInterruptFeedback()
   }
 
