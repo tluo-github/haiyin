@@ -1866,7 +1866,13 @@ enum CollabTab: String, CaseIterable, Identifiable {
       Terminal.focus(session: sid)
       return nil
     }
-    Terminal.attachInExternalTerminal(sessionId: sid, title: row.title, in: row.path)
+    let title = row.title
+    let path = row.path
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      Terminal.attachInExternalTerminal(sessionId: sid, title: title, in: path) { _ in
+        continuation.resume()
+      }
+    }
     return nil
   }
 

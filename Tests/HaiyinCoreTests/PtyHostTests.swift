@@ -590,6 +590,218 @@ final class PtyHostTests: XCTestCase {
     XCTAssertNil(ProcessScanner.rawITermSessionId(fromEnv: ["HAIYIN_PANE_ID=pty-deadbeef"]))
   }
 
+  // MARK: - 9. T231：解析 haiyin host attach 目标 sessionId 与已有 iTerm2 附着分屏匹配
+
+  func testHostAttachTargetSessionIdParsing() {
+    XCTAssertEqual(
+      ProcessScanner.hostAttachTargetSessionId(
+        executablePath: "/Applications/海印.app/Contents/MacOS/haiyin",
+        args: ["haiyin", "host", "attach", "pty-1234abcd"]
+      ),
+      "pty-1234abcd"
+    )
+    XCTAssertEqual(
+      ProcessScanner.hostAttachTargetSessionId(
+        executablePath: "haiyin",
+        args: ["haiyin", "host", "attach", "--socket", "/tmp/hy.sock", "pty-5678ef01"]
+      ),
+      "pty-5678ef01"
+    )
+    XCTAssertEqual(
+      ProcessScanner.hostAttachTargetSessionId(
+        executablePath: "/usr/local/bin/haiyin",
+        args: ["/usr/local/bin/haiyin", "host", "attach", "--socket=/tmp/hy.sock", "pty-9999aaaa"]
+      ),
+      "pty-9999aaaa"
+    )
+    XCTAssertEqual(
+      ProcessScanner.hostAttachTargetSessionId(
+        executablePath: "haiyin",
+        args: ["haiyin", "host", "attach", "pty-pos1", "--socket", "/tmp/hy.sock"]
+      ),
+      "pty-pos1"
+    )
+    XCTAssertEqual(
+      ProcessScanner.hostAttachTargetSessionId(
+        executablePath: "haiyin",
+        args: ["haiyin", "host", "attach", "--socket", "/tmp/hy.sock", "--", "pty-dashdash"]
+      ),
+      "pty-dashdash"
+    )
+
+    // 缺失目标参数、选项吞参数、空白参数均返回 nil
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach"]
+    ))
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "--socket", "/tmp/hy.sock"]
+    ))
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "--socket", "pty-1234abcd"]
+    ))
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "-h"]
+    ))
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "   "]
+    ))
+
+    // 非 host attach 命令或其他进程均返回 nil
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "daemon", "pty-1234abcd"]
+    ))
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "haiyin",
+      args: ["haiyin", "who", "pty-1234abcd"]
+    ))
+    XCTAssertNil(ProcessScanner.hostAttachTargetSessionId(
+      executablePath: "/bin/zsh",
+      args: ["zsh", "host", "attach", "pty-1234abcd"]
+    ))
+  }
+
+  func testMatchHostAttachITermPaneId() {
+    let hostedPane = ITermPane(
+      window: 0,
+      tab: 0,
+      pane: 0,
+      sessionId: "pty-target11",
+      tty: "/dev/ttys001",
+      path: "/tmp/demo",
+      name: "后台托管"
+    )
+    let externalPaneA = ITermPane(
+      window: 1,
+      tab: 1,
+      pane: 1,
+      sessionId: "ITERM-PANE-A",
+      tty: "/dev/ttys010",
+      path: "/tmp/demo",
+      name: "附着 A"
+    )
+    let externalPaneB = ITermPane(
+      window: 1,
+      tab: 2,
+      pane: 1,
+      sessionId: "ITERM-PANE-B",
+      tty: "/dev/ttys020",
+      path: "/tmp/demo",
+      name: "附着 B"
+    )
+    let ttyMap: [String: dev_t] = [
+      "/dev/ttys001": 1001,
+      "/dev/ttys010": 1010,
+      "/dev/ttys020": 1020,
+    ]
+    let resolver: (String) -> dev_t? = { ttyMap[$0] }
+
+    // 1. 命中进程环境变量中的外层 ITERM_SESSION_ID（不受 HAIYIN_PANE_ID 干扰）
+    let envMatchedProc = ProcessScanner.HostAttachProcessSnapshot(
+      pid: 2001,
+      executablePath: "/usr/local/bin/haiyin",
+      args: ["haiyin", "host", "attach", "pty-target11"],
+      env: [
+        "HAIYIN_PANE_ID=pty-target11",
+        "ITERM_SESSION_ID=w0t1p0:ITERM-PANE-A",
+      ],
+      ttyDev: -1
+    )
+    XCTAssertEqual(
+      ProcessScanner.matchHostAttachITermPaneId(
+        for: "pty-target11",
+        panes: [hostedPane, externalPaneA, externalPaneB],
+        processes: [envMatchedProc],
+        ttyDeviceResolver: resolver
+      ),
+      "ITERM-PANE-A"
+    )
+
+    // 2. 无 ITERM_SESSION_ID 时按 tty 设备号兜底命中活跃外部 iTerm2 分屏
+    let ttyMatchedProc = ProcessScanner.HostAttachProcessSnapshot(
+      pid: 2002,
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "--socket", "/tmp/h.sock", "pty-target11"],
+      env: ["PATH=/usr/bin:/bin"],
+      ttyDev: 1020
+    )
+    XCTAssertEqual(
+      ProcessScanner.matchHostAttachITermPaneId(
+        for: "pty-target11",
+        panes: [hostedPane, externalPaneA, externalPaneB],
+        processes: [ttyMatchedProc],
+        ttyDeviceResolver: resolver
+      ),
+      "ITERM-PANE-B"
+    )
+
+    // 3. 忽略附着到其他目标 sessionId 的进程
+    let otherTargetProc = ProcessScanner.HostAttachProcessSnapshot(
+      pid: 2003,
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "pty-other999"],
+      env: ["ITERM_SESSION_ID=w0t1p0:ITERM-PANE-A"],
+      ttyDev: 1010
+    )
+    XCTAssertNil(
+      ProcessScanner.matchHostAttachITermPaneId(
+        for: "pty-target11",
+        panes: [hostedPane, externalPaneA, externalPaneB],
+        processes: [otherTargetProc],
+        ttyDeviceResolver: resolver
+      )
+    )
+
+    // 4. 忽略已关闭的旧分屏（env 指向旧分屏且 tty 不在活跃外部列表中）
+    let stalePaneProc = ProcessScanner.HostAttachProcessSnapshot(
+      pid: 2004,
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "pty-target11"],
+      env: ["ITERM_SESSION_ID=w0t9p0:CLOSED-OLD-PANE"],
+      ttyDev: 9999
+    )
+    XCTAssertNil(
+      ProcessScanner.matchHostAttachITermPaneId(
+        for: "pty-target11",
+        panes: [hostedPane, externalPaneA, externalPaneB],
+        processes: [stalePaneProc],
+        ttyDeviceResolver: resolver
+      )
+    )
+
+    // 5. 绝不匹配后台 pty-* 分屏自身（仅匹配外部 iTerm2 分屏）
+    let hostedOnlyProc = ProcessScanner.HostAttachProcessSnapshot(
+      pid: 2005,
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "pty-target11"],
+      env: ["ITERM_SESSION_ID=w0t0p0:pty-target11"],
+      ttyDev: 1001
+    )
+    XCTAssertNil(
+      ProcessScanner.matchHostAttachITermPaneId(
+        for: "pty-target11",
+        panes: [hostedPane],
+        processes: [hostedOnlyProc],
+        ttyDeviceResolver: resolver
+      )
+    )
+
+    // 6. 空目标返回 nil
+    XCTAssertNil(
+      ProcessScanner.matchHostAttachITermPaneId(
+        for: "  ",
+        panes: [externalPaneA],
+        processes: [envMatchedProc],
+        ttyDeviceResolver: resolver
+      )
+    )
+  }
+
   func testAttachReplayStripsTerminalQueriesWhilePreservingNormalANSIAndUTF8() {
     let normalPrefix = "\u{1B}[?1049h\u{1B}[2J\u{1B}[10;20H\u{1B}[32m你好，海印\u{1B}[0m"
     let normalMiddle = "\u{1B}[2A\u{1B}[1B\u{1B}[3C\u{1B}[4D\u{1B}[K\u{1B}[u\u{1B}[?2004h\u{1B}]0;海印窗口\u{07}\u{1B}[22;0t"

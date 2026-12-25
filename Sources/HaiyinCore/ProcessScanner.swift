@@ -510,6 +510,124 @@ public enum ProcessScanner {
     return iter.next() == "host" && iter.next() == "attach"
   }
 
+  /// 解析 `haiyin host attach ...` 进程要附着的目标后台 PTY `sessionId`。
+  /// 兼容 `haiyin` 与 `.../haiyin`，跳过 `--socket <值>`、`--socket=<值>` 等选项，
+  /// 返回首个非空且不以 `-` 开头的位置参数；不是 `host attach` 或缺少目标参数返回 `nil`。
+  public static func hostAttachTargetSessionId(executablePath: String, args: [String]) -> String? {
+    guard isHostAttachProcess(executablePath: executablePath, args: args) else {
+      return nil
+    }
+    var iter = args.dropFirst(3).makeIterator()
+    while let arg = iter.next() {
+      if arg == "--socket" {
+        _ = iter.next()
+        continue
+      }
+      if arg.hasPrefix("--socket=") {
+        continue
+      }
+      if arg == "--" {
+        guard let next = iter.next() else { return nil }
+        let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (!trimmed.isEmpty && !trimmed.hasPrefix("-")) ? trimmed : nil
+      }
+      if arg.hasPrefix("-") {
+        continue
+      }
+      let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    }
+    return nil
+  }
+
+  /// 单个附着候选进程快照（纯数据结构，便于单测验证匹配逻辑）。
+  struct HostAttachProcessSnapshot: Equatable, Sendable {
+    var pid: Int32
+    var executablePath: String
+    var args: [String]
+    var env: [String]
+    var ttyDev: dev_t
+
+    init(pid: Int32, executablePath: String, args: [String], env: [String], ttyDev: dev_t = -1) {
+      self.pid = pid
+      self.executablePath = executablePath
+      self.args = args
+      self.env = env
+      self.ttyDev = ttyDev
+    }
+  }
+
+  /// 纯函数：按目标后台 PTY `sessionId` 从候选进程快照与当前活跃外部 iTerm2 分屏中找出已附着的分屏 ID。
+  /// 优先核对进程环境变量里的外层 `ITERM_SESSION_ID`，无环境命中时再按 `ttyDev` 兜底；
+  /// 自动忽略 `pty-*` 后台分屏、已关闭的旧分屏以及附着到其他目标会话的进程。
+  static func matchHostAttachITermPaneId(
+    for targetSessionId: String,
+    panes: [ITermPane],
+    processes: [HostAttachProcessSnapshot],
+    ttyDeviceResolver: (String) -> dev_t? = ProcessScanner.ttyDevice
+  ) -> String? {
+    let target = targetSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !target.isEmpty else { return nil }
+
+    let externalPanes = panes.filter { !$0.isHostedPty && !$0.sessionId.isEmpty }
+    guard !externalPanes.isEmpty else { return nil }
+
+    let externalIds = Set(externalPanes.map(\.sessionId))
+    var devToSessionId: [dev_t: String] = [:]
+    for pane in externalPanes {
+      if let dev = ttyDeviceResolver(pane.tty), dev != -1, dev != 0, devToSessionId[dev] == nil {
+        devToSessionId[dev] = pane.sessionId
+      }
+    }
+
+    var ttyFallback: String?
+    for proc in processes {
+      guard hostAttachTargetSessionId(executablePath: proc.executablePath, args: proc.args) == target else {
+        continue
+      }
+      if let sid = rawITermSessionId(fromEnv: proc.env), externalIds.contains(sid) {
+        return sid
+      }
+      if ttyFallback == nil,
+         proc.ttyDev != -1 && proc.ttyDev != 0,
+         let sid = devToSessionId[proc.ttyDev] {
+        ttyFallback = sid
+      }
+    }
+    return ttyFallback
+  }
+
+  /// 查找 iTerm2 中是否已有正在附着到指定后台 PTY 会话（`haiyin host attach <targetSessionId>`）的活跃分屏。
+  /// iTerm2 未运行时直接返回 `nil`，绝不触发 AppleScript 启动或系统权限弹窗。
+  public static func existingHostAttachITermPaneId(for targetSessionId: String) -> String? {
+    let target = targetSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !target.isEmpty, isITermRunning() else { return nil }
+
+    var candidates: [HostAttachProcessSnapshot] = []
+    for kp in allKernelProcs() {
+      let pid = kp.kp_proc.p_pid
+      guard pid > 0, Int32(kp.kp_proc.p_stat) != SZOMB else { continue }
+      let exe = pidPath(pid)
+      guard exe == "haiyin" || exe.hasSuffix("/haiyin") else { continue }
+      let argsEnv = pidArgsAndEnv(pid)
+      guard hostAttachTargetSessionId(executablePath: exe, args: argsEnv.args) == target else {
+        continue
+      }
+      candidates.append(
+        HostAttachProcessSnapshot(
+          pid: pid,
+          executablePath: exe,
+          args: argsEnv.args,
+          env: argsEnv.env,
+          ttyDev: kp.kp_eproc.e_tdev
+        )
+      )
+    }
+    guard !candidates.isEmpty else { return nil }
+    guard let panes = try? ITermBridge.listPanes() else { return nil }
+    return matchHostAttachITermPaneId(for: target, panes: panes, processes: candidates)
+  }
+
   /// 从同一份内核进程快照中识别运行 `haiyin host attach` 的外层 iTerm2 分屏 ID（绝不含 `pty-*` 与含独立 AI 主进程的分屏）。
   private static func hostAttachPaneIds(
     for panes: [ITermPane],
