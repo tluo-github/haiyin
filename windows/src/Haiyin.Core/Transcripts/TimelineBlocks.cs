@@ -63,6 +63,24 @@ public static class TimelineBlocks
         return blocks;
     }
 
+    /// <summary>是不是一轮（两条用户消息之间）里的最后一条回复。</summary>
+    public static bool IsRoundLastReply(IReadOnlyList<TimelineBlock> blocks, int index)
+    {
+        ArgumentNullException.ThrowIfNull(blocks);
+        if (blocks[index].Kind != TimelineBlockKind.Reply)
+        {
+            return false;
+        }
+        for (var i = index + 1; i < blocks.Count; i++)
+        {
+            if (blocks[i].Kind is TimelineBlockKind.Reply or TimelineBlockKind.User)
+            {
+                return blocks[i].Kind == TimelineBlockKind.User;
+            }
+        }
+        return true;
+    }
+
     public static ToolKind Classify(string? toolName) => (toolName ?? "").Trim() switch
     {
         "Read" or "NotebookRead" or "view_file" or "read_file" or "list_dir" or "LS" => ToolKind.Read,

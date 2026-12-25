@@ -10,6 +10,5 @@ internal sealed record SessionPaneInfo(
     Workspace? Workspace,
     int Messages,
     long TurnOutputTokens,
-    long TotalInputTokens,
-    long TotalOutputTokens,
+    SessionStatsSnapshot? Stats,
     IReadOnlyList<SessionFile> Files);

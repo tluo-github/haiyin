@@ -100,7 +100,7 @@
 
         <!-- 底部：正在做什么 + 附件 + 输入框；有背景图时垫一块半透明底板 -->
         <Border x:Name="InputPlate" Grid.Row="3" MaxWidth="968">
-        <StackPanel Padding="24,6,24,16" Spacing="8">
+        <StackPanel Padding="24,6,24,10" Spacing="8">
             <!-- 步骤清单：默认折叠成一行，点开看逐条状态 -->
             <Border x:Name="StepsStrip" Style="{StaticResource WorkspaceCardStyle}" Padding="0" Visibility="Collapsed">
                 <StackPanel>
@@ -187,6 +187,31 @@
                         <TextBlock Text="发送" />
                     </StackPanel>
                 </Button>
+            </Grid>
+
+            <!-- 输入框下方：状态 + 简短详情（离线可后台恢复），右端模型名 -->
+            <Grid ColumnSpacing="8" Padding="4,0" MinHeight="20">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="8" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Ellipse x:Name="WorkingDot" Width="8" Height="8" Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                <Ellipse x:Name="WaitingDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}" />
+                <Ellipse x:Name="OnlineDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorSuccessBrush}" />
+                <Ellipse x:Name="ErrorDot" Width="8" Height="8" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
+                <Ellipse x:Name="OfflineDot" Width="8" Height="8" Fill="{ThemeResource ControlStrongFillColorDisabledBrush}" />
+                <TextBlock x:Name="StatusLineText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                    <TextBlock x:Name="StatusLineDetail" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" />
+                    <Button x:Name="ResumeButton" Style="{StaticResource SubtleButtonStyle}" Visibility="Collapsed" Click="OnResumeClick"
+                            ToolTipService.ToolTip="在后台恢复这个会话，不用先发消息">
+                        <TextBlock Text="后台恢复" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    </Button>
+                </StackPanel>
+                <TextBlock x:Name="ModelText" Grid.Column="3" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center" />
             </Grid>
         </StackPanel>
         </Border>

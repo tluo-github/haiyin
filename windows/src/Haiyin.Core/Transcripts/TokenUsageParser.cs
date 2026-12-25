@@ -25,14 +25,31 @@ public static class TokenUsageParser
     /// <summary>上一批最后一条用量（流式消息可能跨两次读取）。</summary>
     public sealed record TokenTail(string Key, long In, long Out, long CacheRead, long CacheWrite, DateTimeOffset? Ts, string Model);
 
-    private sealed class Entry
+    internal sealed class Entry
     {
         public long In;
         public long Out;
         public long CacheRead;
         public long CacheWrite;
+        /// <summary>推理 token（已含在 <see cref="Out"/> 里），只供单会话概览展示。</summary>
+        public long Reasoning;
         public DateTimeOffset? Ts;
         public string Model = "";
+
+        /// <summary>同一条流式消息的多行取各项最大值。</summary>
+        public void Merge(Entry other)
+        {
+            In = Math.Max(In, other.In);
+            Out = Math.Max(Out, other.Out);
+            CacheRead = Math.Max(CacheRead, other.CacheRead);
+            CacheWrite = Math.Max(CacheWrite, other.CacheWrite);
+            Reasoning = Math.Max(Reasoning, other.Reasoning);
+            Ts ??= other.Ts;
+            if (other.Model.Length > 0)
+            {
+                Model = other.Model;
+            }
+        }
     }
 
     public static Result Parse(SessionTool tool, IEnumerable<string> lines, TimeZoneInfo timeZone)
@@ -79,7 +96,7 @@ public static class TokenUsageParser
                     continue;
                 }
                 cwd ??= HookParser.Str(o, "cwd") ?? HookParser.Str(o, "workspace");
-                var parsed = tool == SessionTool.Claude ? ParseClaudeLine(o) : ParseAgyLine(o);
+                var parsed = ParseLine(tool, o);
                 if (parsed is not { } p)
                 {
                     continue;
@@ -93,15 +110,7 @@ public static class TokenUsageParser
                 {
                     entries[key] = e = new Entry();
                 }
-                e.In = Math.Max(e.In, p.Entry.In);
-                e.Out = Math.Max(e.Out, p.Entry.Out);
-                e.CacheRead = Math.Max(e.CacheRead, p.Entry.CacheRead);
-                e.CacheWrite = Math.Max(e.CacheWrite, p.Entry.CacheWrite);
-                e.Ts ??= p.Entry.Ts;
-                if (p.Entry.Model.Length > 0)
-                {
-                    e.Model = p.Entry.Model;
-                }
+                e.Merge(p.Entry);
             }
             catch (JsonException)
             {
@@ -141,6 +150,10 @@ public static class TokenUsageParser
         return new IncrementalResult(daily, cwd, tail);
     }
 
+    /// <summary>一行里的用量与去重键；没有用量返回 null。</summary>
+    internal static (string? Key, Entry Entry)? ParseLine(SessionTool tool, JsonElement o) =>
+        tool == SessionTool.Claude ? ParseClaudeLine(o) : ParseAgyLine(o);
+
     private static (string? Key, Entry Entry)? ParseClaudeLine(JsonElement o)
     {
         if (!o.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object ||
@@ -162,6 +175,10 @@ public static class TokenUsageParser
             Ts = Time(o, "timestamp"),
             Model = model,
         };
+        if (usage.TryGetProperty("output_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)
+        {
+            e.Reasoning = Num(details, "thinking_tokens");
+        }
         if (e.CacheWrite == 0 && usage.TryGetProperty("cache_creation", out var cc) && cc.ValueKind == JsonValueKind.Object)
         {
             e.CacheWrite = Num(cc, "ephemeral_5m_input_tokens") + Num(cc, "ephemeral_1h_input_tokens");

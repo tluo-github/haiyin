@@ -82,6 +82,9 @@ internal sealed class AppServices : IDisposable
     public CliEnvironmentService CliEnvironment { get; }
     public HostedSessionManager? Hosting { get; }
     public TokenUsageIndexer? TokenIndexer { get; }
+
+    /// <summary>单会话概览（模型、上下文、Token 分项、步骤），按文件大小与修改时间缓存。</summary>
+    public SessionStatsReader SessionStats { get; } = new();
     public string? StartupError { get; }
 
     /// <summary>最近一次环境检测结果（未检测过为 null）。</summary>
