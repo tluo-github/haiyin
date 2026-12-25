@@ -43,6 +43,12 @@ extension HaiyinCoordinator {
   /// 立即投递钩子：返回投递回执（单测注入，默认走 iTerm2）
   typealias DirectDeliver = (_ target: AgentPresence, _ paneId: String, _ text: String, _ deadline: Date) -> DeliveryReport
 
+  /// 单行投递钩子（单测注入，默认走 ITermBridge.sendLine）
+  typealias LineSender = (_ paneId: String, _ text: String, _ timeout: TimeInterval) throws -> Void
+
+  /// 括号粘贴投递钩子（单测注入，默认走 ITermBridge.pasteText）
+  typealias TextPaster = (_ paneId: String, _ text: String, _ timeout: TimeInterval) throws -> Void
+
   /// 发送一次 Esc 钩子（单测注入，默认走 ITermBridge.pressEscape）
   typealias EscapePresser = (_ paneId: String, _ timeout: TimeInterval) throws -> Void
 
@@ -148,7 +154,8 @@ extension HaiyinCoordinator {
         now: now,
         pressCtrlC: pressCtrlC
       )
-      let report = (deliver ?? deliverDirect)(target, pane.sessionId, text, deadline)
+      let report = deliver?(target, pane.sessionId, text, deadline)
+        ?? deliverDirect(target: target, paneId: pane.sessionId, text: text, deadline: deadline)
       guard report.delivered else {
         throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
       }
@@ -256,7 +263,8 @@ extension HaiyinCoordinator {
       sleep: sleep,
       pressCtrlC: pressCtrlC
     )
-    let report = (deliver ?? deliverDirect)(deliveryTarget, paneId, text, deadline)
+    let report = deliver?(deliveryTarget, paneId, text, deadline)
+      ?? deliverDirect(target: deliveryTarget, paneId: paneId, text: text, deadline: deadline)
     guard report.delivered else {
       throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
     }
@@ -403,14 +411,31 @@ extension HaiyinCoordinator {
   }
 
   /// 默认立即投递：
-  /// - agy：复用 `AgyStartupDelivery.deliverOpeningTask`（直打 / 括号粘贴 / 超长落盘，读启动日志确认，没送达重投同一份全文）；
+  /// - agy 普通消息（非斜杠命令）：复用 `AgyStartupDelivery.deliverOpeningTask`（直打 / 括号粘贴 / 超长落盘，读启动日志确认，没送达重投同一份全文）；
+  /// - agy 斜杠命令（如 `/clear`、`/new`、`/compact`、`/model`）：由 agy TUI 本地拦截不写 HandleUserInput 日志，跳过 `AgyStartupDelivery`，走 `sendLine` + `confirmDelivery`（`confirmSlashDelivery` 短等待）；
   /// - Claude / Codex：单行 ≤ 500 字直打，否则括号粘贴保留换行；再按 hooks `UserPromptSubmit` 确认（同 say，不整段重投以免重复）。
-  static func deliverDirect(target: AgentPresence, paneId: String, text: String, deadline: Date) -> DeliveryReport {
+  static func deliverDirect(
+    target: AgentPresence,
+    paneId: String,
+    text: String,
+    deadline: Date,
+    hooksDir: String = HaiyinPaths.hooksDir,
+    pendingClearDir: String = PendingLineClearStore.defaultDir,
+    agyDeliver: DirectDeliver? = nil,
+    sendLine: LineSender? = nil,
+    pasteText: TextPaster? = nil,
+    slashWaitLimit: TimeInterval? = nil,
+    slashPollInterval: TimeInterval = 0.25
+  ) -> DeliveryReport {
     clearPendingInputLineIfNeeded(
       paneId: paneId,
-      timeout: max(1, min(5, deadline.timeIntervalSinceNow))
+      timeout: max(1, min(5, deadline.timeIntervalSinceNow)),
+      pendingClearDir: pendingClearDir
     )
-    if target.tool == .agy {
+    if target.tool == .agy && !DeliveryProbe.isSlashCommand(text) {
+      if let agyDeliver {
+        return agyDeliver(target, paneId, text, deadline)
+      }
       let env = AgyStartupDelivery.Environment(openingsDir: HaiyinPaths.stateDir + "/sends")
       let out = AgyStartupDelivery.deliverOpeningTask(
         paneId: paneId,
@@ -431,12 +456,20 @@ extension HaiyinCoordinator {
     }
 
     let timeout = max(2, min(15, deadline.timeIntervalSinceNow))
-    var probe = DeliveryProbe(paneId: paneId, tool: target.tool)
+    var probe = DeliveryProbe(paneId: paneId, tool: target.tool, hooksDir: hooksDir)
     do {
       if text.contains(where: \.isNewline) || text.count > AgyStartupDelivery.inlineMaxChars {
-        try ITermBridge.pasteText(sessionId: paneId, text: text, timeout: timeout)
+        if let pasteText {
+          try pasteText(paneId, text, timeout)
+        } else {
+          try ITermBridge.pasteText(sessionId: paneId, text: text, timeout: timeout)
+        }
       } else {
-        try ITermBridge.sendLine(sessionId: paneId, text: text, timeout: timeout)
+        if let sendLine {
+          try sendLine(paneId, text, timeout)
+        } else {
+          try ITermBridge.sendLine(sessionId: paneId, text: text, timeout: timeout)
+        }
       }
     } catch {
       return DeliveryReport(target: target.name, delivered: false, state: target.state, error: error.localizedDescription)
@@ -449,7 +482,9 @@ extension HaiyinCoordinator {
       state: target.state,
       // 强制投递到等批准的会话时不补按回车，免得误点批准弹窗
       allowEnterRetry: target.stateSource == "hook" && target.state != .waiting,
-      deadline: deadline
+      deadline: deadline,
+      slashWaitLimit: slashWaitLimit,
+      slashPollInterval: slashPollInterval
     )
   }
 }

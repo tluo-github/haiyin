@@ -448,4 +448,180 @@ final class DirectSendTests: XCTestCase {
     XCTAssertTrue(ctrlCScript.contains("ASCII character 3"))
     XCTAssertTrue(ctrlCScript.contains("newline no"))
   }
+
+  // MARK: - T230：agy 斜杠命令分流跳过 AgyStartupDelivery，走 sendLine + confirmSlashDelivery 短等待
+
+  func testAgySlashCommandsBypassAgyStartupDeliveryAndUseSendLine() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-slash-bypass").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-slash-bypass").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-SLASH")
+
+    for cmd in ["/clear", "/new", "/compact", "/compact 保留关键决定", "/model"] {
+      var agyDeliverCalls = 0
+      var pasteCalls = 0
+      var sentLines: [(String, String)] = []
+
+      let report = HaiyinCoordinator.deliverDirect(
+        target: target,
+        paneId: "PANE-AGY-SLASH",
+        text: cmd,
+        deadline: Date().addingTimeInterval(15),
+        hooksDir: hooksDir,
+        pendingClearDir: clearDir,
+        agyDeliver: { _, _, _, _ in
+          agyDeliverCalls += 1
+          return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+        },
+        sendLine: { paneId, text, _ in
+          sentLines.append((paneId, text))
+        },
+        pasteText: { _, _, _ in
+          pasteCalls += 1
+        },
+        slashWaitLimit: 0.05,
+        slashPollInterval: 0.01
+      )
+
+      XCTAssertEqual(agyDeliverCalls, 0, "\(cmd) 不应走 AgyStartupDelivery.deliverOpeningTask")
+      XCTAssertEqual(pasteCalls, 0, "\(cmd) 应走 sendLine 而非 pasteText")
+      XCTAssertEqual(sentLines.count, 1, "\(cmd) 应恰好调用一次 sendLine")
+      XCTAssertEqual(sentLines.first?.0, "PANE-AGY-SLASH")
+      XCTAssertEqual(sentLines.first?.1, cmd)
+      XCTAssertTrue(report.delivered, "\(cmd) 应按已投递返回")
+      XCTAssertNil(report.error)
+      XCTAssertEqual(report.note, "斜杠命令不触发提交事件，已按回车，未核对")
+    }
+  }
+
+  func testAgyNormalTextMultilineAndFilePathStillUseAgyStartupDelivery() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-normal").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-normal").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-NORMAL")
+
+    let cases = [
+      "普通消息请继续",
+      "第一行\n第二行",
+      "/clear\n第二行",
+      "/Users/foo/a.png",
+      "/clear\n\n/Users/foo/a.png"
+    ]
+
+    for body in cases {
+      var agyDelivered: [String] = []
+      var sendLineCalls = 0
+      var pasteCalls = 0
+
+      let report = HaiyinCoordinator.deliverDirect(
+        target: target,
+        paneId: "PANE-AGY-NORMAL",
+        text: body,
+        deadline: Date().addingTimeInterval(15),
+        hooksDir: hooksDir,
+        pendingClearDir: clearDir,
+        agyDeliver: { t, paneId, text, _ in
+          XCTAssertEqual(paneId, "PANE-AGY-NORMAL")
+          agyDelivered.append(text)
+          return HaiyinCoordinator.DeliveryReport(target: t.name, delivered: true, state: t.state)
+        },
+        sendLine: { _, _, _ in sendLineCalls += 1 },
+        pasteText: { _, _, _ in pasteCalls += 1 }
+      )
+
+      XCTAssertTrue(report.delivered)
+      XCTAssertEqual(agyDelivered, [body], "非斜杠命令「\(body)」仍应走 AgyStartupDelivery")
+      XCTAssertEqual(sendLineCalls, 0)
+      XCTAssertEqual(pasteCalls, 0)
+    }
+  }
+
+  func testAgyClearConfirmsImmediatelyOnSamePaneSessionStartWithoutNote() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-clear-confirm").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-clear-confirm").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-CLEAR")
+    let env = ["ITERM_SESSION_ID": "w0t0p0:PANE-AGY-CLEAR"]
+    let otherEnv = ["ITERM_SESSION_ID": "w0t0p0:PANE-OTHER"]
+
+    var agyDeliverCalls = 0
+    var sentText: String?
+    let started = Date()
+
+    let report = HaiyinCoordinator.deliverDirect(
+      target: target,
+      paneId: "PANE-AGY-CLEAR",
+      text: "/clear",
+      deadline: Date().addingTimeInterval(15),
+      hooksDir: hooksDir,
+      pendingClearDir: clearDir,
+      agyDeliver: { _, _, _, _ in
+        agyDeliverCalls += 1
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: false, state: target.state, error: "不应调用")
+      },
+      sendLine: { paneId, text, _ in
+        XCTAssertEqual(paneId, "PANE-AGY-CLEAR")
+        sentText = text
+        // 先写一条其他分屏的 SessionStart（不应误判），再写同分屏 SessionStart
+        let other = try JSONSerialization.data(withJSONObject: [
+          "hookEventName": "SessionStart",
+          "conversationId": "conv-other"
+        ])
+        _ = HookStore.ingest(tool: .agy, stdinData: other, env: otherEnv, now: Date(), hooksDir: hooksDir)
+
+        let same = try JSONSerialization.data(withJSONObject: [
+          "hookEventName": "SessionStart",
+          "conversationId": "conv-agy-new"
+        ])
+        _ = HookStore.ingest(tool: .agy, stdinData: same, env: env, now: Date(), hooksDir: hooksDir)
+      }
+    )
+
+    let elapsed = Date().timeIntervalSince(started)
+    XCTAssertEqual(agyDeliverCalls, 0)
+    XCTAssertEqual(sentText, "/clear")
+    XCTAssertTrue(report.delivered)
+    XCTAssertNil(report.error)
+    XCTAssertNil(report.note, "收到同分屏 SessionStart 应直接确认，无未核对提示")
+    XCTAssertLessThan(elapsed, 1.0, "收到同分屏 SessionStart 应立刻返回")
+  }
+
+  func testAgyClearUsesShortWaitLimitAndReturnsDeliveredWithoutErrorWhenSilent() throws {
+    XCTAssertEqual(HaiyinCoordinator.slashWaitLimit(for: .agy), 2.5)
+    XCTAssertEqual(HaiyinCoordinator.slashWaitLimit(for: .claude), 12)
+    XCTAssertEqual(HaiyinCoordinator.slashWaitLimit(for: .codex), 12)
+
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-clear-silent").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-clear-silent").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-SILENT")
+
+    var agyDeliverCalls = 0
+    var sendLineCalls = 0
+    let started = Date()
+
+    // 不传 slashWaitLimit，验证默认使用 agy 短等待上限（2.5 秒）而非 12 秒，且绝不报失败、不补回车
+    let report = HaiyinCoordinator.deliverDirect(
+      target: target,
+      paneId: "PANE-AGY-SILENT",
+      text: "/clear",
+      deadline: Date().addingTimeInterval(20),
+      hooksDir: hooksDir,
+      pendingClearDir: clearDir,
+      agyDeliver: { _, _, _, _ in
+        agyDeliverCalls += 1
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: false, state: target.state, error: "不应调用")
+      },
+      sendLine: { paneId, text, _ in
+        XCTAssertEqual(paneId, "PANE-AGY-SILENT")
+        XCTAssertEqual(text, "/clear")
+        sendLineCalls += 1
+      }
+    )
+
+    let elapsed = Date().timeIntervalSince(started)
+    XCTAssertEqual(agyDeliverCalls, 0)
+    XCTAssertEqual(sendLineCalls, 1)
+    XCTAssertTrue(report.delivered, "短等待超时后仍应按已投递返回，不挂红气泡")
+    XCTAssertNil(report.error)
+    XCTAssertEqual(report.note, "斜杠命令不触发提交事件，已按回车，未核对")
+    XCTAssertGreaterThanOrEqual(elapsed, 2.3, "应按默认 2.5 秒上限等待")
+    XCTAssertLessThan(elapsed, 5.0, "不应干等 Claude/Codex 的 12 秒上限")
+  }
 }
