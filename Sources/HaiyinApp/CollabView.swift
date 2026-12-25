@@ -1511,7 +1511,7 @@ private struct AgentListRow: View {
     return wt.label.isEmpty ? pretty : "\(pretty)（\(wt.label)）"
   }
 
-  /// 运行中跟在标题后的当前步骤 / 简短描述
+  /// 当前步骤 / 简短描述（用于悬停说明）
   private var inlineDesc: String? {
     if let active = row.session?.steps?.activeStepTitle, !active.isEmpty {
       return active
@@ -1638,15 +1638,6 @@ private struct AgentListRow: View {
           RoleTag(label: label, tint: visual.tint)
             .fixedSize()
             .layoutPriority(2)
-        }
-
-        if row.state == .working, let desc = inlineDesc {
-          Text(desc)
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .layoutPriority(0)
         }
 
         Spacer(minLength: 4)
