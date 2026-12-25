@@ -33,7 +33,7 @@
                 <Button Content="去设置" Click="OnSetupClick" />
             </InfoBar.ActionButton>
         </InfoBar>
-        <TextBlock x:Name="FooterText" Text="数据只存在这台电脑上 · 未登录总持账号时完全不联网"
+        <TextBlock x:Name="FooterText" Text="数据只存在这台电脑上 · 不用注册，不用登录"
                    HorizontalAlignment="Center" Margin="0,28,0,0"
                    Style="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />

@@ -4,7 +4,7 @@ using Haiyin.Core.Storage;
 namespace Haiyin.Core.Transcripts;
 
 /// <summary>
-/// 扫描本机 Claude Code 与 agy 会话 JSONL，把每日 token 用量写进 <c>session_daily_tokens</c>（供 W02 上报总持）。
+/// 扫描本机 Claude Code 与 agy 会话 JSONL，把每日 token 用量写进 <c>session_daily_tokens</c>（只存本机）。
 /// 只读会话文件。W11 起按字节偏移增量续读：大小与修改时间都没变就跳过（重启后也成立，进度存在 <c>session_file_offsets</c>）；
 /// 只是变长了就从上次的偏移读新增的整行，按 id 去重后把增量累加进库；文件变短或原地重写才整份重算。
 /// </summary>

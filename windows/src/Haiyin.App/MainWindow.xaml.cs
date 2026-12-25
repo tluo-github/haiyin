@@ -48,8 +48,6 @@ public sealed partial class MainWindow : Window
         ShowSessionPane(null);
         App.Services.EnvironmentChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateSettingsDot);
         UpdateSettingsDot();
-        App.Services.Account.Changed += (_, _) => RefreshAccount();
-        RefreshAccount();
         if (App.Services.Hosting is { } hosting)
         {
             // 托管会话状态在后台线程变化，切回 UI 线程刷新左栏；会话刚回复完顺手更新 token 统计。
@@ -746,12 +744,6 @@ public sealed partial class MainWindow : Window
         return button;
     }
 
-    private void RefreshAccount()
-    {
-        var account = App.Services.Account;
-        AccountButtonText.Text = account.IsSignedIn ? $"总持 · {account.Credential!.DisplayName}" : "总持账号（未登录）";
-    }
-
     private void SizeAndCenter()
     {
         var scale = NativeMethods.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
@@ -893,9 +885,6 @@ public sealed partial class MainWindow : Window
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _ = NativeMethods.SetForegroundWindow(hwnd);
     }
-
-    private void OnAccountClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(SettingsPage));
 
     private void OnSettingsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(SettingsPage));

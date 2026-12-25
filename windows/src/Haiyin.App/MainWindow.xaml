@@ -217,12 +217,6 @@
 
                 <StackPanel Grid.Row="2" Spacing="2">
                     <Rectangle Height="1" Margin="10,0,10,6" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <Button Style="{StaticResource NavButtonStyle}" Click="OnAccountClick" AutomationProperties.Name="总持账号">
-                        <StackPanel Orientation="Horizontal" Spacing="10">
-                            <FontIcon Glyph="&#xE77B;" FontSize="14" />
-                            <TextBlock x:Name="AccountButtonText" Text="总持账号（未登录）" TextTrimming="CharacterEllipsis" MaxWidth="180" />
-                        </StackPanel>
-                    </Button>
                     <Button Style="{StaticResource NavButtonStyle}" Click="OnSettingsClick" AutomationProperties.Name="设置">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon Glyph="&#xE713;" FontSize="14" />
