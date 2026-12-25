@@ -41,7 +41,7 @@
                 </Grid.RowDefinitions>
 
                 <Button Grid.Row="0" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
-                        Padding="10,8" Click="OnNewChatClick">
+                        Padding="10,8" Click="OnNewChatClick" AutomationProperties.Name="新建对话">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE710;" FontSize="14" />
                         <TextBlock Text="新建对话" />
@@ -50,12 +50,30 @@
 
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
                     <StackPanel Spacing="2">
+                        <!-- 状态汇总与筛选：点一下只看这一类，再点回到全部 -->
+                        <StackPanel x:Name="SummaryPanel" Orientation="Horizontal" Spacing="4" Margin="8,2,4,0" Visibility="Collapsed">
+                            <Button x:Name="OnlineFilterButton" Style="{StaticResource PillButtonStyle}" Click="OnFilterOnlineClick"
+                                    ToolTipService.ToolTip="只看在线会话（再点一次显示全部）">
+                                <Border Style="{StaticResource OnlinePillBorderStyle}">
+                                    <TextBlock x:Name="OnlineSummaryText" Style="{StaticResource OnlinePillTextStyle}" />
+                                </Border>
+                            </Button>
+                            <Button x:Name="WaitingFilterButton" Style="{StaticResource PillButtonStyle}" Click="OnFilterWaitingClick"
+                                    ToolTipService.ToolTip="只看等你回复的会话（再点一次显示全部）">
+                                <Border Style="{StaticResource WaitingPillBorderStyle}">
+                                    <TextBlock x:Name="WaitingSummaryText" Style="{StaticResource WaitingPillTextStyle}" />
+                                </Border>
+                            </Button>
+                            <Button x:Name="ErrorFilterButton" Style="{StaticResource PillButtonStyle}" Click="OnFilterErrorClick"
+                                    ToolTipService.ToolTip="只看出错的会话（再点一次显示全部）">
+                                <Border Style="{StaticResource ErrorPillBorderStyle}">
+                                    <TextBlock x:Name="ErrorSummaryText" Style="{StaticResource ErrorPillTextStyle}" />
+                                </Border>
+                            </Button>
+                        </StackPanel>
+
                         <Grid Margin="10,6,4,4">
-                            <TextBlock Text="工作区" Style="{StaticResource SectionHeaderTextStyle}" />
-                            <Border x:Name="TotalOnlinePill" Style="{StaticResource OnlinePillBorderStyle}"
-                                    HorizontalAlignment="Right" Visibility="Collapsed">
-                                <TextBlock x:Name="TotalOnlineText" Style="{StaticResource OnlinePillTextStyle}" />
-                            </Border>
+                            <TextBlock x:Name="WorkspacesHeader" Text="工作区" Style="{StaticResource SectionHeaderTextStyle}" />
                         </Grid>
 
                         <TextBlock x:Name="EmptyWorkspacesText" Margin="10,2,10,8" TextWrapping="Wrap"
@@ -63,52 +81,108 @@
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                    Text="还没有工作区。新建对话时选一个文件夹，就会出现在这里。" />
 
+                        <StackPanel x:Name="FilterEmptyPanel" Margin="10,2,10,8" Spacing="6" Visibility="Collapsed">
+                            <TextBlock x:Name="FilterEmptyText" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}" />
+                            <HyperlinkButton Content="显示全部" Padding="0" Click="OnShowAllClick" />
+                        </StackPanel>
+
                         <ItemsControl x:Name="GroupsList">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="services:SidebarGroupItem">
-                                    <StackPanel Opacity="{x:Bind GroupOpacity}" Margin="0,2,0,6">
-                                        <Grid Padding="10,6,4,4" ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="14"
-                                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock Grid.Column="1" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"
-                                                       Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                            <Border Grid.Column="2" Style="{StaticResource OnlinePillBorderStyle}"
-                                                    Visibility="{x:Bind OnlineVisibility}">
-                                                <TextBlock Text="{x:Bind OnlineText}" Style="{StaticResource OnlinePillTextStyle}" />
-                                            </Border>
+                                    <StackPanel Opacity="{x:Bind GroupOpacity}" Margin="0,1,0,4">
+                                        <!-- 工作区标题：点击折叠 / 展开；悬停出 +，右键出菜单 -->
+                                        <Grid Tag="{x:Bind Key}" Background="Transparent"
+                                              PointerEntered="OnRowPointerEntered" PointerExited="OnRowPointerExited"
+                                              PointerCanceled="OnRowPointerExited" ContextRequested="OnGroupContextRequested">
+                                            <Button Style="{StaticResource NavButtonStyle}" Padding="4,5,6,5" Tag="{x:Bind Key}"
+                                                    Click="OnGroupToggleClick" ToolTipService.ToolTip="{x:Bind ToolTip}"
+                                                    AutomationProperties.Name="{x:Bind Title}">
+                                                <Grid ColumnSpacing="6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <FontIcon Glyph="{x:Bind Chevron}" FontSize="9"
+                                                              Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                    <FontIcon Grid.Column="1" Glyph="{x:Bind Glyph}" FontSize="14"
+                                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <TextBlock Grid.Column="2" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"
+                                                               Opacity="{x:Bind TitleOpacity}"
+                                                               Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                    <Grid x:Name="HoverHide" Grid.Column="3">
+                                                        <Border Style="{StaticResource ErrorPillBorderStyle}" Visibility="{x:Bind ErrorPill}">
+                                                            <TextBlock Text="{x:Bind ErrorText}" Style="{StaticResource ErrorPillTextStyle}" />
+                                                        </Border>
+                                                        <Border Style="{StaticResource WaitingPillBorderStyle}" Visibility="{x:Bind WaitingPill}">
+                                                            <TextBlock Text="{x:Bind WaitingText}" Style="{StaticResource WaitingPillTextStyle}" />
+                                                        </Border>
+                                                        <Border Style="{StaticResource OnlinePillBorderStyle}" Visibility="{x:Bind OnlinePill}">
+                                                            <TextBlock Text="{x:Bind OnlineText}" Style="{StaticResource OnlinePillTextStyle}" />
+                                                        </Border>
+                                                    </Grid>
+                                                </Grid>
+                                            </Button>
+                                            <Button x:Name="HoverAction" Style="{StaticResource RowActionButtonStyle}" Tag="{x:Bind Key}"
+                                                    IsEnabled="{x:Bind HasWorkspace}" Click="OnGroupNewChatClick"
+                                                    ToolTipService.ToolTip="在这个工作区新建会话" AutomationProperties.Name="新建会话">
+                                                <FontIcon Glyph="&#xE710;" FontSize="11" />
+                                            </Button>
                                         </Grid>
+
                                         <ItemsControl ItemsSource="{x:Bind Sessions}">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate x:DataType="services:SidebarSessionItem">
-                                                    <Button Style="{StaticResource NavButtonStyle}" Padding="0" Tag="{x:Bind Id}"
-                                                            Click="OnSessionClick" ToolTipService.ToolTip="{x:Bind Detail}">
-                                                    <Grid Padding="32,4,8,4" ColumnSpacing="8">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                                                                 Fill="{ThemeResource SystemFillColorSuccessBrush}"
-                                                                 Visibility="{x:Bind OnlineVisibility}" />
-                                                        <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                                                                 Fill="{ThemeResource ControlStrongFillColorDisabledBrush}"
-                                                                 Visibility="{x:Bind OfflineVisibility}" />
-                                                        <TextBlock Grid.Column="1" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
-                                                        <TextBlock Grid.Column="2" Text="{x:Bind ToolLabel}"
-                                                                   Style="{StaticResource CaptionTextBlockStyle}"
-                                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                                   VerticalAlignment="Center" />
+                                                    <Grid Tag="{x:Bind Id}" Background="Transparent"
+                                                          PointerEntered="OnRowPointerEntered" PointerExited="OnRowPointerExited"
+                                                          PointerCanceled="OnRowPointerExited" ContextRequested="OnSessionContextRequested">
+                                                        <!-- 当前选中：底色 + 左侧强调条 -->
+                                                        <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4"
+                                                                Visibility="{x:Bind SelectedVisibility}" />
+                                                        <Border Width="3" Height="16" Margin="16,0,0,0" CornerRadius="1.5"
+                                                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                                Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                                                Visibility="{x:Bind SelectedVisibility}" />
+                                                        <Button Style="{StaticResource NavButtonStyle}" Padding="0" Tag="{x:Bind Id}"
+                                                                Click="OnSessionClick" ToolTipService.ToolTip="{x:Bind ToolTip}"
+                                                                AutomationProperties.Name="{x:Bind Title}">
+                                                            <Grid Padding="28,5,8,5" ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="12" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <!-- 五态：在跑（转圈）/ 等回复 / 出错 / 在线空闲或已回复 / 离线 -->
+                                                                <ProgressRing Width="10" Height="10" MinWidth="0" MinHeight="0"
+                                                                              IsActive="{x:Bind IsWorking}" Visibility="{x:Bind WorkingDot}" />
+                                                                <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}"
+                                                                         Visibility="{x:Bind WaitingDot}" />
+                                                                <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorCriticalBrush}"
+                                                                         Visibility="{x:Bind ErrorDot}" />
+                                                                <Ellipse Width="7" Height="7" Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                                                                         Visibility="{x:Bind ReadyDot}" />
+                                                                <Ellipse Width="7" Height="7" Fill="{ThemeResource ControlStrongFillColorDisabledBrush}"
+                                                                         Visibility="{x:Bind OfflineDot}" />
+                                                                <TextBlock Grid.Column="1" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"
+                                                                           Opacity="{x:Bind TitleOpacity}" />
+                                                                <TextBlock x:Name="HoverHide" Grid.Column="2" Text="{x:Bind ToolLabel}"
+                                                                           Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center" />
+                                                            </Grid>
+                                                        </Button>
+                                                        <Button x:Name="HoverAction" Style="{StaticResource RowActionButtonStyle}" Tag="{x:Bind Id}"
+                                                                IsEnabled="{x:Bind IsOnline}" Click="OnSessionCloseClick"
+                                                                ToolTipService.ToolTip="关闭会话（结束后台进程，保留历史）"
+                                                                AutomationProperties.Name="关闭会话">
+                                                            <FontIcon Glyph="&#xE711;" FontSize="10" />
+                                                        </Button>
                                                     </Grid>
-                                                    </Button>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
+
+                                        <HyperlinkButton Content="{x:Bind LoadMoreText}" Tag="{x:Bind Key}" Margin="22,0,0,2" Padding="6,3"
+                                                         FontSize="12" Visibility="{x:Bind LoadMoreVisibility}" Click="OnLoadMoreClick" />
                                     </StackPanel>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
@@ -116,13 +190,13 @@
 
                         <Rectangle Height="1" Margin="10,8" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-                        <Button Style="{StaticResource NavButtonStyle}" Click="OnSkillsClick">
+                        <Button Style="{StaticResource NavButtonStyle}" Click="OnSkillsClick" AutomationProperties.Name="技能与卡片">
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <FontIcon Glyph="&#xE945;" FontSize="14" />
                                 <TextBlock Text="技能与卡片" />
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource NavButtonStyle}" Click="OnWechatClick">
+                        <Button Style="{StaticResource NavButtonStyle}" Click="OnWechatClick" AutomationProperties.Name="微信流">
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <FontIcon Glyph="&#xE8BD;" FontSize="14" />
                                 <TextBlock Text="微信流" />
@@ -133,13 +207,13 @@
 
                 <StackPanel Grid.Row="2" Spacing="2">
                     <Rectangle Height="1" Margin="10,0,10,6" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <Button Style="{StaticResource NavButtonStyle}" Click="OnAccountClick">
+                    <Button Style="{StaticResource NavButtonStyle}" Click="OnAccountClick" AutomationProperties.Name="总持账号">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon Glyph="&#xE77B;" FontSize="14" />
                             <TextBlock x:Name="AccountButtonText" Text="总持账号（未登录）" TextTrimming="CharacterEllipsis" MaxWidth="180" />
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource NavButtonStyle}" Click="OnSettingsClick">
+                    <Button Style="{StaticResource NavButtonStyle}" Click="OnSettingsClick" AutomationProperties.Name="设置">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon Glyph="&#xE713;" FontSize="14" />
                             <TextBlock Text="设置" />

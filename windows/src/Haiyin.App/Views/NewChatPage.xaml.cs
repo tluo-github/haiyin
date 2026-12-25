@@ -3,6 +3,7 @@ using Haiyin.Core.Models;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
 
 namespace Haiyin.App.Views;
 
@@ -34,6 +35,16 @@ public sealed partial class NewChatPage : Page
             }
         };
         Unloaded += (_, _) => App.Services.EnvironmentChanged -= OnEnvironmentChanged;
+    }
+
+    /// <summary>从工作区「+ 新建会话」进来时带着目录，直接预填。</summary>
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e?.Parameter is string { Length: > 0 } folder)
+        {
+            FolderBox.Text = folder;
+        }
     }
 
     private SessionTool SelectedTool => ToolButtons.SelectedIndex == 1 ? SessionTool.Agy : SessionTool.Claude;

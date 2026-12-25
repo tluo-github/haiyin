@@ -35,6 +35,35 @@
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
             </Style>
 
+            <!-- 「等回复」琥珀胶囊、「出错」红色胶囊（W07 左栏状态汇总与工作区标题） -->
+            <Style x:Key="WaitingPillBorderStyle" TargetType="Border" BasedOn="{StaticResource OnlinePillBorderStyle}">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            </Style>
+            <Style x:Key="WaitingPillTextStyle" TargetType="TextBlock" BasedOn="{StaticResource OnlinePillTextStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            </Style>
+            <Style x:Key="ErrorPillBorderStyle" TargetType="Border" BasedOn="{StaticResource OnlinePillBorderStyle}">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorCriticalBackgroundBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <Style x:Key="ErrorPillTextStyle" TargetType="TextBlock" BasedOn="{StaticResource OnlinePillTextStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            </Style>
+            <!-- 左栏顶部筛选胶囊按钮：透明、无边框，内容就是胶囊 -->
+            <Style x:Key="PillButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Padding" Value="2" />
+                <Setter Property="CornerRadius" Value="10" />
+            </Style>
+            <!-- 左栏行内悬停小按钮（×、+） -->
+            <Style x:Key="RowActionButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Padding" Value="5" />
+                <Setter Property="Margin" Value="0,0,4,0" />
+                <Setter Property="HorizontalAlignment" Value="Right" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Visibility" Value="Collapsed" />
+            </Style>
+
             <!-- ===== 对话页（元素在代码里生成，颜色一律经这些样式走主题资源） ===== -->
             <FontFamily x:Key="MonoFontFamily">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
             <Style x:Key="UserBubbleStyle" TargetType="Border">

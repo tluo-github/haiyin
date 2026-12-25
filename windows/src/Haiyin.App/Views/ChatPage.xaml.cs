@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using Haiyin.App.Services;
 using Haiyin.Core.Hosting;
 using Haiyin.Core.Models;
 using Haiyin.Core.Transcripts;
@@ -691,24 +692,7 @@ public sealed partial class ChatPage : Page
     }
 
     /// <summary>AI 还在处理时结束进程会中断这一轮，先确认。</summary>
-    private async Task<bool> ConfirmStopIfBusyAsync()
-    {
-        if (_session?.Status is not (SessionStatus.Working or SessionStatus.Waiting) || !IsRunning)
-        {
-            return true;
-        }
-        var confirm = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme,
-            Title = "AI 还在处理中",
-            Content = "现在结束会中断这一轮任务（之后发消息能恢复会话，但这一轮不会接着做）。确定结束吗？",
-            PrimaryButtonText = "结束",
-            CloseButtonText = "再等等",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        return await Ui.ShowDialogAsync(confirm) == ContentDialogResult.Primary;
-    }
+    private Task<bool> ConfirmStopIfBusyAsync() => SessionActions.ConfirmStopIfBusyAsync(XamlRoot, ActualTheme, _session);
 
     /// <summary>排错兜底：结束后台进程，在 Windows Terminal 里恢复同一会话（同一会话不能两边同时开）。</summary>
     private async void OnOpenTerminalClick(object sender, RoutedEventArgs e)
@@ -717,26 +701,13 @@ public sealed partial class ChatPage : Page
         {
             return;
         }
-        var exe = _session.Tool == SessionTool.Claude ? App.Services.CliEnvironment.FindClaude() : App.Services.CliEnvironment.FindAgy();
-        if (exe is null)
+        if (SessionActions.OpenInTerminal(_session) is { } error)
         {
-            ShowNotice(InfoBarSeverity.Error, "没找到 CLI", "请先在「设置 → 权限与工具」里安装。");
-            return;
+            ShowNotice(InfoBarSeverity.Error, error.Title, error.Message);
         }
-        Hosting?.Stop(_sessionId);
-        try
+        else
         {
-            var psi = new ProcessStartInfo("wt.exe") { UseShellExecute = false };
-            foreach (var arg in LaunchPlanner.WindowsTerminalArguments(_session.Tool, exe, _session.Cwd, _session.CliSessionId))
-            {
-                psi.ArgumentList.Add(arg);
-            }
-            using var _ = Process.Start(psi);
             ShowNotice(InfoBarSeverity.Informational, "已在终端打开", "在终端里处理完后关掉它，回到这里发消息会自动恢复后台会话。");
-        }
-        catch (Win32Exception ex)
-        {
-            ShowNotice(InfoBarSeverity.Error, "没能打开 Windows Terminal", ex.Message);
         }
         App.MainWindow?.RefreshSidebar();
         Tick();

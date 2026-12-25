@@ -44,6 +44,21 @@ public sealed class SessionStore(HaiyinDb db, TimeProvider? clock = null)
             ("$status", status), ("$now", SqliteExtensions.FormatTime(_clock.GetUtcNow())), ("$id", id)) > 0;
     }
 
+    /// <summary>改标题（左栏重命名）；不刷新 <c>updated_at</c>，免得离线列表顺序跳动。会话不存在返回 false。</summary>
+    public bool UpdateTitle(string id, string title)
+    {
+        ArgumentNullException.ThrowIfNull(title);
+        using var connection = _db.OpenConnection();
+        return connection.Execute("UPDATE sessions SET title = $title WHERE id = $id;", ("$title", title.Trim()), ("$id", id)) > 0;
+    }
+
+    /// <summary>改归属工作区（微信流收口）；不刷新 <c>updated_at</c>。会话不存在返回 false。</summary>
+    public bool UpdateWorkspace(string id, string? workspaceId)
+    {
+        using var connection = _db.OpenConnection();
+        return connection.Execute("UPDATE sessions SET workspace_id = $ws WHERE id = $id;", ("$ws", workspaceId), ("$id", id)) > 0;
+    }
+
     public Session? Get(string id)
     {
         using var connection = _db.OpenConnection();

@@ -13,6 +13,8 @@ public static class SettingKeys
 {
     public const string Appearance = "appearance";
     public const string RightPaneOpen = "ui.right_pane_open";
+    /// <summary>左栏折叠的工作区（JSON 字符串数组，见 <c>SidebarLayout.ParseKeys</c>）。</summary>
+    public const string SidebarCollapsedWorkspaces = "sidebar.collapsed_workspaces";
     /// <summary>总持服务地址（空则用默认线上地址）。</summary>
     public const string ZongchiBaseUrl = "zongchi.base_url";
     /// <summary>微信流根目录（默认「文档\微信流」）。</summary>

@@ -68,8 +68,12 @@ internal sealed class InboxService(AppServices services, HaiyinDb db)
 
     public string Root
     {
-        get => services.Settings?.Get(SettingKeys.WeChatRoot) is { Length: > 0 } root ? root : WeChatInbox.DefaultRoot;
-        set => services.Settings?.Set(SettingKeys.WeChatRoot, value);
+        get => services.WeChatRoot;
+        set
+        {
+            services.Settings?.Set(SettingKeys.WeChatRoot, value);
+            services.ConsolidateWeChatWorkspaces();
+        }
     }
 
     /// <summary>列出微信流根目录里的聊天，带上相对群名记忆的增量（用于红点）。</summary>

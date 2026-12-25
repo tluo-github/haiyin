@@ -7,6 +7,7 @@ using Haiyin.Core.Sidebar;
 using Haiyin.Core.Skills;
 using Haiyin.Core.Storage;
 using Haiyin.Core.Transcripts;
+using Haiyin.Core.WeChat;
 
 namespace Haiyin.App.Services;
 
@@ -33,6 +34,7 @@ internal sealed class AppServices : IDisposable
             Sessions = new SessionStore(db);
             DailyTokens = new DailyTokenStore(db);
             Hosting = new HostedSessionManager(paths, Sessions, Workspaces, CurrentHostingEnvironment);
+            ConsolidateWeChatWorkspaces();
             TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile);
             _tokenTimer = new Timer(_ => IndexTokensInBackground(), null, TimeSpan.FromSeconds(5), TokenIndexInterval);
         }
@@ -174,7 +176,28 @@ internal sealed class AppServices : IDisposable
     }
 
     private HostingEnvironment CurrentHostingEnvironment() =>
-        new(UserProfile, CliEnvironment.FindClaude(), CliEnvironment.FindAgy(), CliEnvironment.FindGitBash());
+        new(UserProfile, CliEnvironment.FindClaude(), CliEnvironment.FindAgy(), CliEnvironment.FindGitBash(), WeChatRoot);
+
+    /// <summary>微信流根目录（设置里可改，默认「文档\微信流」）。</summary>
+    public string WeChatRoot =>
+        Settings?.Get(SettingKeys.WeChatRoot) is { Length: > 0 } root ? root : WeChatInbox.DefaultRoot;
+
+    /// <summary>把旧版本给每个微信群各建的工作区归并进统一的「微信流」工作区（幂等，失败不影响启动）。</summary>
+    public void ConsolidateWeChatWorkspaces()
+    {
+        if (Workspaces is null || Sessions is null)
+        {
+            return;
+        }
+        try
+        {
+            WeChatWorkspace.Consolidate(Workspaces, Sessions, WeChatRoot);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or ArgumentException or NotSupportedException)
+        {
+            System.Diagnostics.Debug.WriteLine($"微信流工作区归并失败：{ex.GetType().Name}");
+        }
+    }
 
     public void Dispose()
     {

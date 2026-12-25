@@ -31,3 +31,10 @@
 ## Windows 端回报（待 Windows 大脑填写）
 
 - （每次完成任务并推送前，在这里按条记下：完成编号与提交号、真机实测情况、遇到的新限制或待站长拍板项。）
+
+### W07 左栏多会话（2026-12-25，Windows 大脑）
+- **交付**：顶部「N 在线 / N 等回复 / N 出错」胶囊（零项隐藏，点击筛选、再点回全部，计数归零自动回全部）；在线按 `created_at` 倒序、离线按 `updated_at` 倒序；工作区折叠存 `settings.sidebar.collapsed_workspaces`（JSON 数组）；每组默认只显在线，「加载更多」每次 +5；选中会话底色 + 强调条（跟随 `ContentFrame.Navigated`，含收件/新建/卡片入口），选中的离线会话即使在分页外也保持可见；五态圆点（working 为小转圈）；悬停 `×` 关会话（忙时复用二次确认）；会话 / 工作区右键菜单与悬停 `+`（带目录进新建页）；微信流根下的聊天目录统一归入「微信流」工作区，启动时与改微信流根目录时做一次幂等存量归并（删已空的子工作区，不动会话 `cwd` 与 `updated_at`）。
+- **新接口**：`SessionStore.UpdateTitle / UpdateWorkspace`（都不刷新 `updated_at`，免得顺序跳动）、`HostedSessionManager.Rename / Remove / Resume / EnsureWorkspaceFor`、`HostingEnvironment.WeChatRoot`、`Sidebar/SidebarLayout`、`WeChat/WeChatWorkspace`；对话页与左栏共用 `Services/SessionActions`（结束确认、在终端打开、资源管理器、改名框）。
+- **实测**（临时数据目录 + UI 自动化）：微信流两个旧群工作区归并为一个；加载更多 12→7→2；折叠重启后保留；真起 2 个空闲 Claude 会话 + 伪造 hook 状态验证胶囊、筛选、五态点、选中高亮；右键改名 / 关闭（等回复时弹确认）/ 从列表移除（回欢迎页）/ 恢复；工作区右键新建（目录已预填）与隐藏；浅色暗夜都看过。悬停 `×` / `+` 需要真鼠标，自动化没覆盖，逻辑与右键「关闭会话」共用。
+- **顺手**：左栏按钮补了 `AutomationProperties.Name`（原来复合内容的按钮读屏 / UI 自动化读不到名字）。
+- **待拍板**：无。

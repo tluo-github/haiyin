@@ -1,0 +1,103 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using Haiyin.App.Views;
+using Haiyin.Core.Hosting;
+using Haiyin.Core.Models;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Haiyin.App.Services;
+
+/// <summary>对话页与左栏共用的会话操作：结束前确认、在终端打开、在资源管理器打开、改名。</summary>
+internal static class SessionActions
+{
+    /// <summary>AI 还在处理（working / waiting）时结束进程会中断这一轮，先确认；不忙直接返回 true。</summary>
+    public static async Task<bool> ConfirmStopIfBusyAsync(XamlRoot root, ElementTheme theme, Session? session)
+    {
+        if (session?.Status is not (SessionStatus.Working or SessionStatus.Waiting) || App.Services.Hosting?.IsRunning(session.Id) != true)
+        {
+            return true;
+        }
+        var confirm = new ContentDialog
+        {
+            XamlRoot = root,
+            RequestedTheme = theme,
+            Title = "AI 还在处理中",
+            Content = "现在结束会中断这一轮任务（之后发消息能恢复会话，但这一轮不会接着做）。确定结束吗？",
+            PrimaryButtonText = "结束",
+            CloseButtonText = "再等等",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        return await Ui.ShowDialogAsync(confirm) == ContentDialogResult.Primary;
+    }
+
+    /// <summary>
+    /// 排错兜底：结束后台进程，在 Windows Terminal 里恢复同一会话（同一会话不能两边同时开）。
+    /// 成功返回 null，失败返回（标题, 说明）。调用前先 <see cref="ConfirmStopIfBusyAsync"/>。
+    /// </summary>
+    public static (string Title, string Message)? OpenInTerminal(Session session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var exe = session.Tool == SessionTool.Claude ? App.Services.CliEnvironment.FindClaude() : App.Services.CliEnvironment.FindAgy();
+        if (exe is null)
+        {
+            return ("没找到 CLI", "请先在「设置 → 权限与工具」里安装。");
+        }
+        App.Services.Hosting?.Stop(session.Id);
+        try
+        {
+            var psi = new ProcessStartInfo("wt.exe") { UseShellExecute = false };
+            foreach (var arg in LaunchPlanner.WindowsTerminalArguments(session.Tool, exe, session.Cwd, session.CliSessionId))
+            {
+                psi.ArgumentList.Add(arg);
+            }
+            using var _ = Process.Start(psi);
+            return null;
+        }
+        catch (Win32Exception ex)
+        {
+            return ("没能打开 Windows Terminal", ex.Message);
+        }
+    }
+
+    /// <summary>在资源管理器里打开目录；目录不存在返回 false。</summary>
+    public static bool OpenInExplorer(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            return false;
+        }
+        try
+        {
+            using var _ = Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { dir }, UseShellExecute = false });
+            return true;
+        }
+        catch (Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>弹改名框；确定且标题非空时返回新标题。</summary>
+    public static async Task<string?> AskTitleAsync(XamlRoot root, ElementTheme theme, string current)
+    {
+        var box = new TextBox { Text = current, PlaceholderText = "会话标题", MaxLength = 80 };
+        box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            RequestedTheme = theme,
+            Title = "重命名会话",
+            Content = box,
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await Ui.ShowDialogAsync(dialog) != ContentDialogResult.Primary)
+        {
+            return null;
+        }
+        var title = box.Text.Trim();
+        return title.Length == 0 ? null : title;
+    }
+}
