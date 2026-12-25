@@ -123,9 +123,11 @@ internal static class MarkdownView
         header.Children.Add(copy);
         grid.Children.Add(header);
 
+        // 超过 18 行默认只显示前 14 行；复制按钮总是复制全文
+        var fold = MarkdownFold.Code(code.Code);
         var text = new TextBlock
         {
-            Text = code.Code,
+            Text = fold.Preview,
             FontFamily = Ui.Mono,
             FontSize = 13,
             IsTextSelectionEnabled = true,
@@ -142,6 +144,25 @@ internal static class MarkdownView
         };
         Grid.SetRow(scroller, 1);
         grid.Children.Add(scroller);
+        if (fold.Folded)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var expanded = false;
+            var toggle = new HyperlinkButton { Padding = new Thickness(0, 2, 0, 0), FontSize = 12.5 };
+            void Update()
+            {
+                text.Text = expanded ? code.Code.TrimEnd('\n') : fold.Preview;
+                toggle.Content = expanded ? "收起代码" : $"展开全部代码（共 {fold.Lines} 行）";
+            }
+            toggle.Click += (_, _) =>
+            {
+                expanded = !expanded;
+                Update();
+            };
+            Update();
+            Grid.SetRow(toggle, 2);
+            grid.Children.Add(toggle);
+        }
         return new Border { Style = Ui.Style("MdCodeBorderStyle"), Child = grid };
     }
 

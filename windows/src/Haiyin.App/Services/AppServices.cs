@@ -35,7 +35,7 @@ internal sealed class AppServices : IDisposable
             DailyTokens = new DailyTokenStore(db);
             Hosting = new HostedSessionManager(paths, Sessions, Workspaces, CurrentHostingEnvironment);
             ConsolidateWeChatWorkspaces();
-            TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile);
+            TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile, offsets: new SessionFileOffsetStore(db));
             _tokenTimer = new Timer(_ => IndexTokensInBackground(), null, TimeSpan.FromSeconds(5), TokenIndexInterval);
         }
         Account = new AccountService(Http, new DpapiTokenStore(paths), MachineIdentity.ForThisMachine(paths), Settings, DailyTokens);

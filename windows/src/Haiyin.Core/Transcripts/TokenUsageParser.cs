@@ -16,6 +16,15 @@ public static class TokenUsageParser
 {
     public sealed record Result(IReadOnlyList<DailyModelUsage> Daily, string? Cwd);
 
+    /// <summary>
+    /// 增量续读的结果：<see cref="Daily"/> 只是这批新行带来的增量（跨批次续写的同一条消息只计差值、不重复计请求数）；
+    /// <see cref="Tail"/> 是读到的最后一条带 id 的用量，下次续读时传回来用于去重。
+    /// </summary>
+    public sealed record IncrementalResult(IReadOnlyList<DailyModelUsage> Daily, string? Cwd, TokenTail? Tail);
+
+    /// <summary>上一批最后一条用量（流式消息可能跨两次读取）。</summary>
+    public sealed record TokenTail(string Key, long In, long Out, long CacheRead, long CacheWrite, DateTimeOffset? Ts, string Model);
+
     private sealed class Entry
     {
         public long In;
@@ -28,11 +37,32 @@ public static class TokenUsageParser
 
     public static Result Parse(SessionTool tool, IEnumerable<string> lines, TimeZoneInfo timeZone)
     {
+        var r = ParseIncremental(tool, lines, timeZone, null);
+        return new Result(r.Daily, r.Cwd);
+    }
+
+    /// <summary>
+    /// 从上次读到的位置继续解析：同一 <c>message.id|requestId</c>（agy 为 <c>step_index</c>）的多行取各项最大值；
+    /// 若第一条又是上一批最后那条消息（<paramref name="previous"/>），只把超出部分算进增量。
+    /// </summary>
+    public static IncrementalResult ParseIncremental(SessionTool tool, IEnumerable<string> lines, TimeZoneInfo timeZone, TokenTail? previous)
+    {
         ArgumentNullException.ThrowIfNull(lines);
         ArgumentNullException.ThrowIfNull(timeZone);
         var entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
+        Entry? carried = null;
+        if (previous is not null)
+        {
+            carried = new Entry
+            {
+                In = previous.In, Out = previous.Out, CacheRead = previous.CacheRead, CacheWrite = previous.CacheWrite,
+                Ts = previous.Ts, Model = previous.Model,
+            };
+            entries[previous.Key] = carried;
+        }
         var anon = 0;
         string? cwd = null;
+        string? lastKey = previous?.Key;
 
         foreach (var line in lines)
         {
@@ -55,6 +85,10 @@ public static class TokenUsageParser
                     continue;
                 }
                 var key = p.Key ?? $"_anon_{++anon}";
+                if (p.Key is not null)
+                {
+                    lastKey = p.Key;
+                }
                 if (!entries.TryGetValue(key, out var e))
                 {
                     entries[key] = e = new Entry();
@@ -74,15 +108,37 @@ public static class TokenUsageParser
             }
         }
 
-        var daily = entries.Values
-            .Where(e => e.Ts is not null)
-            .GroupBy(e => (Day: TimeZoneInfo.ConvertTime(e.Ts!.Value, timeZone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), e.Model))
+        // 增量：上一批的那条只计差值、不计请求数；其余整条计入
+        var contributions = new List<(Entry E, long In, long Out, long CacheRead, long CacheWrite, int Requests)>();
+        foreach (var (key, e) in entries)
+        {
+            if (previous is not null && key == previous.Key)
+            {
+                var d = (e, e.In - previous.In, e.Out - previous.Out, e.CacheRead - previous.CacheRead, e.CacheWrite - previous.CacheWrite, 0);
+                if (d.Item2 != 0 || d.Item3 != 0 || d.Item4 != 0 || d.Item5 != 0)
+                {
+                    contributions.Add(d);
+                }
+                continue;
+            }
+            contributions.Add((e, e.In, e.Out, e.CacheRead, e.CacheWrite, 1));
+        }
+
+        var daily = contributions
+            .Where(c => c.E.Ts is not null)
+            .GroupBy(c => (Day: TimeZoneInfo.ConvertTime(c.E.Ts!.Value, timeZone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), c.E.Model))
             .Select(g => new DailyModelUsage(g.Key.Day, g.Key.Model,
-                g.Sum(e => e.In), g.Sum(e => e.Out), g.Sum(e => e.CacheRead), g.Sum(e => e.CacheWrite), g.Count()))
+                g.Sum(c => c.In), g.Sum(c => c.Out), g.Sum(c => c.CacheRead), g.Sum(c => c.CacheWrite), g.Sum(c => c.Requests)))
             .OrderBy(d => d.Day, StringComparer.Ordinal)
             .ThenBy(d => d.Model, StringComparer.Ordinal)
             .ToList();
-        return new Result(daily, cwd);
+
+        TokenTail? tail = previous;
+        if (lastKey is not null && entries.TryGetValue(lastKey, out var last))
+        {
+            tail = new TokenTail(lastKey, last.In, last.Out, last.CacheRead, last.CacheWrite, last.Ts, last.Model);
+        }
+        return new IncrementalResult(daily, cwd, tail);
     }
 
     private static (string? Key, Entry Entry)? ParseClaudeLine(JsonElement o)

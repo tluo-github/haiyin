@@ -32,7 +32,7 @@ public class W08Tests
 
         using var db = HaiyinDb.Open(file);
 
-        Assert.Equal(3, db.SchemaVersion);
+        Assert.Equal(HaiyinDb.LatestSchemaVersion, db.SchemaVersion);
         var ws = new WorkspaceStore(db).Get("w")!;
         Assert.Equal("旧", ws.Name);
         Assert.Null(ws.PreferredTool);

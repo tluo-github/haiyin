@@ -107,6 +107,44 @@ public static partial class Attachments
         return result;
     }
 
+    /// <summary>
+    /// 从消息正文里找出提到的 Markdown 文档（W11 应用内预览）：盘符绝对路径，或反引号里的相对路径（如 <c>`docs/设计.md`</c>）。
+    /// 相对路径按 <paramref name="cwd"/> 解析；只返回本机存在的文件（<paramref name="exists"/> 可替换以便单测），按出现顺序去重。
+    /// </summary>
+    public static IReadOnlyList<string> ExtractMarkdownPaths(string? text, string? cwd, Func<string, bool>? exists = null)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return [];
+        }
+        exists ??= File.Exists;
+        var result = new List<string>();
+        foreach (Match m in MarkdownPathRegex().Matches(text))
+        {
+            var raw = m.Groups["path"].Value.Trim().TrimEnd('.', ',', '，', '。', ';', '；', ')', '）').Replace('/', '\\');
+            string? full;
+            try
+            {
+                full = Path.IsPathRooted(raw) ? Path.GetFullPath(raw)
+                    : string.IsNullOrWhiteSpace(cwd) ? null
+                    : Path.GetFullPath(Path.Combine(cwd, raw));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                full = null;
+            }
+            if (full is not null && exists(full) && !result.Contains(full, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(full);
+            }
+        }
+        return result;
+    }
+
+    // 盘符路径（引号 / 反引号里可含空格，裸路径到空白为止）；或反引号里的相对路径
+    [GeneratedRegex("""(?:[`"'](?<path>(?<![A-Za-z])[A-Za-z]:[\\/][^`"'\r\n]+?\.(?:md|markdown))[`"'])|(?:`(?<path>[^`\s:*?"<>|]+?\.(?:md|markdown))`)|(?<path>(?<![A-Za-z])[A-Za-z]:[\\/][^\s`"'<>|*?]+?\.(?:md|markdown))(?=$|[\s)）,，。;；`"'])""", RegexOptions.IgnoreCase)]
+    private static partial Regex MarkdownPathRegex();
+
     // 盘符路径：引号 / 反引号包住的可以含空格；裸路径到空白或引号为止。
     [GeneratedRegex("""(?:[`"'](?<path>(?<![A-Za-z])[A-Za-z]:[\\/][^`"'\r\n]+?\.(?:png|jpe?g|gif|webp|bmp))[`"'])|(?<path>(?<![A-Za-z])[A-Za-z]:[\\/][^\s`"'<>|*?]+?\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s)）,，。;；`"'])""", RegexOptions.IgnoreCase)]
     private static partial Regex ImagePathRegex();

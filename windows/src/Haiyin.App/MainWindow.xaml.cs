@@ -650,6 +650,9 @@ public sealed partial class MainWindow : Window
                 case Haiyin.Core.Transcripts.SessionFileKind.Folder:
                     SessionActions.OpenInExplorer(file.Path);
                     break;
+                case Haiyin.Core.Transcripts.SessionFileKind.File when MarkdownPreview.IsMarkdown(file.Path):
+                    await MarkdownPreview.ShowAsync(RootGrid.XamlRoot, RootGrid.ActualTheme, file.Path);
+                    break;
                 default:
                     if (!ImagePreview.OpenWithDefault(file.Path))
                     {

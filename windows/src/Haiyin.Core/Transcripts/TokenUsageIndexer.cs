@@ -5,15 +5,20 @@ namespace Haiyin.Core.Transcripts;
 
 /// <summary>
 /// 扫描本机 Claude Code 与 agy 会话 JSONL，把每日 token 用量写进 <c>session_daily_tokens</c>（供 W02 上报总持）。
-/// 只读会话文件；按（大小, 修改时间）跳过没变的文件；某文件变了就整份重算并只写有变化的行。
+/// 只读会话文件。W11 起按字节偏移增量续读：大小与修改时间都没变就跳过（重启后也成立，进度存在 <c>session_file_offsets</c>）；
+/// 只是变长了就从上次的偏移读新增的整行，按 id 去重后把增量累加进库；文件变短或原地重写才整份重算。
 /// </summary>
-public sealed class TokenUsageIndexer(DailyTokenStore store, string userProfile, TimeZoneInfo? timeZone = null)
+public sealed class TokenUsageIndexer(DailyTokenStore store, string userProfile, TimeZoneInfo? timeZone = null, SessionFileOffsetStore? offsets = null)
 {
     private readonly DailyTokenStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly string _userProfile = userProfile ?? throw new ArgumentNullException(nameof(userProfile));
     private readonly TimeZoneInfo _timeZone = timeZone ?? TimeZoneInfo.Local;
-    private readonly Dictionary<string, (long Length, DateTime Modified)> _seen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SessionFileOffsetStore? _offsets = offsets;
+    private readonly Dictionary<string, SessionFileOffset> _memory = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
+
+    /// <summary>最近一次 <see cref="IndexFile"/> / <see cref="IndexChanged"/> 实际读取的字节数（测试与排查用）。</summary>
+    public long LastBytesRead { get; private set; }
 
     public string ClaudeProjectsDir => Path.Combine(_userProfile, ".claude", "projects");
 
@@ -86,38 +91,109 @@ public sealed class TokenUsageIndexer(DailyTokenStore store, string userProfile,
         {
             return 0;
         }
-        var stamp = (info.Length, info.LastWriteTimeUtc);
-        if (_seen.TryGetValue(file, out var last) && last == stamp)
+        var length = info.Length;
+        var mtime = info.LastWriteTimeUtc.Ticks;
+        var previous = LoadOffset(file);
+        if (previous is not null && previous.FileSize == length && previous.MtimeTicks == mtime)
         {
             return 0;
         }
+        // 只是变长了：从上次偏移续读；变短或同样大小却改过（原地重写）就整份重算
+        var incremental = previous is not null && length > previous.FileSize && previous.Offset <= length;
+        var start = incremental ? previous!.Offset : 0;
 
         IReadOnlyList<string> lines;
+        long consumed;
         try
         {
-            lines = new TranscriptTail(file).ReadNewLines();
+            (lines, consumed) = ReadLines(file, start);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return 0;
         }
-        var result = TokenUsageParser.Parse(tool, lines, _timeZone);
-        var rows = result.Daily.Select(d => new DailyTokenUsage
+        LastBytesRead += consumed;
+
+        var result = TokenUsageParser.ParseIncremental(tool, lines, _timeZone, incremental ? previous!.Tail : null);
+        var project = (incremental ? previous!.Project : null) ?? result.Cwd ?? "";
+        var rows = new Dictionary<(string Day, string Model), DailyTokenUsage>();
+        if (incremental)
         {
-            SessionFile = file,
-            Day = d.Day,
-            Project = result.Cwd ?? "",
-            Model = d.Model,
-            Source = tool.ToWire(),
-            TokensIn = d.TokensIn,
-            TokensOut = d.TokensOut,
-            TokensCacheRead = d.TokensCacheRead,
-            TokensCacheWrite = d.TokensCacheWrite,
-            Requests = d.Requests,
-        }).ToList();
-        var changed = _store.ReplaceForFile(file, rows);
-        _seen[file] = stamp;
+            foreach (var row in _store.ListForFile(file))
+            {
+                rows[(row.Day, row.Model)] = row;
+            }
+        }
+        foreach (var d in result.Daily)
+        {
+            var key = (d.Day, d.Model);
+            var baseRow = rows.TryGetValue(key, out var old) ? old : new DailyTokenUsage
+            {
+                SessionFile = file,
+                Day = d.Day,
+                Model = d.Model,
+                Source = tool.ToWire(),
+            };
+            rows[key] = baseRow with
+            {
+                Project = project,
+                TokensIn = baseRow.TokensIn + d.TokensIn,
+                TokensOut = baseRow.TokensOut + d.TokensOut,
+                TokensCacheRead = baseRow.TokensCacheRead + d.TokensCacheRead,
+                TokensCacheWrite = baseRow.TokensCacheWrite + d.TokensCacheWrite,
+                Requests = baseRow.Requests + d.Requests,
+            };
+        }
+        var changed = incremental && result.Daily.Count == 0 ? 0 : _store.ReplaceForFile(file, rows.Values.ToList());
+        SaveOffset(new SessionFileOffset(file, start + consumed, length, mtime, result.Tail, project.Length == 0 ? null : project));
         return changed;
+    }
+
+    /// <summary>读本轮测量前先清零。</summary>
+    public void ResetCounters() => LastBytesRead = 0;
+
+    private SessionFileOffset? LoadOffset(string file)
+    {
+        if (_memory.TryGetValue(file, out var cached))
+        {
+            return cached;
+        }
+        var stored = _offsets?.Get(file);
+        if (stored is not null)
+        {
+            _memory[file] = stored;
+        }
+        return stored;
+    }
+
+    private void SaveOffset(SessionFileOffset offset)
+    {
+        _memory[offset.FilePath] = offset;
+        _offsets?.Save(offset);
+    }
+
+    /// <summary>从 <paramref name="start"/> 读到最后一个完整换行；返回行与消耗的字节数（末尾半行不算）。</summary>
+    private static (IReadOnlyList<string> Lines, long Consumed) ReadLines(string file, long start)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (start >= stream.Length)
+        {
+            return ([], 0);
+        }
+        stream.Seek(start, SeekOrigin.Begin);
+        var buffer = new byte[stream.Length - start];
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = stream.Read(buffer, read, buffer.Length - read);
+            if (n == 0)
+            {
+                break;
+            }
+            read += n;
+        }
+        var lastNewline = read == 0 ? -1 : Array.LastIndexOf(buffer, (byte)'\n', read - 1);
+        return lastNewline < 0 ? ([], 0) : (TranscriptTail.SplitLines(buffer.AsSpan(0, lastNewline + 1)), lastNewline + 1);
     }
 
     private static List<string> SafeEnumerate(string dir, string pattern, SearchOption option)

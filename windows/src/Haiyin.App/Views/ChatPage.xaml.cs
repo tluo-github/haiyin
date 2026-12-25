@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Haiyin.App.Services;
 using Haiyin.Core.Hosting;
+using Haiyin.Core.Markdown;
 using Haiyin.Core.Models;
 using Haiyin.Core.Transcripts;
 using Microsoft.UI.Dispatching;
@@ -35,7 +36,11 @@ public sealed partial class ChatPage : Page
     private string _sessionId = "";
     private Session? _session;
     private TranscriptParser? _parser;
-    private TranscriptTail? _tail;
+    private TranscriptPager? _pager;
+    // 从文件更早位置翻出来的条目（显示在实时解析的尾部之前）
+    private readonly List<TranscriptItem> _olderItems = [];
+    // 已展开的长消息（按块键记，轮询刷新不重置）
+    private readonly HashSet<string> _expandedMessages = new(StringComparer.Ordinal);
     private bool _sending;
     // 最近一次解析出的块（只在有新行或重置时重算）；尾部窗口起点（-1 = 还没定）
     private IReadOnlyList<TimelineBlock> _blocks = [];
@@ -135,7 +140,7 @@ public sealed partial class ChatPage : Page
         {
             return;
         }
-        var items = _parser?.Items ?? [];
+        var items = AllItems();
         var key = $"{s.Status}|{IsRunning}|{s.Title}|{s.WorkspaceId}|{items.Count}|{_parser?.TurnOutputTokens}";
         if (key == _lastPaneKey)
         {
@@ -250,9 +255,9 @@ public sealed partial class ChatPage : Page
             return;
         }
         var fresh = false;
-        if (_tail is null || !string.Equals(_tail.Path, path, StringComparison.OrdinalIgnoreCase))
+        if (_pager is null || !string.Equals(_pager.Path, path, StringComparison.OrdinalIgnoreCase))
         {
-            _tail = new TranscriptTail(path);
+            _pager = new TranscriptPager(path);
             _parser = new TranscriptParser(s.Tool);
             ClearTimeline();
             fresh = true;
@@ -261,13 +266,14 @@ public sealed partial class ChatPage : Page
         IReadOnlyList<string> lines;
         try
         {
-            lines = _tail.ReadNewLines();
+            // 首次只读尾部 512KB，之后只读追加的整行
+            lines = _pager.ReadNew();
         }
         catch (IOException)
         {
             return;
         }
-        if (_tail.WasReset)
+        if (_pager.WasReset)
         {
             _parser!.Reset();
             ClearTimeline();
@@ -286,13 +292,31 @@ public sealed partial class ChatPage : Page
         _lastInteractive = interactive;
         if (lines.Count > 0 || fresh)
         {
-            _blocks = TimelineBlocks.Build(_parser!.Items);
+            _blocks = TimelineBlocks.Build(AllItems());
         }
         SyncTimeline(lines.Count > 0);
     }
 
+    /// <summary>更早翻出来的条目 + 实时解析的尾部。</summary>
+    private IReadOnlyList<TranscriptItem> AllItems()
+    {
+        if (_parser is null)
+        {
+            return _olderItems;
+        }
+        if (_olderItems.Count == 0)
+        {
+            return _parser.Items;
+        }
+        var all = new List<TranscriptItem>(_olderItems.Count + _parser.Items.Count);
+        all.AddRange(_olderItems);
+        all.AddRange(_parser.Items);
+        return all;
+    }
+
     private void ClearTimeline()
     {
+        _olderItems.Clear();
         _views.Clear();
         TimelineStack.Children.Clear();
         _blocks = [];
@@ -381,13 +405,24 @@ public sealed partial class ChatPage : Page
 
     private void UpdateLoadEarlier()
     {
-        LoadEarlierButton.Visibility = _windowStart > 0 ? Visibility.Visible : Visibility.Collapsed;
-        LoadEarlierButton.Content = string.Format(CultureInfo.CurrentCulture, "加载更早记录（剩余 {0} 条）", Math.Max(0, _windowStart));
+        var fileHasMore = _pager?.HasEarlier == true;
+        LoadEarlierButton.Visibility = _windowStart > 0 || fileHasMore ? Visibility.Visible : Visibility.Collapsed;
+        LoadEarlierButton.Content = _windowStart > 0
+            ? string.Format(CultureInfo.CurrentCulture, "加载更早记录（剩余 {0} 条{1}）", _windowStart, fileHasMore ? "以上" : "")
+            : "加载更早记录";
     }
 
-    /// <summary>向上多展开一页，保持当前阅读位置不跳。</summary>
+    /// <summary>
+    /// 向上多展开一页，保持当前阅读位置不跳：先用已解析但没渲染的块；用完了再从文件往前读 512KB
+    /// （读到的一页没有可显示的内容就继续往前翻）。
+    /// </summary>
     private void OnLoadEarlierClick(object sender, RoutedEventArgs e)
     {
+        if (_windowStart <= 0 && !LoadEarlierFromFile())
+        {
+            UpdateLoadEarlier();
+            return;
+        }
         if (_windowStart <= 0)
         {
             return;
@@ -411,6 +446,49 @@ public sealed partial class ChatPage : Page
         Scroller.ChangeView(null, offsetBefore + (Scroller.ExtentHeight - extentBefore), null, disableAnimation: true);
     }
 
+    /// <summary>从文件往前读，直到多出可显示的块或到文件开头；返回是否多出了块（多出的块排在窗口起点之前）。</summary>
+    private bool LoadEarlierFromFile()
+    {
+        if (_pager is null || _parser is null || _session is null)
+        {
+            return false;
+        }
+        while (_pager.HasEarlier)
+        {
+            TranscriptPage page;
+            try
+            {
+                page = _pager.ReadEarlier();
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            // 先喂更早的一页，再喂紧随其后的已读行，让更早那页里工具调用的结果状态回填；只取更早那页产生的条目
+            var parser = new TranscriptParser(_session.Tool);
+            parser.Feed(page.Lines);
+            var count = parser.Items.Count;
+            parser.Feed(page.Following);
+            if (count == 0)
+            {
+                continue;
+            }
+            var oldCount = _blocks.Count;
+            _olderItems.InsertRange(0, parser.Items.Take(count));
+            _blocks = TimelineBlocks.Build(AllItems());
+            var added = _blocks.Count - oldCount;
+            if (added <= 0)
+            {
+                continue;
+            }
+            // 已渲染的块整体后移 added 个位置；交界处若合并成新块，让下次轮询按块替换
+            _windowStart += added;
+            _lastInteractive = null;
+            return true;
+        }
+        return false;
+    }
+
     private TranscriptItem? PendingQuestion() => PendingQuestion(_blocks);
 
     /// <summary>最新一条还没回答的询问（只认最后一张询问卡片）。</summary>
@@ -422,23 +500,9 @@ public sealed partial class ChatPage : Page
         switch (block.Kind)
         {
             case TimelineBlockKind.User:
-            {
-                var item = block.First;
-                var bubble = new Border
-                {
-                    Style = Ui.Style("UserBubbleStyle"),
-                    MaxWidth = 680,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Child = MarkdownView.Render(item.Text, onAccent: true),
-                };
-                return Message(block, bubble, item, HorizontalAlignment.Right);
-            }
+                return FoldableMessage(block, block.First, user: true);
             case TimelineBlockKind.Reply:
-            {
-                var item = block.First;
-                var card = new Border { Style = Ui.Style("ReplyCardStyle"), Child = MarkdownView.Render(item.Text) };
-                return Message(block, card, item, HorizontalAlignment.Left);
-            }
+                return FoldableMessage(block, block.First, user: false);
             case TimelineBlockKind.Question:
             {
                 var item = block.First;
@@ -454,11 +518,75 @@ public sealed partial class ChatPage : Page
         }
     }
 
-    /// <summary>消息块：正文 + 图片缩略图 + 悬停显示的时间与复制。</summary>
-    private BlockView Message(TimelineBlock block, FrameworkElement body, TranscriptItem item, HorizontalAlignment align)
+    /// <summary>
+    /// 消息正文：超过 1400 字或 24 行默认折叠成预览，下方「展开全部 / 收起」（状态按块记，轮询不重置）；
+    /// 提到的本机 .md 文档出快捷芯片，点开在海印里阅读。
+    /// </summary>
+    private BlockView FoldableMessage(TimelineBlock block, TranscriptItem item, bool user)
+    {
+        var fold = MarkdownFold.Message(item.Text);
+        var key = $"{block.Kind}|{item.Timestamp:O}|{item.Text.Length}|{item.Text.GetHashCode(StringComparison.Ordinal)}";
+        var container = user
+            ? new Border { Style = Ui.Style("UserBubbleStyle"), MaxWidth = 680, HorizontalAlignment = HorizontalAlignment.Right }
+            : new Border { Style = Ui.Style("ReplyCardStyle") };
+        var extras = new List<FrameworkElement>();
+        HyperlinkButton? toggle = null;
+        void Render()
+        {
+            var expanded = !fold.Folded || _expandedMessages.Contains(key);
+            container.Child = MarkdownView.Render(expanded ? item.Text : fold.Preview, onAccent: user);
+            if (toggle is not null)
+            {
+                toggle.Content = expanded
+                    ? "收起"
+                    : string.Format(CultureInfo.CurrentCulture, "展开全部（共 {0} 字 / {1} 行）", fold.Chars, fold.Lines);
+            }
+        }
+        if (fold.Folded)
+        {
+            toggle = new HyperlinkButton
+            {
+                Padding = new Thickness(4, 2, 4, 2),
+                FontSize = 12.5,
+                HorizontalAlignment = user ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            };
+            toggle.Click += (_, _) =>
+            {
+                if (!_expandedMessages.Remove(key))
+                {
+                    _expandedMessages.Add(key);
+                }
+                Render();
+            };
+            extras.Add(toggle);
+        }
+        Render();
+
+        var docs = Attachments.ExtractMarkdownPaths(item.Text, _session?.Cwd);
+        if (docs.Count > 0)
+        {
+            var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = user ? HorizontalAlignment.Right : HorizontalAlignment.Left };
+            foreach (var doc in docs.Take(6))
+            {
+                var chip = Ui.SubtleButton("\uE8A5", Path.GetFileName(doc), "在海印里阅读 " + doc, async (_, _) => await MarkdownPreview.ShowAsync(XamlRoot, ActualTheme, doc));
+                chip.Style = Ui.Style("AttachmentChipButtonStyle");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, "阅读 " + Path.GetFileName(doc));
+                chips.Children.Add(chip);
+            }
+            extras.Add(chips);
+        }
+        return Message(block, container, item, user ? HorizontalAlignment.Right : HorizontalAlignment.Left, extras);
+    }
+
+    /// <summary>消息块：正文 + 折叠开关 / 文档芯片 + 图片缩略图 + 悬停显示的时间与复制。</summary>
+    private BlockView Message(TimelineBlock block, FrameworkElement body, TranscriptItem item, HorizontalAlignment align, IReadOnlyList<FrameworkElement> extras)
     {
         var stack = new StackPanel { Spacing = 4, HorizontalAlignment = align == HorizontalAlignment.Right ? HorizontalAlignment.Right : HorizontalAlignment.Stretch };
         stack.Children.Add(body);
+        foreach (var extra in extras)
+        {
+            stack.Children.Add(extra);
+        }
         if (Thumbnails(item.Text, align) is { } thumbs)
         {
             stack.Children.Add(thumbs);

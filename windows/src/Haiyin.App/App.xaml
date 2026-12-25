@@ -190,6 +190,15 @@
                 <Setter Property="CornerRadius" Value="6" />
                 <Setter Property="Padding" Value="6,4,2,4" />
             </Style>
+            <!-- 对话里的文档芯片（.md 应用内阅读） -->
+            <Style x:Key="AttachmentChipButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="8,3" />
+                <Setter Property="MinHeight" Value="0" />
+            </Style>
             <Style x:Key="SubtleButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />
