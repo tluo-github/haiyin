@@ -1,0 +1,79 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>$(HaiyinTargetFramework)</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>Haiyin.App</RootNamespace>
+    <AssemblyName>Haiyin</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\haiyin.ico</ApplicationIcon>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- 非打包桌面应用，Windows App SDK 运行时随 App 自带，用户无需另装 -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- 只为编译顺序引用自带运行时的 haiyin.exe，不加载其程序集 -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+
+  <!-- 未指定平台（如直接 dotnet build 解决方案）时按 x64 构建 -->
+  <PropertyGroup>
+    <HaiyinArch Condition="'$(Platform)' == 'ARM64'">arm64</HaiyinArch>
+    <HaiyinArch Condition="'$(HaiyinArch)' == ''">x64</HaiyinArch>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$(HaiyinArch)</RuntimeIdentifier>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Haiyin.Core\Haiyin.Core.csproj" />
+    <!-- haiyin.exe 随 App 一起打包到 cli\，启动时部署到 %USERPROFILE%\.haiyin\bin\ 供 hooks 调用 -->
+  </ItemGroup>
+
+  <!--
+    CLI 自带运行时，架构跟随 App。x64 用 CLI 默认的 win-x64，不额外传全局属性，
+    免得编译解决方案时同一个 CLI 被当成两个实例并行编译、抢同一个输出文件。
+  -->
+  <ItemGroup Condition="'$(HaiyinArch)' == 'x64'">
+    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" Private="false" SetPlatform="Platform=AnyCPU" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(HaiyinArch)' != 'x64'">
+    <ProjectReference Include="..\Haiyin.Cli\Haiyin.Cli.csproj" ReferenceOutputAssembly="false" Private="false" SetPlatform="Platform=AnyCPU"
+                      AdditionalProperties="RuntimeIdentifier=win-$(HaiyinArch)" />
+  </ItemGroup>
+
+  <!--
+    守卫：引用 Exe 项目时 SDK 默认会把被引用程序的 runtimeconfig / deps.json 复制过来，
+    而 haiyin.runtimeconfig.json 与 Haiyin.runtimeconfig.json 在 Windows 上同名，会覆盖 App 自己的配置，
+    导致 App 启动报「hostpolicy.dll not found」。引用已加 Private="false" 阻止复制，这里再兜底检查一次。
+  -->
+  <Target Name="CheckAppRuntimeConfig" AfterTargets="Build" Condition="Exists('$(ProjectRuntimeConfigFilePath)')">
+    <ReadLinesFromFile File="$(ProjectRuntimeConfigFilePath)">
+      <Output TaskParameter="Lines" ItemName="_HaiyinRuntimeConfigLines" />
+    </ReadLinesFromFile>
+    <Error Condition="'$(SelfContained)' != 'true' and $([System.String]::Copy('@(_HaiyinRuntimeConfigLines)').Contains('includedFrameworks'))"
+           Text="App 的 runtimeconfig 被替换成了自带运行时程序（haiyin.exe）的配置，App 会启动失败：$(ProjectRuntimeConfigFilePath)" />
+  </Target>
+
+  <Target Name="CopyHaiyinCli" AfterTargets="Build">
+    <PropertyGroup>
+      <HaiyinCliOut>$(MSBuildThisFileDirectory)..\Haiyin.Cli\bin\$(Configuration)\$(HaiyinTargetFramework)\win-$(HaiyinArch)\</HaiyinCliOut>
+    </PropertyGroup>
+    <ItemGroup>
+      <HaiyinCliFiles Include="$(HaiyinCliOut)**\*" />
+    </ItemGroup>
+    <Error Condition="'@(HaiyinCliFiles)' == ''" Text="没有找到 haiyin.exe 编译产物：$(HaiyinCliOut)" />
+    <Copy SourceFiles="@(HaiyinCliFiles)" DestinationFiles="@(HaiyinCliFiles->'$(OutDir)cli\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

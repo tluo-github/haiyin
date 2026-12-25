@@ -1,0 +1,86 @@
+namespace Haiyin.Core.Storage;
+
+/// <summary>版本化迁移：只追加新版本，已发布的版本永不修改。</summary>
+internal static class HaiyinSchema
+{
+    public sealed record Migration(int Version, string Sql);
+
+    public static readonly IReadOnlyList<Migration> Migrations =
+    [
+        new(1, """
+            CREATE TABLE workspaces (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              path TEXT NOT NULL,
+              icon TEXT,
+              color TEXT,
+              note TEXT,
+              sort_order INTEGER NOT NULL DEFAULT 0,
+              hidden INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX idx_workspaces_path ON workspaces(path COLLATE NOCASE);
+
+            CREATE TABLE sessions (
+              id TEXT PRIMARY KEY,
+              title TEXT NOT NULL DEFAULT '',
+              tool TEXT NOT NULL CHECK (tool IN ('claude', 'agy')),
+              workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+              cwd TEXT NOT NULL,
+              cli_session_id TEXT,
+              transcript_path TEXT,
+              status TEXT NOT NULL DEFAULT 'offline',
+              wechat_chat_name TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_sessions_workspace ON sessions(workspace_id);
+            CREATE INDEX idx_sessions_updated ON sessions(updated_at);
+
+            CREATE TABLE skills (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              path TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              enabled INTEGER NOT NULL DEFAULT 1,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE wechat_memories (
+              chat_name TEXT PRIMARY KEY,
+              skill_id TEXT REFERENCES skills(id) ON DELETE SET NULL,
+              session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+              last_file_offset INTEGER NOT NULL DEFAULT 0,
+              last_files_json TEXT NOT NULL DEFAULT '[]',
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE session_daily_tokens (
+              session_file TEXT NOT NULL,
+              day TEXT NOT NULL,
+              project TEXT NOT NULL DEFAULT '',
+              model TEXT NOT NULL DEFAULT '',
+              source TEXT NOT NULL,
+              tokens_in INTEGER NOT NULL DEFAULT 0,
+              tokens_out INTEGER NOT NULL DEFAULT 0,
+              tokens_cache_read INTEGER NOT NULL DEFAULT 0,
+              tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+              requests INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL,
+              PRIMARY KEY (session_file, day, model)
+            );
+            CREATE INDEX idx_session_daily_tokens_day ON session_daily_tokens(day);
+
+            CREATE TABLE settings (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            );
+            """),
+        // v2：微信流增量改按「已交付消息条数」切片（md 前部的 front matter / 红包金额会变，字节偏移不可靠）。
+        new(2, """
+            ALTER TABLE wechat_memories ADD COLUMN last_message_count INTEGER;
+            """),
+    ];
+
+    public static int LatestVersion => Migrations[^1].Version;
+}

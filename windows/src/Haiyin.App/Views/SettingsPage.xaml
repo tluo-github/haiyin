@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Haiyin.App.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="Transparent">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="14" Padding="32,24,32,32" MaxWidth="720" HorizontalAlignment="Left">
+            <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}" />
+
+            <TextBlock Text="权限与工具" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Claude Code / agy" />
+                        <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="检测、一键安装、官方登录，接入或移除状态 hooks。" />
+                    </StackPanel>
+                    <Button Grid.Column="1" VerticalAlignment="Center" Content="打开" Click="OnOpenToolsClick" />
+                </Grid>
+            </Border>
+
+            <TextBlock Text="总持账号" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,14">
+                <StackPanel Spacing="12">
+                    <!-- 未登录 -->
+                    <Grid x:Name="SignedOutPanel" ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="未登录" />
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="登录后与知量共用总持账号，并同步每日 Token 用量统计（只传项目短名，不传本机路径和聊天内容）。不登录时海印完全离线运行。" />
+                        </StackPanel>
+                        <Button x:Name="LoginButton" Grid.Column="1" Style="{StaticResource AccentButtonStyle}"
+                                VerticalAlignment="Center" Content="登录总持账号" Click="OnLoginClick" />
+                    </Grid>
+
+                    <!-- 登录中 -->
+                    <Grid x:Name="LoggingInPanel" ColumnSpacing="12" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ProgressRing IsActive="True" Width="20" Height="20" />
+                        <TextBlock Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
+                                   Text="正在浏览器中登录，完成后会自动回到海印…" />
+                        <Button Grid.Column="2" Content="取消" Click="OnCancelLoginClick" />
+                    </Grid>
+
+                    <!-- 已登录 -->
+                    <StackPanel x:Name="SignedInPanel" Spacing="12" Visibility="Collapsed">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <PersonPicture x:Name="AccountPicture" Width="40" Height="40" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock x:Name="AccountNameText" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="AccountEmailText" Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsTextSelectionEnabled="True" />
+                            </StackPanel>
+                            <Button Grid.Column="2" VerticalAlignment="Center" Content="退出登录" Click="OnLogoutClick" />
+                        </Grid>
+                        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                        <Grid ColumnSpacing="16" RowSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="本机设备" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="DeviceNameText" Grid.Column="1" />
+                            <TextBlock Grid.Row="1" Text="服务地址" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="ServerText" Grid.Row="1" Grid.Column="1" IsTextSelectionEnabled="True" />
+                            <TextBlock Grid.Row="2" Text="最近同步" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="LastSyncText" Grid.Row="2" Grid.Column="1" />
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Button x:Name="SyncButton" Click="OnSyncClick">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE895;" FontSize="14" />
+                                    <TextBlock Text="立即同步 Token" />
+                                </StackPanel>
+                            </Button>
+                            <ProgressRing x:Name="SyncProgress" IsActive="False" Width="18" Height="18" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 状态提示：普通 / 出错各一行，颜色走主题资源 -->
+                    <TextBlock x:Name="AccountStatusText" TextWrapping="Wrap" Visibility="Collapsed"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock x:Name="AccountErrorText" TextWrapping="Wrap" Visibility="Collapsed"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+
+                    <Expander Header="高级：服务地址" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="BaseUrlBox" PlaceholderText="https://app.quotlet.com" />
+                                <Button x:Name="SaveBaseUrlButton" Grid.Column="1" Content="保存" Click="OnSaveBaseUrlClick" />
+                            </Grid>
+                            <TextBlock x:Name="BaseUrlHint" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                       Text="默认连接总持线上服务。只在本机联调时改成 http://127.0.0.1:端口；留空恢复默认。" />
+                            <TextBlock x:Name="BaseUrlError" TextWrapping="Wrap" Visibility="Collapsed"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="外观" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <RadioButtons x:Name="AppearanceButtons" Header="主题" SelectionChanged="OnAppearanceChanged">
+                    <x:String>跟随系统</x:String>
+                    <x:String>浅色</x:String>
+                    <x:String>暗夜</x:String>
+                </RadioButtons>
+            </Border>
+
+            <TextBlock Text="数据" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="本机数据目录" />
+                        <TextBlock x:Name="DataDirText" IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="打开" VerticalAlignment="Center" Click="OnOpenDataDirClick" />
+                </Grid>
+            </Border>
+
+            <TextBlock Text="关于" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="海印" />
+                        <TextBlock x:Name="VersionText" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="关于海印" VerticalAlignment="Center" Click="OnAboutClick" />
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

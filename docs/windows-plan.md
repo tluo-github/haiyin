@@ -27,7 +27,7 @@
 ## 2. 总体架构与技术栈
 
 - **仓库布局**：同仓子目录 `windows/`（Mac 端 `Package.swift` 显式指向 `Sources/` 与 `Tests/`，两端代码零干扰；在 Windows 11 上只需 `git clone https://github.com/tluo-github/haiyin.git` 即可拿齐文档、契约、任务单与源码）。
-- **语言与框架**：C# / .NET 9 + **WinUI 3（Windows App SDK 1.6+）**（原生 Mica 材质、浅色/暗夜双主题、高 DPI、系统托盘）。
+- **语言与框架**：C# / .NET 10 + **WinUI 3（Windows App SDK 2.7+）**（原生 Mica 材质、浅色/暗夜双主题、高 DPI、系统托盘）。
 - **本地存储**：`Microsoft.Data.Sqlite`（SQLite WAL 模式，数据目录 `%USERPROFILE%\.haiyin\`，凭据用 Windows DPAPI 加密）。
 - **系统调用**：Win32 P/Invoke（ConPTY `CreatePseudoConsole`、Job Object 防孤儿进程、Named Pipe 单实例收件）。
 - **分发**：Self-Contained + Inno Setup 安装包（按需加 GitHub Releases 检查更新）。
@@ -65,7 +65,7 @@
 
 | 编号 | 阶段 | 内容 |
 |---|---|---|
-| **W01** | 底座 | WinUI 3 + .NET 9 工程骨架、`Haiyin.Cli` 入口、Mica 双主题三栏壳与 SQLite WAL 底座 |
+| **W01** | 底座 | WinUI 3 + .NET 10 工程骨架、`Haiyin.Cli` 入口、Mica 双主题三栏壳与 SQLite WAL 底座 |
 | **W02** | 账号互通 | 总持 Windows PKCE 回环登录（`haiyin:` 前缀防同机与知量互踢）、DPAPI 存令牌、`/api/me` 与 `PUT /api/ingest/daily` 同步 |
 | **W03** | 核心引擎 | 一键安装/登录引导页 + `# haiyin-hook` 自动接入 + Win32 ConPTY 无黑框托管 Claude Code / agy + 本机 JSONL 会话读取 |
 | **W04** | 对话体验 | Markdown/表格/代码块/截图粘贴渲染、拖入本地文件与文件夹送路径给 CLI、`ask_question` / `AskUserQuestion` 询问卡片点选作答 |
@@ -80,3 +80,4 @@
 2. **小白体验**：用一键安装/登录向导 + Win32 ConPTY 无黑框托管把命令行隐藏在后台，全程图形化交互。
 3. **总持分工**：知量与海印共用总持账号，负责跨端登录互通与 `PUT /api/ingest/daily` 每日 Token 统计同步（线上接口已现成支持 `windows`，无需改后端即可开干）。
 4. **启动入口**：见 `windows/AGENTS.md`、`windows/TODO.md` 及 `windows/tasks/W01.md`～`W06.md`。
+5. **改用 .NET 10（LTS）**：.NET 9 已于 2026-11 停止支持，Windows 版统一用 `net10.0-windows10.0.19041.0`；Windows App SDK 随 App 自带（`WindowsAppSDKSelfContained`），用户无需另装运行时。
