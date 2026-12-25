@@ -6,6 +6,8 @@ private func darwinFork() -> pid_t
 
 /// macOS `<sys/ttycom.h>` 中 `TIOCSCTTY = _IO('t', 97)`
 private let tiocscttyRequest: UInt = 0x2000_7461
+/// macOS `<sys/ttycom.h>` 中 `TIOCSWINSZ = _IOW('t', 103, struct winsize)`
+private let tiocswinszRequest: UInt = 0x8008_7467
 
 /// 单个原生 POSIX PTY 会话：
 /// - 通过 `openpty` 分配伪终端（默认 120×36），子进程以独立会话组（`setsid` + `TIOCSCTTY`）启动，
@@ -16,6 +18,12 @@ public final class PtySession: @unchecked Sendable {
   public static let defaultColumns: UInt16 = 120
   public static let defaultRows: UInt16 = 36
   public static let ringBufferCapacity: Int = 32 * 1024
+  public static let rawRingBufferCapacity: Int = 128 * 1024
+
+  private struct AttachSubscriber {
+    let onData: (Data) -> Void
+    let onClose: ((Int32?) -> Void)?
+  }
 
   public let sessionId: String
   public let pid: Int32
@@ -34,6 +42,8 @@ public final class PtySession: @unchecked Sendable {
   private var _title: String
   private var _exitStatus: Int32?
   private var outputBytes: [UInt8] = []
+  private var rawOutputRing: [UInt8] = []
+  private var attachSubscribers: [UUID: AttachSubscriber] = [:]
   private var ansiRemainder: String = ""
   private var exitCallbackFired = false
   private var onExit: ((String) -> Void)?
@@ -255,6 +265,76 @@ public final class PtySession: @unchecked Sendable {
     }
   }
 
+  /// 读取 128KB 原始字节环形缓冲的快照（含全部 ANSI/OSC 控制序列，供 attach 恢复屏幕上下文）
+  public func recentRawOutput(maxBytes: Int = PtySession.rawRingBufferCapacity) -> Data {
+    let limit = max(0, min(maxBytes, Self.rawRingBufferCapacity))
+    return stateLock.withLock {
+      guard limit > 0, !rawOutputRing.isEmpty else { return Data() }
+      if rawOutputRing.count <= limit {
+        return Data(rawOutputRing)
+      }
+      return Data(rawOutputRing[(rawOutputRing.count - limit)...])
+    }
+  }
+
+  /// 注册实时附着订阅者：返回订阅 ID 与当前 128KB 原始字节快照；
+  /// 会话自然退出或被 `stop()` 时通过 `onClose` 通知所有订阅者关闭连接。
+  public func addAttachSubscriber(
+    _ handler: @escaping (Data) -> Void,
+    onClose: ((Int32?) -> Void)? = nil
+  ) -> (id: UUID, snapshot: Data) {
+    let id = UUID()
+    let (snapshot, alreadyExited, exitCode): (Data, Bool, Int32?) = stateLock.withLock {
+      let snap = Data(rawOutputRing)
+      if _alive {
+        attachSubscribers[id] = AttachSubscriber(onData: handler, onClose: onClose)
+        return (snap, false, nil)
+      }
+      return (snap, true, _exitStatus)
+    }
+    if alreadyExited {
+      onClose?(exitCode)
+    }
+    return (id: id, snapshot: snapshot)
+  }
+
+  /// 移除实时附着订阅者（只断开订阅，绝不影响后台 PTY 会话运行）
+  public func removeAttachSubscriber(_ id: UUID) {
+    stateLock.withLock {
+      _ = attachSubscribers.removeValue(forKey: id)
+    }
+  }
+
+  /// 原样透传原始字节到 PTY master（供键盘输入、Esc、Ctrl+C、方向键、中文输入等透传）
+  public func writeRaw(_ data: Data) throws {
+    guard !data.isEmpty else { return }
+    try writeLock.withLock {
+      try writeAllLocked(data)
+    }
+  }
+
+  /// 同步调整 PTY 窗口尺寸并向子进程组发送 `SIGWINCH`，触发底层 TUI 立即按新尺寸重绘整屏
+  public func resize(columns: UInt16, rows: UInt16) throws {
+    guard columns > 0, rows > 0 else { return }
+    var ws = winsize(ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0)
+    let ioctlResult: (alive: Bool, rc: Int32, err: Int32) = stateLock.withLock {
+      guard _alive, masterFd >= 0 else {
+        return (false, -1, 0)
+      }
+      let rc = ioctl(masterFd, tiocswinszRequest, &ws)
+      return (true, rc, rc == 0 ? 0 : errno)
+    }
+    guard ioctlResult.alive else {
+      throw HaiyinError.targetOffline(name: sessionId)
+    }
+    guard ioctlResult.rc == 0 else {
+      throw HaiyinError.itermError(
+        "设置 PTY 窗口尺寸失败（\(columns)x\(rows)，errno \(ioctlResult.err)：\(String(cString: strerror(ioctlResult.err)))）"
+      )
+    }
+    _ = kill(-pgid, SIGWINCH)
+  }
+
   /// 投递单行文本并按字数延迟后回车（换行符压平为空格）
   public func sendLine(_ text: String) throws {
     let singleLine = text
@@ -303,6 +383,10 @@ public final class PtySession: @unchecked Sendable {
   /// 停止会话：向整组发 `SIGTERM`，等待 `graceSeconds`（默认 2 秒）后仍存活则补发 `SIGKILL`，彻底回收进程树。
   public func stop(graceSeconds: TimeInterval = 2.0) {
     if !isAlive {
+      let remainingClosers = drainSubscribersForExit()
+      for onClose in remainingClosers.closers {
+        onClose(remainingClosers.status)
+      }
       closeMasterIfOpen()
       return
     }
@@ -316,6 +400,10 @@ public final class PtySession: @unchecked Sendable {
     // 唤醒可能已收到退出信号的后续等待者（幂等）
     if !isAlive {
       exitSemaphore.signal()
+    }
+    let remainingClosers = drainSubscribersForExit()
+    for onClose in remainingClosers.closers {
+      onClose(remainingClosers.status)
     }
     closeMasterIfOpen()
   }
@@ -358,8 +446,14 @@ public final class PtySession: @unchecked Sendable {
         let n = read(fd, &buf, buf.count)
         if n > 0 {
           guard let self else { break }
-          let chunk = String(decoding: buf[0..<n], as: UTF8.self)
-          self.appendOutputChunk(chunk)
+          let rawSlice = buf[0..<n]
+          let rawData = Data(rawSlice)
+          let chunk = String(decoding: rawSlice, as: UTF8.self)
+          // 先在锁内写环形缓冲并拷贝订阅者列表，释放 stateLock 后再广播，避免持锁外部写入死锁
+          let subscribers = self.appendOutputAndCollectSubscribers(rawSlice: rawSlice, textChunk: chunk)
+          for notify in subscribers {
+            notify(rawData)
+          }
         } else if n < 0 && errno == EINTR {
           continue
         } else {
@@ -388,18 +482,26 @@ public final class PtySession: @unchecked Sendable {
       guard let self else { return }
       // 短等 drain 线程排空残余 PTY 缓冲，避免短命命令最后几行输出丢失
       _ = self.drainDoneSemaphore.wait(timeout: .now() + 0.2)
-      let callback: ((String) -> Void)? = self.stateLock.withLock {
+      let (callback, closeCallbacks): (((String) -> Void)?, [(Int32?) -> Void]) = self.stateLock.withLock {
         self._alive = false
         self._exitStatus = status
         if self.masterFd >= 0 {
           close(self.masterFd)
           self.masterFd = -1
         }
+        let closers = self.attachSubscribers.values.compactMap(\.onClose)
+        self.attachSubscribers.removeAll()
+        let exitCb: ((String) -> Void)?
         if !self.exitCallbackFired {
           self.exitCallbackFired = true
-          return self.onExit
+          exitCb = self.onExit
+        } else {
+          exitCb = nil
         }
-        return nil
+        return (exitCb, closers)
+      }
+      for onClose in closeCallbacks {
+        onClose(status)
       }
       self.exitSemaphore.signal()
       callback?(sid)
@@ -407,6 +509,14 @@ public final class PtySession: @unchecked Sendable {
     thread.name = "haiyin.pty.wait.\(sessionId)"
     thread.qualityOfService = .utility
     thread.start()
+  }
+
+  private func drainSubscribersForExit() -> (closers: [(Int32?) -> Void], status: Int32?) {
+    stateLock.withLock {
+      let closers = attachSubscribers.values.compactMap(\.onClose)
+      attachSubscribers.removeAll()
+      return (closers, _exitStatus)
+    }
   }
 
   private func flushOutputRemainder() {
@@ -426,20 +536,34 @@ public final class PtySession: @unchecked Sendable {
     }
   }
 
-  private func appendOutputChunk(_ chunk: String) {
+  private func appendOutputAndCollectSubscribers(
+    rawSlice: ArraySlice<UInt8>,
+    textChunk: String
+  ) -> [(Data) -> Void] {
     stateLock.withLock {
-      let combined = ansiRemainder + chunk
+      // 1. 追加原始字节到 128KB 环形缓冲（保留全部 ANSI/OSC 控制序列）
+      rawOutputRing.append(contentsOf: rawSlice)
+      if rawOutputRing.count > Self.rawRingBufferCapacity {
+        rawOutputRing.removeFirst(rawOutputRing.count - Self.rawRingBufferCapacity)
+      }
+
+      // 2. 剥离 ANSI/OSC 追加到 32KB 纯文本环形缓冲（供 tail 排错）
+      let combined = ansiRemainder + textChunk
       let parsed = PtyHostProtocol.stripANSIWithRemainder(combined)
       ansiRemainder = parsed.remainder
-      guard !parsed.cleaned.isEmpty else { return }
-      outputBytes.append(contentsOf: parsed.cleaned.utf8)
-      if outputBytes.count > Self.ringBufferCapacity {
-        var drop = outputBytes.count - Self.ringBufferCapacity
-        while drop < outputBytes.count && (outputBytes[drop] & 0xC0) == 0x80 {
-          drop += 1
+      if !parsed.cleaned.isEmpty {
+        outputBytes.append(contentsOf: parsed.cleaned.utf8)
+        if outputBytes.count > Self.ringBufferCapacity {
+          var drop = outputBytes.count - Self.ringBufferCapacity
+          while drop < outputBytes.count && (outputBytes[drop] & 0xC0) == 0x80 {
+            drop += 1
+          }
+          outputBytes.removeFirst(drop)
         }
-        outputBytes.removeFirst(drop)
       }
+
+      // 3. 拷贝订阅者闭包，释放锁后再回调
+      return attachSubscribers.values.map(\.onData)
     }
   }
 

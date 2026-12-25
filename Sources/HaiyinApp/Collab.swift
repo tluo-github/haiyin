@@ -1067,8 +1067,6 @@ enum CollabTab: String, CaseIterable, Identifiable {
   var pendingSessionClose: PendingSessionClose?
   /// 关闭在线会话失败时的错误提示（由弹窗展示）
   var closeSessionError: String?
-  /// 切到外部终端接管后的轻提示（按 row.id 保存，该会话重新变为在线时自动清空）
-  var terminalHandoffNotices: [String: String] = [:]
   /// 仅用于隔离截图预览（需同时存在 HAIYIN_PREVIEW_CMD_FILE 环境变量），日常运行恒为 false
   var previewDemoError = false
   var previewDemoUnhooked = false
@@ -1100,11 +1098,6 @@ enum CollabTab: String, CaseIterable, Identifiable {
     rowIndexById = byId
     rowIndexByTitle = byTitle
     rowIndexByLowerKey = byLower
-    if !terminalHandoffNotices.isEmpty {
-      for r in next where r.state != .missing {
-        terminalHandoffNotices.removeValue(forKey: r.id)
-      }
-    }
     rowsRevision += 1
     let chatSig = next.map {
       ChatRowSignature(
@@ -1774,11 +1767,6 @@ enum CollabTab: String, CaseIterable, Identifiable {
       )
     }.value
 
-    terminalHandoffNotices.removeValue(forKey: row.id)
-    if let boundId = bound?.id {
-      terminalHandoffNotices.removeValue(forKey: boundId)
-    }
-
     while isRefreshing {
       try? await Task.sleep(for: .milliseconds(80))
     }
@@ -1867,64 +1855,19 @@ enum CollabTab: String, CaseIterable, Identifiable {
     return nil
   }
 
-  /// 将在线会话切到外部可见终端接管：
-  /// - 后台 PTY 会话先停止原后台进程避免冲突，刷新状态后再在外部终端（优先 iTerm2，否则 Terminal.app）打开，并返回轻提示文案；
+  /// 在外部可见终端中无损打开在线会话：
+  /// - 后台 PTY 会话直接通过 `haiyin host attach` 实时附着（不停止后台进程、不中断当前对话）；
   /// - 非 PTY（手动 iTerm2 会话）直接切到对应分屏。
   @MainActor
+  @discardableResult
   func handoffToExternalTerminal(_ row: AgentRow) async -> String? {
     guard let sid = row.paneSessionId, !sid.isEmpty else { return nil }
     guard row.isHostedPty else {
       Terminal.focus(session: sid)
       return nil
     }
-
-    let expanded = Paths.expand(row.path)
-    let acc = launchAccount(for: row)
-    let resumeCmd: String
-    if let s = row.session, !row.isCodexWorker {
-      resumeCmd = s.resumeCommand(account: acc, directory: expanded)
-      Clix.prepareWorkspaceTrustBeforeLaunch(tool: s.tool, account: acc, directory: expanded)
-    } else if row.isCodexWorker {
-      resumeCmd = Clix.launchPlan(
-        tool: "codex",
-        account: acc,
-        role: .worker,
-        preset: nil,
-        extraPrompt: nil,
-        useDefaultRulesWhenNoPreset: true,
-        directory: expanded
-      ).command
-      Clix.prepareWorkspaceTrustBeforeLaunch(tool: "codex", account: acc, directory: expanded)
-    } else {
-      resumeCmd = ""
-    }
-
-    let wasSelected = (selected == row.id)
-    let closedSessionFile = row.session?.file
-
-    await Task.detached(priority: .userInitiated) {
-      try? PtyHostClient.stop(sessionId: sid)
-    }.value
-
-    while isRefreshing {
-      try? await Task.sleep(for: .milliseconds(80))
-    }
-    await refresh()
-
-    let notice = "已在终端打开，处理完关掉终端后，回到这里发消息会自动恢复后台会话"
-    var noticeTargetId = row.id
-    if !rows.contains(where: { $0.id == row.id }),
-       let file = closedSessionFile,
-       let offlineMatch = rows.first(where: { $0.session?.file == file }) {
-      noticeTargetId = offlineMatch.id
-      if wasSelected {
-        selected = offlineMatch.id
-      }
-    }
-    terminalHandoffNotices[noticeTargetId] = notice
-
-    Terminal.openInExternalTerminal(resumeCmd, in: expanded, title: row.title)
-    return notice
+    Terminal.attachInExternalTerminal(sessionId: sid, title: row.title, in: row.path)
+    return nil
   }
 
   nonisolated static func buildRows(_ d: CollabData, config: HaiyinConfig? = nil, roles: [RoleRecord]? = nil) -> [AgentRow] {

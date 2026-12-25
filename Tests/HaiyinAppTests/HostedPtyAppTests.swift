@@ -5,11 +5,29 @@ import XCTest
 
 final class HostedPtyAppTests: XCTestCase {
 
-  // MARK: - 1. 外部终端目标选择
+  // MARK: - 1. 外部终端目标选择与无损附着命令
 
   func testExternalTerminalTargetPrefersITermAndFallsBackToTerminalApp() {
     XCTAssertEqual(Terminal.externalTerminalTarget(itermInstalled: true), .iterm)
     XCTAssertEqual(Terminal.externalTerminalTarget(itermInstalled: false), .terminalApp)
+  }
+
+  func testTerminalAttachCommandQuotesBinaryAndSessionIdSafely() {
+    let basic = Terminal.attachCommand(
+      sessionId: "pty-a1b2c3d4",
+      binaryPath: "/Users/demo/.haiyin/bin/haiyin"
+    )
+    XCTAssertEqual(basic, "'/Users/demo/.haiyin/bin/haiyin' host attach 'pty-a1b2c3d4'")
+
+    // 含空格与单引号的路径与会话 ID 必须被 shq 安全转义，不能发生命令注入
+    let tricky = Terminal.attachCommand(
+      sessionId: "pty-id'$(rm -rf /)",
+      binaryPath: "/Applications/Haiyin App/Contents/MacOS/haiyin"
+    )
+    XCTAssertEqual(
+      tricky,
+      "'/Applications/Haiyin App/Contents/MacOS/haiyin' host attach 'pty-id'\\''$(rm -rf /)'"
+    )
   }
 
   // MARK: - 2. AgentRow.isHostedPty 判定

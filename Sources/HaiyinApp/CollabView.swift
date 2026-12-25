@@ -2172,7 +2172,6 @@ struct AgentDetail: View {
   @State private var imageViewer: ImageViewerRequest?
   @State private var modelViewer: ModelViewerRequest?
   @State private var confirmResume = false
-  @State private var confirmHandoff = false
   @State private var showingPtyOutput = false
   @State private var resumeError: String? = nil
   @State private var moreMenuHover = false
@@ -2247,11 +2246,6 @@ struct AgentDetail: View {
 
       ChatPreviewLayout(preview: preview, inspectorOpen: inspectorOpen && side == nil) {
         VStack(spacing: 0) {
-          if row.state == .missing,
-             let notice = collab.terminalHandoffNotices[row.id],
-             !notice.isEmpty {
-            terminalHandoffBanner(notice)
-          }
           ChatView(
             row: row,
             items: timeline?.items ?? [],
@@ -2436,16 +2430,6 @@ struct AgentDetail: View {
         ? "Codex 工人不走 resume，将新开一个 YOLO mode 会话并注入守则。"
         : "再恢复一次，会有两个进程用同一个会话。一般直接继续对话或点「在终端打开」就行。")
     }
-    .confirmationDialog("在终端打开「\(MemberLabel.text(row.title, project: row.project))」？", isPresented: $confirmHandoff) {
-      Button("停止后台并在终端打开", role: .destructive) {
-        Task { _ = await collab.handoffToExternalTerminal(row) }
-      }
-      Button("取消", role: .cancel) {}
-    } message: {
-      Text(row.state == .working
-        ? "当前会话正在运行，在终端打开会先停止后台会话并中断这一轮，再在外部终端中恢复。确认继续？"
-        : "当前会话正在等待处理，在终端打开会先停止后台会话，再在外部终端中恢复。确认继续？")
-    }
     .alert("恢复会话失败", isPresented: Binding(
       get: { resumeError != nil },
       set: { if !$0 { resumeError = nil } }
@@ -2453,37 +2437,6 @@ struct AgentDetail: View {
       Button("好", role: .cancel) { resumeError = nil }
     } message: {
       Text(resumeError ?? "")
-    }
-  }
-
-  /// 外部终端接管后的温和提示条（离线时显示在对话区上方，支持手动关闭）
-  private func terminalHandoffBanner(_ notice: String) -> some View {
-    HStack(spacing: 8) {
-      Image(systemName: "terminal")
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(Color.accentColor)
-      Text(notice)
-        .font(.system(size: 12))
-        .foregroundStyle(.secondary)
-        .lineLimit(2)
-      Spacer(minLength: 8)
-      Button {
-        collab.terminalHandoffNotices.removeValue(forKey: row.id)
-      } label: {
-        Image(systemName: "xmark")
-          .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(.secondary)
-          .frame(width: 20, height: 20)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .help("关闭提示")
-    }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 7)
-    .background(DS.subtleFill)
-    .overlay(alignment: .bottom) {
-      Rectangle().fill(DS.divider).frame(height: 1)
     }
   }
 
@@ -2566,7 +2519,7 @@ struct AgentDetail: View {
         Spacer(minLength: 6)
         HStack(spacing: 0) {
           HeaderIconButton(symbol: "person.text.rectangle", help: "看成员信息卡", action: side.showCard)
-          HeaderIconButton(symbol: "terminal", help: row.isHostedPty ? "在终端打开" : "去 iTerm（切到该分屏）", disabled: row.paneSessionId == nil) {
+          HeaderIconButton(symbol: "terminal", help: row.isHostedPty ? "在终端中实时查看与操作底层会话（关闭终端不结束后台会话）" : "去 iTerm（切到该分屏）", disabled: row.paneSessionId == nil) {
             triggerOpenInExternalTerminal()
           }
           HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "整页打开这个会话", action: side.openFull)
@@ -2760,7 +2713,7 @@ struct AgentDetail: View {
         .onHover { on in
           withAnimation(.easeOut(duration: 0.12)) { terminalBtnHover = on }
         }
-        .help("停止后台进程并在外部终端中接管此会话")
+        .help("在终端中实时查看与操作底层会话（关闭终端不结束后台会话）")
       }
 
       Menu {
@@ -2858,7 +2811,6 @@ struct AgentDetail: View {
       || modelViewer != nil
       || showingPtyOutput
       || confirmResume
-      || confirmHandoff
       || resumeError != nil
       || collab.pendingSessionClose != nil
       || collab.closeSessionError != nil
@@ -2963,18 +2915,14 @@ struct AgentDetail: View {
   }
 
   /// 顶栏 / 菜单 / 底栏共用的「在终端打开」入口：
-  /// 后台 PTY 若正处于 working 或 waiting，先弹确认框提醒会中断当前一轮；否则直接接管。
+  /// 后台 PTY 直接无损实时附着（不结束后台进程、不弹警告）；手动 iTerm2 会话直接聚焦对应分屏。
   private func triggerOpenInExternalTerminal() {
     guard let id = row.paneSessionId else { return }
     guard row.isHostedPty else {
       Terminal.focus(session: id)
       return
     }
-    if row.state == .working || row.state == .waiting {
-      confirmHandoff = true
-    } else {
-      Task { _ = await collab.handoffToExternalTerminal(row) }
-    }
+    Task { _ = await collab.handoffToExternalTerminal(row) }
   }
 
   private func resume() {

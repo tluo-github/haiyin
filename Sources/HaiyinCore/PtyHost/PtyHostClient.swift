@@ -4,6 +4,103 @@ import Foundation
 @_silgen_name("fork")
 private func darwinClientFork() -> pid_t
 
+/// `haiyin host attach` 连接与握手阶段的专用错误类型
+public enum PtyHostAttachError: Error, Equatable, LocalizedError {
+  case daemonNotRunning(String)
+  case unsupportedByDaemon
+  case sessionNotFound(String)
+  case protocolError(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case let .daemonNotRunning(path):
+      return "后台 PTY 守护进程未运行或无法连接（\(path)）"
+    case .unsupportedByDaemon:
+      return "当前后台托管服务为旧版，重启海印或新开会话后即可无损附着"
+    case let .sessionNotFound(sid):
+      return "找不到活跃的后台 PTY 会话：\(sid)"
+    case let .protocolError(msg):
+      return msg
+    }
+  }
+}
+
+/// 已升级为全双工二进制帧流的 `attach` 客户端连接（供 `haiyin host attach` 与单测直接驱动）。
+/// 关闭或脱附仅结束当前客户端连接，绝不停止后台 `PtySession`。
+public final class PtyAttachClient: @unchecked Sendable {
+  private let lock = NSLock()
+  private var _fd: Int32
+  public let sessionId: String
+  public let sessionInfo: PtySessionInfo?
+
+  init(fd: Int32, sessionId: String, sessionInfo: PtySessionInfo?) {
+    self._fd = fd
+    self.sessionId = sessionId
+    self.sessionInfo = sessionInfo
+  }
+
+  deinit {
+    close()
+  }
+
+  /// 当前底层 socket 文件描述符（供 `poll` 多路复用读取；已关闭时返回 -1）
+  public var fileDescriptor: Int32 {
+    lock.withLock { _fd }
+  }
+
+  /// 发送原始键盘输入字节帧（`0x01`）
+  public func sendData(_ data: Data) throws {
+    guard !data.isEmpty else { return }
+    try sendFrame(.data(data))
+  }
+
+  /// 发送窗口尺寸变更帧（`0x02`）
+  public func sendResize(columns: UInt16, rows: UInt16) throws {
+    guard columns > 0, rows > 0 else { return }
+    try sendFrame(.resize(columns: columns, rows: rows))
+  }
+
+  /// 发送主动脱附帧（`0x03`）并关闭客户端连接（不停止后台会话）
+  public func detach() {
+    let fd = lock.withLock { _fd }
+    if fd >= 0 {
+      _ = PtyAttachFrame.write(.detach(), to: fd)
+    }
+    close()
+  }
+
+  /// 发送任意帧
+  public func sendFrame(_ frame: PtyAttachFrame) throws {
+    let fd = lock.withLock { _fd }
+    guard fd >= 0 else {
+      throw PtyHostAttachError.protocolError("attach 连接已关闭")
+    }
+    guard PtyAttachFrame.write(frame, to: fd) else {
+      throw PtyHostAttachError.protocolError("向后台 PTY 守护进程写入帧失败（errno \(errno)）")
+    }
+  }
+
+  /// 阻塞读取下一帧；对端正常关闭返回 `nil`。
+  public func readFrame() throws -> PtyAttachFrame? {
+    let fd = lock.withLock { _fd }
+    guard fd >= 0 else { return nil }
+    return try PtyAttachFrame.read(from: fd)
+  }
+
+  /// 关闭底层连接（幂等；不停止后台会话）
+  public func close() {
+    let fdToClose: Int32 = lock.withLock {
+      let current = _fd
+      _fd = -1
+      return current
+    }
+    if fdToClose >= 0 {
+      _ = Darwin.shutdown(fdToClose, SHUT_RDWR)
+      Darwin.close(fdToClose)
+    }
+  }
+}
+
 /// 后台 PTY 托管守护进程同步客户端（供 `HaiyinCore`、`haiyin` CLI 与 `HaiyinApp` 共用）。
 /// - `ping` / `listIfRunning` / `shutdown` 绝不触发拉起守护进程。
 /// - 其余动作在守护进程未运行时按需静默以独立会话组（double-fork + `setsid`）拉起 `haiyin host daemon`，
@@ -157,6 +254,97 @@ public enum PtyHostClient {
     } catch TransportError.connectFailed {
       return false
     }
+  }
+
+  /// 无损附着到正在运行的后台 PTY 会话：握手成功后连接升级为全双工 `PtyAttachFrame` 帧流（绝不触发自启）。
+  public static func attach(
+    sessionId: String,
+    columns: UInt16? = nil,
+    rows: UInt16? = nil,
+    socketPath: String = HaiyinPaths.hostSocketFile,
+    timeout: TimeInterval = 10.0
+  ) throws -> PtyAttachClient {
+    let trimmedId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedId.isEmpty else {
+      throw HaiyinError.invalidArgument("请提供要附着的后台 PTY 会话 ID")
+    }
+    guard FileManager.default.fileExists(atPath: socketPath) else {
+      throw PtyHostAttachError.daemonNotRunning(socketPath)
+    }
+
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else {
+      throw PtyHostAttachError.protocolError("创建客户端 Socket 失败（errno \(errno)）")
+    }
+    var ownershipTransferred = false
+    defer {
+      if !ownershipTransferred {
+        close(fd)
+      }
+    }
+
+    _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+    var noSigPipe: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+    PtyHostServer.setSocketTimeout(fd: fd, seconds: timeout)
+
+    var addr = try PtyHostServer.makeUnixAddress(path: socketPath)
+    let rc = withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+        connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
+    }
+    guard rc == 0 else {
+      throw PtyHostAttachError.daemonNotRunning(socketPath)
+    }
+
+    let req = PtyHostRequest(
+      action: .attach,
+      sessionId: trimmedId,
+      columns: columns,
+      rows: rows
+    )
+    var payload = try JSONEncoder().encode(req)
+    payload.append(0x0A)
+    guard PtyHostServer.writeAll(payload, to: fd) else {
+      throw PtyHostAttachError.protocolError("发送 attach 握手请求失败（errno \(errno)）")
+    }
+
+    // 必须逐字节读到首个换行符，避免吞掉紧随其后的首帧 snapshot 二进制字节
+    guard let lineData = PtyHostServer.readLineExact(from: fd, maxBytes: 1024 * 1024) else {
+      throw PtyHostAttachError.protocolError("后台 PTY 守护进程未返回 attach 握手响应")
+    }
+    let resp: PtyHostResponse
+    do {
+      resp = try JSONDecoder().decode(PtyHostResponse.self, from: lineData)
+    } catch {
+      throw PtyHostAttachError.protocolError("解析 attach 握手响应失败：\(error.localizedDescription)")
+    }
+
+    guard resp.ok else {
+      if resp.notFound == true {
+        throw PtyHostAttachError.sessionNotFound(trimmedId)
+      }
+      if isLegacyUnsupportedAttachError(resp.error) {
+        throw PtyHostAttachError.unsupportedByDaemon
+      }
+      throw PtyHostAttachError.protocolError(resp.error ?? "attach 握手失败")
+    }
+
+    // 握手成功后取消接收超时，进入无限期全双工帧流模式
+    PtyHostServer.setSocketTimeouts(fd: fd, receiveSeconds: 0, sendSeconds: 10)
+    ownershipTransferred = true
+    return PtyAttachClient(fd: fd, sessionId: trimmedId, sessionInfo: resp.session)
+  }
+
+  /// 识别旧版守护进程不支持 `attach` 动作时返回的典型错误文案
+  public static func isLegacyUnsupportedAttachError(_ errorMessage: String?) -> Bool {
+    guard let msg = errorMessage, !msg.isEmpty else { return false }
+    let lower = msg.lowercased()
+    return msg.contains("请求 JSON 解析失败")
+      || lower.contains("attach")
+      || lower.contains("cannot initialize ptyhostaction")
+      || lower.contains("未知动作")
   }
 
   // MARK: - 按需静默自启守护进程

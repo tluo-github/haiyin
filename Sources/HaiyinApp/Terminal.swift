@@ -71,11 +71,40 @@ enum Terminal {
     }
   }
 
+  /// 拼装无损附着到后台 PTY 会话的 Shell 命令（使用 `shq` 单引号转义，纯函数便于单测）。
+  static func attachCommand(sessionId: String, binaryPath: String? = nil) -> String {
+    let bin = (binaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+      ?? PtyHostClient.resolveHaiyinExecutable()
+      ?? HaiyinPaths.haiyinCLIPath
+    return "\(shq(bin)) host attach \(shq(sessionId))"
+  }
+
+  /// 在外部终端（优先 iTerm2，未装退回 Terminal.app）中无损附着到活跃的后台 PTY 会话；
+  /// 关闭该终端标签或按 `Ctrl+]` 仅脱附视图，绝不结束后台会话。
+  static func attachInExternalTerminal(sessionId: String, title: String? = nil, in dir: String? = nil) {
+    let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    let resolvedDir: String
+    if let dir, !dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let expanded = Paths.expand(dir)
+      var isDir: ObjCBool = false
+      if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+        resolvedDir = expanded
+      } else {
+        resolvedDir = HaiyinPaths.home
+      }
+    } else {
+      resolvedDir = HaiyinPaths.home
+    }
+    let command = attachCommand(sessionId: trimmed)
+    openInExternalTerminal(command, in: resolvedDir, title: title)
+  }
+
   /// 在外部可见终端打开并激活会话：优先 iTerm2，未装则退回系统自带 Terminal.app。
   static func openInExternalTerminal(_ command: String, in dir: String, title: String? = nil) {
     switch externalTerminalTarget(itermInstalled: isITermInstalled()) {
     case .iterm:
-      run(command, in: dir)
+      run(command, in: dir, title: title)
     case .terminalApp:
       let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
       let cleanTitle = ITermBridge.normalizeTitle(title)
@@ -122,9 +151,10 @@ enum Terminal {
     }
   }
 
-  static func run(_ command: String, in dir: String) {
+  static func run(_ command: String, in dir: String, title: String? = nil) {
     let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let created = makeLaunchScript(command: cmd, dir: dir) else {
+    let cleanTitle = ITermBridge.normalizeTitle(title)
+    guard let created = makeLaunchScript(command: cmd, dir: dir, title: cleanTitle.isEmpty ? nil : cleanTitle) else {
       runViaWriteText(command: cmd, dir: dir)
       return
     }

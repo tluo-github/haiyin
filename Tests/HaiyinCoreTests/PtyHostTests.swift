@@ -273,6 +273,276 @@ final class PtyHostTests: XCTestCase {
     )
   }
 
+  // MARK: - 5. T225：PtyAttachFrame 二进制帧编解码往返与边界
+
+  func testAttachFrameRoundTripAndEdgeCases() throws {
+    // 5a. 空负载 data / detach / 无状态码 exit / 带状态码 exit / resize / 大负载（256KB）
+    let largePayload = Data((0..<(256 * 1024)).map { UInt8($0 & 0xFF) })
+    let frames: [PtyAttachFrame] = [
+      .data(Data()),
+      .data(Data("\u{1B}[32m你好，海印\u{1B}[0m\r\n".utf8)),
+      .data(largePayload),
+      .resize(columns: 160, rows: 48),
+      .detach(),
+      .exit(status: nil),
+      .exit(status: 0),
+      .exit(status: 256),
+    ]
+
+    var stream = Data()
+    for frame in frames {
+      stream.append(frame.encode())
+    }
+
+    var decoded: [PtyAttachFrame] = []
+    var cursor = stream
+    while let step = try PtyAttachFrame.decode(from: cursor) {
+      decoded.append(step.frame)
+      cursor.removeFirst(step.consumed)
+    }
+    XCTAssertTrue(cursor.isEmpty, "完整流解码后不应残留字节")
+    XCTAssertEqual(decoded, frames)
+    XCTAssertEqual(decoded[3].resizeDimensions?.columns, 160)
+    XCTAssertEqual(decoded[3].resizeDimensions?.rows, 48)
+    XCTAssertNil(decoded[5].exitStatus)
+    XCTAssertEqual(decoded[6].exitStatus, 0)
+    XCTAssertEqual(decoded[7].exitStatus, 256)
+
+    // 5b. 半包（字节不足）返回 nil
+    let encodedResize = PtyAttachFrame.resize(columns: 120, rows: 36).encode()
+    XCTAssertEqual(encodedResize.count, 9)
+    for prefixLen in 0..<encodedResize.count {
+      XCTAssertNil(try PtyAttachFrame.decode(from: encodedResize.prefix(prefixLen)))
+    }
+
+    // 5c. 未知帧类型抛 unknownFrameType
+    let badType = Data([0xFF, 0x00, 0x00, 0x00, 0x00])
+    XCTAssertThrowsError(try PtyAttachFrame.decode(from: badType)) { err in
+      XCTAssertEqual(err as? PtyAttachFrame.DecodeError, .unknownFrameType(0xFF))
+    }
+
+    // 5d. 超长负载抛 payloadTooLarge
+    let tooLarge = Data([0x01, 0x02, 0x00, 0x00, 0x00]) // 32MB > 16MB
+    XCTAssertThrowsError(try PtyAttachFrame.decode(from: tooLarge)) { err in
+      XCTAssertEqual(err as? PtyAttachFrame.DecodeError, .payloadTooLarge(0x0200_0000))
+    }
+
+    // 5e. pipe 端到端读写与正常 EOF 返回 nil
+    var fds: [Int32] = [-1, -1]
+    XCTAssertEqual(pipe(&fds), 0)
+    defer {
+      if fds[0] >= 0 { close(fds[0]) }
+      if fds[1] >= 0 { close(fds[1]) }
+    }
+    let sample = PtyAttachFrame.data(Data("PIPE_FRAME_OK".utf8))
+    XCTAssertTrue(PtyAttachFrame.write(sample, to: fds[1]))
+    XCTAssertTrue(PtyAttachFrame.write(.exit(status: 42), to: fds[1]))
+    close(fds[1])
+    fds[1] = -1
+
+    XCTAssertEqual(try PtyAttachFrame.read(from: fds[0]), sample)
+    XCTAssertEqual(try PtyAttachFrame.read(from: fds[0]), .exit(status: 42))
+    XCTAssertNil(try PtyAttachFrame.read(from: fds[0]), "对端在帧边界关闭应返回 nil（EOF）")
+  }
+
+  // MARK: - 6. T225：PtySession 原始字节缓冲、订阅广播、writeRaw 与 resize（TIOCSWINSZ + SIGWINCH）
+
+  func testPtySessionRawRingSubscriberWriteRawAndResize() throws {
+    let session = try PtySession(
+      command: "/bin/sh",
+      directory: tempDir.path,
+      title: "原始附着测试"
+    )
+    activeSessions.append(session)
+
+    // 先输出带 ANSI 颜色序列的内容（拆分参数避免命中 shell 命令回显），验证 rawOutputRing 保留原始字节而 recentOutput 剥离 ANSI
+    try session.sendLine("printf '\\033[32m%s_%s\\033[0m\\n' RAW COLOR_OK")
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) { session.recentOutput().contains("RAW_COLOR_OK") },
+      "未收到预期输出：\(session.recentOutput())"
+    )
+
+    let receivedLock = NSLock()
+    var receivedData = Data()
+    let (subId, snapshot) = session.addAttachSubscriber { chunk in
+      receivedLock.withLock { receivedData.append(chunk) }
+    }
+    let snapText = String(decoding: snapshot, as: UTF8.self)
+    XCTAssertTrue(snapText.contains("\u{1B}[32mRAW_COLOR_OK\u{1B}[0m"), "128KB 原始环形缓冲应保留 ANSI 序列，实际：\(snapText)")
+
+    // 调整窗口尺寸并通过子 shell 的 stty size 校验内核 TIOCSWINSZ 生效
+    try session.resize(columns: 103, rows: 29)
+    try session.writeRaw(Data("stty size; echo LIVE_ECHO_77\r".utf8))
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        receivedLock.withLock {
+          let text = String(decoding: receivedData, as: UTF8.self)
+          return text.contains("29 103") && text.contains("LIVE_ECHO_77")
+        }
+      },
+      "订阅者未收到 resize 后 stty size 与实时回显，实际：\(receivedLock.withLock { String(decoding: receivedData, as: UTF8.self) })"
+    )
+
+    // 移除订阅者后，会话继续存活且旧订阅者不再收到新字节
+    session.removeAttachSubscriber(subId)
+    let countAfterRemove = receivedLock.withLock { receivedData.count }
+    try session.writeRaw(Data("echo AFTER_UNSUB_99\r".utf8))
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) { session.recentOutput().contains("AFTER_UNSUB_99") },
+      "取消订阅后后台会话应照常运行"
+    )
+    XCTAssertEqual(receivedLock.withLock { receivedData.count }, countAfterRemove)
+    XCTAssertTrue(session.isAlive)
+  }
+
+  // MARK: - 7. T225：真实 Server + Client 全双工 attach、脱附保活与二次附着
+
+  func testServerAndClientAttachStreamingDetachKeepsSessionAliveAndReattachable() throws {
+    let sockPath = tempDir.appendingPathComponent("attach.sock").path
+    createdSocketPaths.append(sockPath)
+
+    let server = PtyHostServer(socketPath: sockPath, pidPath: nil)
+    activeServers.append(server)
+    try server.start()
+
+    let info = try PtyHostClient.start(
+      command: "/bin/sh",
+      directory: tempDir.path,
+      title: "附着保活会话",
+      socketPath: sockPath,
+      autoStart: false
+    )
+
+    // 先写入一段历史输出，验证 attach 能立即回放历史原始缓冲
+    try PtyHostClient.sendLine(
+      sessionId: info.sessionId,
+      text: "echo HISTORY_MARKER_101",
+      socketPath: sockPath,
+      autoStart: false
+    )
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        (try? PtyHostClient.tail(sessionId: info.sessionId, socketPath: sockPath, autoStart: false))?.contains("HISTORY_MARKER_101") == true
+      },
+      "历史标记未落入缓冲"
+    )
+
+    // 第一次 attach：收历史缓冲、发 writeRaw、发 resize、再主动 detach
+    let client1 = try PtyHostClient.attach(
+      sessionId: info.sessionId,
+      columns: 111,
+      rows: 33,
+      socketPath: sockPath
+    )
+    XCTAssertEqual(client1.sessionInfo?.sessionId, info.sessionId)
+
+    let buf1Lock = NSLock()
+    var buf1 = Data()
+    let reader1Done = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async {
+      while let frame = try? client1.readFrame() {
+        if frame.kind == .data {
+          buf1Lock.withLock { buf1.append(frame.payload) }
+        }
+      }
+      reader1Done.signal()
+    }
+
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        buf1Lock.withLock { String(decoding: buf1, as: UTF8.self).contains("HISTORY_MARKER_101") }
+      },
+      "首次 attach 应立即收到历史缓冲快照"
+    )
+
+    try client1.sendResize(columns: 98, rows: 27)
+    try client1.sendData(Data("stty size; echo ATTACH_ONE_ECHO\r".utf8))
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        buf1Lock.withLock {
+          let text = String(decoding: buf1, as: UTF8.self)
+          return text.contains("27 98") && text.contains("ATTACH_ONE_ECHO")
+        }
+      },
+      "首次 attach 应收到实时回显与 resize 生效结果，实际：\(buf1Lock.withLock { String(decoding: buf1, as: UTF8.self) })"
+    )
+
+    // 主动脱附（发 0x03 detach 帧）：绝不停止后台会话
+    client1.detach()
+    _ = reader1Done.wait(timeout: .now() + 2.0)
+
+    Thread.sleep(forTimeInterval: 0.15)
+    let aliveAfterDetach = PtyHostClient.listIfRunning(socketPath: sockPath)
+    XCTAssertEqual(aliveAfterDetach.count, 1, "detach 后后台 PTY 会话必须继续存活")
+    XCTAssertEqual(aliveAfterDetach.first?.sessionId, info.sessionId)
+    XCTAssertEqual(aliveAfterDetach.first?.alive, true)
+
+    // 第二次 attach：模拟用户直接关终端（强断 socket，不发 detach），后台会话仍存活
+    let client2 = try PtyHostClient.attach(
+      sessionId: info.sessionId,
+      columns: 120,
+      rows: 36,
+      socketPath: sockPath
+    )
+    let buf2Lock = NSLock()
+    var buf2 = Data()
+    let reader2Done = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async {
+      while let frame = try? client2.readFrame() {
+        if frame.kind == .data {
+          buf2Lock.withLock { buf2.append(frame.payload) }
+        }
+      }
+      reader2Done.signal()
+    }
+
+    try client2.sendData(Data("echo ATTACH_TWO_ALIVE\r".utf8))
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        buf2Lock.withLock {
+          let text = String(decoding: buf2, as: UTF8.self)
+          return text.contains("ATTACH_ONE_ECHO") && text.contains("ATTACH_TWO_ALIVE")
+        }
+      },
+      "二次 attach 应能看到之前输出并继续交互"
+    )
+
+    // 直接关闭 socket（不发 0x03），等同于 ⌘W 关掉终端标签
+    client2.close()
+    _ = reader2Done.wait(timeout: .now() + 2.0)
+
+    Thread.sleep(forTimeInterval: 0.15)
+    let aliveAfterHardClose = PtyHostClient.listIfRunning(socketPath: sockPath)
+    XCTAssertEqual(aliveAfterHardClose.count, 1, "强断 socket 后后台 PTY 会话必须继续存活")
+
+    // 第三次 attach：发 exit 0 让子 shell 自然退出，客户端应收到 0x04 exit 帧
+    let client3 = try PtyHostClient.attach(sessionId: info.sessionId, socketPath: sockPath)
+    let exitLock = NSLock()
+    var gotExitFrame = false
+    let reader3Done = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async {
+      while let frame = try? client3.readFrame() {
+        if frame.kind == .exit {
+          exitLock.withLock { gotExitFrame = true }
+          break
+        }
+      }
+      reader3Done.signal()
+    }
+
+    try client3.sendData(Data("exit 0\r".utf8))
+    XCTAssertEqual(reader3Done.wait(timeout: .now() + 5.0), .success, "会话自然退出后 attach 应尽快结束")
+    XCTAssertTrue(exitLock.withLock { gotExitFrame }, "会话自然退出应向在线附着客户端发送 0x04 exit 帧")
+    client3.close()
+  }
+
+  func testAttachLegacyDaemonErrorDetection() {
+    XCTAssertTrue(PtyHostClient.isLegacyUnsupportedAttachError("请求 JSON 解析失败：Cannot initialize PtyHostAction from invalid String value attach"))
+    XCTAssertTrue(PtyHostClient.isLegacyUnsupportedAttachError("未知动作：attach"))
+    XCTAssertFalse(PtyHostClient.isLegacyUnsupportedAttachError("找不到后台 PTY 会话：pty-1234"))
+    XCTAssertFalse(PtyHostClient.isLegacyUnsupportedAttachError(nil))
+  }
+
   // MARK: - 辅助轮询
 
   private func waitUntil(timeout: TimeInterval, condition: () -> Bool) -> Bool {

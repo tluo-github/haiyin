@@ -709,12 +709,12 @@ enum HaiyinHelp {
     CommandEntry(
       "host",
       group: .session,
-      summary: "管理 Mac 后台 PTY 托管守护进程（daemon / status / stop）",
+      summary: "管理 Mac 后台 PTY 托管守护进程与无损附着（daemon / status / stop / attach）",
       detail: """
       用法：
-        haiyin host [daemon|status|stop] [选项]
+        haiyin host [daemon|status|stop|attach] [选项]
 
-      管理海印原生 POSIX PTY 后台托管常驻守护进程。
+      管理海印原生 POSIX PTY 后台托管常驻守护进程，并支持无损实时附着查看与操作底层会话。
 
       选项：
         --socket <路径>  指定 Unix Domain Socket 路径（默认 ~/.haiyin/state/host.sock）
@@ -724,6 +724,7 @@ enum HaiyinHelp {
         daemon  前台运行后台 PTY 守护进程（按需自动由独立会话组拉起）
         status  查看守护进程状态与活跃后台 PTY 会话（默认，不触发自启）
         stop    优雅停止守护进程并回收全部托管子会话（不触发自启）
+        attach  无损实时附着到运行中的后台 PTY 会话（Ctrl+] 脱附不结束后台进程）
 
       说明与注意：
         守护进程通过本机 Unix Domain Socket（权限 0600）提供服务，脱离海印 App 生命周期，
@@ -758,6 +759,18 @@ enum HaiyinHelp {
         选项：
           --socket <路径>  指定停止的 Unix Domain Socket 路径
           --json           以 JSON 格式输出
+        """),
+        SubcommandEntry("attach", detail: """
+        用法：
+          haiyin host attach <pty-session-id> [--socket <路径>]
+
+        无损实时附着到指定后台 PTY 会话，同步窗口尺寸并原样透传按键（含 Ctrl+C / Esc / 方向键）。
+
+        选项：
+          --socket <路径>  指定连接的 Unix Domain Socket 路径
+
+        说明与注意：
+          按 Ctrl+] 或直接关闭当前终端标签即可脱附，后台 AI 会话继续运行、不会被终止。
         """),
       ]
     ),

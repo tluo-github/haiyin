@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// 后台 PTY 托管协议：统一 `pty-` 会话标识、JSON-Line IPC 模型与 ANSI/OSC 控制序列清理。
@@ -184,6 +185,7 @@ public enum PtyHostAction: String, Codable, Sendable {
   case rename
   case stop
   case tail
+  case attach
   case shutdown
 }
 
@@ -196,6 +198,8 @@ public struct PtyHostRequest: Codable, Sendable {
   public var title: String?
   public var text: String?
   public var maxBytes: Int?
+  public var columns: UInt16?
+  public var rows: UInt16?
 
   public init(
     action: PtyHostAction,
@@ -204,7 +208,9 @@ public struct PtyHostRequest: Codable, Sendable {
     directory: String? = nil,
     title: String? = nil,
     text: String? = nil,
-    maxBytes: Int? = nil
+    maxBytes: Int? = nil,
+    columns: UInt16? = nil,
+    rows: UInt16? = nil
   ) {
     self.action = action
     self.sessionId = sessionId
@@ -213,6 +219,8 @@ public struct PtyHostRequest: Codable, Sendable {
     self.title = title
     self.text = text
     self.maxBytes = maxBytes
+    self.columns = columns
+    self.rows = rows
   }
 }
 
@@ -246,5 +254,198 @@ public struct PtyHostResponse: Codable, Sendable {
 
   public static func failure(_ message: String, notFound: Bool = false) -> PtyHostResponse {
     PtyHostResponse(ok: false, error: message, notFound: notFound ? true : nil)
+  }
+}
+
+/// 全双工 `attach` 二进制帧协议（零第三方依赖）：
+/// 帧头固定 5 字节：`[type: UInt8][length: UInt32 big-endian]` + `length` 字节负载。
+public struct PtyAttachFrame: Equatable, Sendable {
+  public enum Kind: UInt8, Equatable, Sendable {
+    /// Server ↔ Client：原始终端字节（Server→Client 为 PTY 输出；Client→Server 为用户键盘输入）
+    case data = 0x01
+    /// Client → Server：窗口尺寸变更（4 字节：UInt16 cols + UInt16 rows big-endian）
+    case resize = 0x02
+    /// Client → Server：客户端主动脱附（仅断开本连接，绝不停止后台 PtySession）
+    case detach = 0x03
+    /// Server → Client：会话已退出（EOF，负载可选 4 字节 big-endian exitStatus）
+    case exit = 0x04
+  }
+
+  public enum DecodeError: Error, Equatable, LocalizedError {
+    case unknownFrameType(UInt8)
+    case payloadTooLarge(UInt32)
+    case truncatedFrame
+    case ioFailed(Int32)
+
+    public var errorDescription: String? {
+      switch self {
+      case let .unknownFrameType(raw):
+        return "未知的 attach 帧类型：0x\(String(format: "%02x", raw))"
+      case let .payloadTooLarge(len):
+        return "attach 帧负载超过上限：\(len) 字节"
+      case .truncatedFrame:
+        return "attach 帧在读取过程中意外截断"
+      case let .ioFailed(code):
+        return "attach 帧读写失败（errno \(code)：\(String(cString: strerror(code)))）"
+      }
+    }
+  }
+
+  public static let headerSize = 5
+  public static let maxPayloadLength: UInt32 = 16 * 1024 * 1024
+
+  public var kind: Kind
+  public var payload: Data
+
+  public init(kind: Kind, payload: Data = Data()) {
+    self.kind = kind
+    self.payload = payload
+  }
+
+  public static func data(_ bytes: Data) -> PtyAttachFrame {
+    PtyAttachFrame(kind: .data, payload: bytes)
+  }
+
+  public static func resize(columns: UInt16, rows: UInt16) -> PtyAttachFrame {
+    var colsBE = columns.bigEndian
+    var rowsBE = rows.bigEndian
+    var body = Data(capacity: 4)
+    withUnsafeBytes(of: &colsBE) { body.append(contentsOf: $0) }
+    withUnsafeBytes(of: &rowsBE) { body.append(contentsOf: $0) }
+    return PtyAttachFrame(kind: .resize, payload: body)
+  }
+
+  public static func detach() -> PtyAttachFrame {
+    PtyAttachFrame(kind: .detach, payload: Data())
+  }
+
+  public static func exit(status: Int32? = nil) -> PtyAttachFrame {
+    guard let status else {
+      return PtyAttachFrame(kind: .exit, payload: Data())
+    }
+    var rawBE = UInt32(bitPattern: status).bigEndian
+    var body = Data(capacity: 4)
+    withUnsafeBytes(of: &rawBE) { body.append(contentsOf: $0) }
+    return PtyAttachFrame(kind: .exit, payload: body)
+  }
+
+  /// 解析 `.resize` 帧中的 `(columns, rows)`
+  public var resizeDimensions: (columns: UInt16, rows: UInt16)? {
+    guard kind == .resize, payload.count == 4 else { return nil }
+    let bytes = [UInt8](payload)
+    let cols = (UInt16(bytes[0]) << 8) | UInt16(bytes[1])
+    let rows = (UInt16(bytes[2]) << 8) | UInt16(bytes[3])
+    return (cols, rows)
+  }
+
+  /// 解析 `.exit` 帧中可选的 4 字节 `exitStatus`
+  public var exitStatus: Int32? {
+    guard kind == .exit, payload.count == 4 else { return nil }
+    let bytes = [UInt8](payload)
+    let raw = (UInt32(bytes[0]) << 24)
+      | (UInt32(bytes[1]) << 16)
+      | (UInt32(bytes[2]) << 8)
+      | UInt32(bytes[3])
+    return Int32(bitPattern: raw)
+  }
+
+  /// 编码为 `[type: UInt8][length: UInt32 big-endian][payload]`
+  public func encode() -> Data {
+    var out = Data(capacity: Self.headerSize + payload.count)
+    out.append(kind.rawValue)
+    var lenBE = UInt32(payload.count).bigEndian
+    withUnsafeBytes(of: &lenBE) { out.append(contentsOf: $0) }
+    if !payload.isEmpty {
+      out.append(payload)
+    }
+    return out
+  }
+
+  /// 从字节缓冲头部尝试解码一帧：字节不足返回 `nil`，非法类型或超长负载抛错。
+  public static func decode(from buffer: Data) throws -> (frame: PtyAttachFrame, consumed: Int)? {
+    guard buffer.count >= headerSize else { return nil }
+    let start = buffer.startIndex
+    let rawType = buffer[start]
+    guard let kind = Kind(rawValue: rawType) else {
+      throw DecodeError.unknownFrameType(rawType)
+    }
+    let length: UInt32 = (UInt32(buffer[start + 1]) << 24)
+      | (UInt32(buffer[start + 2]) << 16)
+      | (UInt32(buffer[start + 3]) << 8)
+      | UInt32(buffer[start + 4])
+    guard length <= maxPayloadLength else {
+      throw DecodeError.payloadTooLarge(length)
+    }
+    let total = headerSize + Int(length)
+    guard buffer.count >= total else { return nil }
+    let payload: Data = length == 0
+      ? Data()
+      : Data(buffer[(start + headerSize)..<(start + total)])
+    return (PtyAttachFrame(kind: kind, payload: payload), total)
+  }
+
+  /// 将单帧完整写入文件描述符
+  @discardableResult
+  public static func write(_ frame: PtyAttachFrame, to fd: Int32) -> Bool {
+    PtyHostServer.writeAll(frame.encode(), to: fd)
+  }
+
+  /// 从文件描述符阻塞读取一整帧；对端在帧边界正常 EOF 返回 `nil`。
+  public static func read(from fd: Int32) throws -> PtyAttachFrame? {
+    var header = [UInt8](repeating: 0, count: headerSize)
+    let headerRead = try readExact(into: &header, count: headerSize, from: fd, allowEOFAtStart: true)
+    guard headerRead else { return nil }
+
+    let rawType = header[0]
+    guard let kind = Kind(rawValue: rawType) else {
+      throw DecodeError.unknownFrameType(rawType)
+    }
+    let length: UInt32 = (UInt32(header[1]) << 24)
+      | (UInt32(header[2]) << 16)
+      | (UInt32(header[3]) << 8)
+      | UInt32(header[4])
+    guard length <= maxPayloadLength else {
+      throw DecodeError.payloadTooLarge(length)
+    }
+    if length == 0 {
+      return PtyAttachFrame(kind: kind, payload: Data())
+    }
+    var payload = [UInt8](repeating: 0, count: Int(length))
+    let payloadRead = try readExact(into: &payload, count: Int(length), from: fd, allowEOFAtStart: false)
+    guard payloadRead else {
+      throw DecodeError.truncatedFrame
+    }
+    return PtyAttachFrame(kind: kind, payload: Data(payload))
+  }
+
+  private static func readExact(
+    into buffer: inout [UInt8],
+    count: Int,
+    from fd: Int32,
+    allowEOFAtStart: Bool
+  ) throws -> Bool {
+    var offset = 0
+    return try buffer.withUnsafeMutableBytes { rawBuf in
+      guard let base = rawBuf.baseAddress else { return false }
+      while offset < count {
+        let n = Darwin.read(fd, base.advanced(by: offset), count - offset)
+        if n > 0 {
+          offset += n
+          continue
+        }
+        if n == 0 {
+          if offset == 0 && allowEOFAtStart {
+            return false
+          }
+          throw DecodeError.truncatedFrame
+        }
+        let err = errno
+        if err == EINTR {
+          continue
+        }
+        throw DecodeError.ioFailed(err)
+      }
+      return true
+    }
   }
 }

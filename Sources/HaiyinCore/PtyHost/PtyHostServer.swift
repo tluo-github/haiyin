@@ -175,7 +175,12 @@ public final class PtyHostServer: @unchecked Sendable {
   }
 
   private func handleConnection(_ fd: Int32) {
-    defer { close(fd) }
+    var shouldClose = true
+    defer {
+      if shouldClose {
+        close(fd)
+      }
+    }
     Self.setSocketTimeout(fd: fd, seconds: 30)
 
     guard let lineData = Self.readLine(from: fd, maxBytes: 4 * 1024 * 1024), !lineData.isEmpty else {
@@ -198,8 +203,223 @@ public final class PtyHostServer: @unchecked Sendable {
       return
     }
 
+    if request.action == .attach {
+      // 长连接移交给独立线程运行，避免占满 GCD 并发池，并保持 fd 开启直到脱附或会话退出
+      shouldClose = false
+      let attachThread = Thread { [weak self] in
+        self?.handleAttach(request, fd: fd)
+      }
+      attachThread.name = "haiyin.ptyhost.attach.\(request.sessionId ?? "unknown")"
+      attachThread.qualityOfService = .userInitiated
+      attachThread.start()
+      return
+    }
+
     let response = dispatch(request)
     Self.writeResponse(response, to: fd)
+  }
+
+  /// 单个 attach 连接的串行出站帧通道：
+  /// - 保证 snapshot 严格排在增量广播之前、零丢字节零乱序；
+  /// - 写 socket 全部在独立串行队列执行，且设待写字节上限，避免单个慢客户端拖死 PTY drain 线程。
+  private final class AttachOutboundChannel: @unchecked Sendable {
+    private static let maxPendingBytes = 2 * 1024 * 1024
+
+    private let fd: Int32
+    private let lock = NSLock()
+    private let writeQueue: DispatchQueue
+    private var ready = false
+    private var closed = false
+    private var pendingBytes = 0
+    private var preSnapshotChunks: [Data] = []
+    private var deferredExitStatus: Int32?? = nil
+
+    init(fd: Int32, sessionId: String) {
+      self.fd = fd
+      self.writeQueue = DispatchQueue(label: "haiyin.ptyhost.attach.out.\(sessionId)")
+    }
+
+    var isClosed: Bool {
+      lock.withLock { closed }
+    }
+
+    func enqueueData(_ data: Data) {
+      guard !data.isEmpty else { return }
+      let shouldWriteNow: Bool = lock.withLock {
+        guard !closed else { return false }
+        if !ready {
+          preSnapshotChunks.append(data)
+          return false
+        }
+        if pendingBytes + data.count > Self.maxPendingBytes {
+          // 慢客户端持续堆积超过 2MB：主动断连保护 PTY 主读线程
+          closed = true
+          _ = shutdown(fd, SHUT_RDWR)
+          return false
+        }
+        pendingBytes += data.count
+        return true
+      }
+      guard shouldWriteNow else { return }
+      writeQueue.async { [weak self] in
+        self?.performWrite(.data(data), byteCost: data.count)
+      }
+    }
+
+    func deliverSnapshot(_ snapshot: Data) {
+      let (chunksToSend, pendingExit): ([Data], Int32??) = lock.withLock {
+        guard !closed else { return ([], nil) }
+        ready = true
+        var list: [Data] = []
+        if !snapshot.isEmpty {
+          list.append(snapshot)
+        }
+        if !preSnapshotChunks.isEmpty {
+          list.append(contentsOf: preSnapshotChunks)
+          preSnapshotChunks.removeAll()
+        }
+        for chunk in list {
+          pendingBytes += chunk.count
+        }
+        let exitToRun = deferredExitStatus
+        deferredExitStatus = nil
+        return (list, exitToRun)
+      }
+
+      for chunk in chunksToSend {
+        writeQueue.async { [weak self] in
+          self?.performWrite(.data(chunk), byteCost: chunk.count)
+        }
+      }
+      if let exitStatus = pendingExit {
+        enqueueExit(status: exitStatus)
+      }
+    }
+
+    func enqueueExit(status: Int32?) {
+      let shouldSendNow: Bool = lock.withLock {
+        guard !closed else { return false }
+        if !ready {
+          deferredExitStatus = .some(status)
+          return false
+        }
+        return true
+      }
+      guard shouldSendNow else { return }
+      writeQueue.async { [weak self] in
+        guard let self else { return }
+        let alive = self.lock.withLock { !self.closed }
+        if alive {
+          _ = PtyAttachFrame.write(.exit(status: status), to: self.fd)
+        }
+        self.markClosedAndShutdown()
+      }
+    }
+
+    func closeAndDrain() {
+      markClosedAndShutdown()
+      // 等待已入队的写操作快速收尾，避免 close(fd) 与写线程竞态
+      writeQueue.sync {}
+    }
+
+    private func performWrite(_ frame: PtyAttachFrame, byteCost: Int) {
+      let shouldWrite = lock.withLock { !closed }
+      guard shouldWrite else {
+        lock.withLock { pendingBytes = max(0, pendingBytes - byteCost) }
+        return
+      }
+      let ok = PtyAttachFrame.write(frame, to: fd)
+      lock.withLock {
+        pendingBytes = max(0, pendingBytes - byteCost)
+        if !ok {
+          closed = true
+        }
+      }
+      if !ok {
+        _ = shutdown(fd, SHUT_RDWR)
+      }
+    }
+
+    private func markClosedAndShutdown() {
+      let needShutdown = lock.withLock { () -> Bool in
+        if closed { return false }
+        closed = true
+        preSnapshotChunks.removeAll()
+        return true
+      }
+      if needShutdown {
+        _ = shutdown(fd, SHUT_RDWR)
+      }
+    }
+  }
+
+  /// 处理流式 `attach` 连接：握手通过后立刻升级为全双工二进制帧流；
+  /// 客户端主动脱附或意外断开（包括关闭 iTerm2 标签）时只取消订阅，绝不停止后台 `PtySession`。
+  private func handleAttach(_ req: PtyHostRequest, fd: Int32) {
+    defer { close(fd) }
+
+    guard let sid = req.sessionId, !sid.isEmpty, let session = lookupSession(sid) else {
+      Self.writeResponse(.failure("找不到后台 PTY 会话：\(req.sessionId ?? "")", notFound: true), to: fd)
+      return
+    }
+
+    // 取消 30 秒短读超时（长连接空闲时不能被踢），发送超时设为 10 秒防慢客户端死挂
+    Self.setSocketTimeouts(fd: fd, receiveSeconds: 0, sendSeconds: 10)
+
+    let info = session.snapshotInfo()
+    guard Self.writeResponse(PtyHostResponse(ok: true, session: info), to: fd) else {
+      return
+    }
+
+    let outbound = AttachOutboundChannel(fd: fd, sessionId: sid)
+    let (subscriberId, snapshot) = session.addAttachSubscriber(
+      { data in
+        outbound.enqueueData(data)
+      },
+      onClose: { exitStatus in
+        outbound.enqueueExit(status: exitStatus)
+      }
+    )
+    defer {
+      session.removeAttachSubscriber(subscriberId)
+      outbound.closeAndDrain()
+    }
+
+    outbound.deliverSnapshot(snapshot)
+
+    if let cols = req.columns, let rows = req.rows, cols > 0, rows > 0 {
+      try? session.resize(columns: cols, rows: rows)
+    }
+
+    // 主读循环：将客户端键盘字节与窗口尺寸同步到 PtySession；遇 detach / EOF 仅脱附不杀进程
+    while !outbound.isClosed {
+      let frame: PtyAttachFrame?
+      do {
+        frame = try PtyAttachFrame.read(from: fd)
+      } catch {
+        break
+      }
+      guard let frame else { break }
+
+      switch frame.kind {
+      case .data:
+        if !frame.payload.isEmpty {
+          do {
+            try session.writeRaw(frame.payload)
+          } catch {
+            break
+          }
+        }
+      case .resize:
+        if let dims = frame.resizeDimensions, dims.columns > 0, dims.rows > 0 {
+          try? session.resize(columns: dims.columns, rows: dims.rows)
+        }
+      case .detach:
+        return
+      case .exit:
+        return
+      }
+    }
   }
 
   private func dispatch(_ req: PtyHostRequest) -> PtyHostResponse {
@@ -318,6 +538,9 @@ public final class PtyHostServer: @unchecked Sendable {
       let limit = req.maxBytes ?? PtySession.ringBufferCapacity
       return PtyHostResponse(ok: true, output: session.recentOutput(maxBytes: limit))
 
+    case .attach:
+      return .failure("attach 请求必须通过流式连接处理")
+
     case .shutdown:
       return PtyHostResponse(ok: true, pid: getpid())
     }
@@ -367,12 +590,43 @@ public final class PtyHostServer: @unchecked Sendable {
   }
 
   static func setSocketTimeout(fd: Int32, seconds: TimeInterval) {
-    let clamped = max(0.1, seconds)
-    let sec = Int(clamped)
-    let usec = Int32((clamped - Double(sec)) * 1_000_000)
-    var tv = timeval(tv_sec: sec, tv_usec: usec)
-    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-    _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    setSocketTimeouts(fd: fd, receiveSeconds: max(0.1, seconds), sendSeconds: max(0.1, seconds))
+  }
+
+  /// 分别设置读/写超时（传 `0` 表示取消超时、无限等待）
+  static func setSocketTimeouts(fd: Int32, receiveSeconds: TimeInterval, sendSeconds: TimeInterval) {
+    func toTimeval(_ seconds: TimeInterval) -> timeval {
+      if seconds <= 0 {
+        return timeval(tv_sec: 0, tv_usec: 0)
+      }
+      let sec = Int(seconds)
+      let usec = Int32((seconds - Double(sec)) * 1_000_000)
+      return timeval(tv_sec: sec, tv_usec: usec)
+    }
+    var rcvTv = toTimeval(receiveSeconds)
+    var sndTv = toTimeval(sendSeconds)
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcvTv, socklen_t(MemoryLayout<timeval>.size))
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sndTv, socklen_t(MemoryLayout<timeval>.size))
+  }
+
+  /// 精确读到首个 `\n` 为止，绝不超读后续字节（避免升级为二进制帧流时吞掉首帧字节）。
+  static func readLineExact(from fd: Int32, maxBytes: Int) -> Data? {
+    var out = Data()
+    var byte: UInt8 = 0
+    while out.count < maxBytes {
+      let n = read(fd, &byte, 1)
+      if n == 1 {
+        if byte == 0x0A {
+          return out
+        }
+        out.append(byte)
+      } else if n < 0 && errno == EINTR {
+        continue
+      } else {
+        break
+      }
+    }
+    return out.isEmpty ? nil : out
   }
 
   static func readLine(from fd: Int32, maxBytes: Int) -> Data? {
@@ -415,9 +669,10 @@ public final class PtyHostServer: @unchecked Sendable {
     }
   }
 
-  private static func writeResponse(_ response: PtyHostResponse, to fd: Int32) {
-    guard var payload = try? JSONEncoder().encode(response) else { return }
+  @discardableResult
+  private static func writeResponse(_ response: PtyHostResponse, to fd: Int32) -> Bool {
+    guard var payload = try? JSONEncoder().encode(response) else { return false }
     payload.append(0x0A)
-    _ = writeAll(payload, to: fd)
+    return writeAll(payload, to: fd)
   }
 }
