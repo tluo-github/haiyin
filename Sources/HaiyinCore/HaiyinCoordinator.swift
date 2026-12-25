@@ -212,12 +212,16 @@ public enum HaiyinCoordinator {
   private static func scanMembers(includeOfflineMembers: Bool, paneTimeout: TimeInterval) throws -> [AgentPresence] {
     let panes: [ITermPane]
     do {
-      panes = try ITermBridge.listPanes(timeout: paneTimeout)
+      panes = try ITermBridge.listAllPanes(timeout: paneTimeout)
     } catch HaiyinError.itermNotRunning {
       if includeOfflineMembers {
         return try offlineMembersOnly()
       }
-      throw HaiyinError.itermNotRunning
+      return []
+    }
+
+    if panes.isEmpty && !ProcessScanner.isITermRunning() {
+      return includeOfflineMembers ? try offlineMembersOnly() : []
     }
 
     // AI 进程归哪个分屏：以进程环境变量 ITERM_SESSION_ID 为准（直接对 iTerm unique ID），tty 只作兜底。

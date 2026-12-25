@@ -16,6 +16,38 @@ public enum ITermBridge {
     try tabLayout(timeout: timeout).filter { !$0.sessionId.isEmpty }
   }
 
+  /// 双轨列出全部在线分屏：先拿后台 PTY 活跃会话，再按 iTerm2 是否运行决定是否追加 iTerm2 分屏。
+  /// 当 iTerm2 未运行但有后台 PTY 会话时正常返回后台 PTY 列表，绝不抛 `itermNotRunning`；
+  /// 当两者均为空时返回 `[]`。
+  public static func listAllPanes(timeout: TimeInterval = 15) throws -> [ITermPane] {
+    var panes = PtyHostClient.listIfRunning().map { $0.toITermPane() }
+    if ProcessScanner.isITermRunning() {
+      do {
+        panes.append(contentsOf: try listPanes(timeout: timeout))
+      } catch HaiyinError.itermNotRunning {
+        // 竞态退出：保留已取得的后台 PTY 列表
+      } catch {
+        if panes.isEmpty { throw error }
+      }
+    }
+    return panes
+  }
+
+  /// 双轨列出全部布局槽位（供 `TabManager.list()` 合并后台 PTY 与 iTerm2 窗口/标签结构）。
+  static func allTabLayout(timeout: TimeInterval = 15) throws -> [ITermPane] {
+    var panes = PtyHostClient.listIfRunning().map { $0.toITermPane() }
+    if ProcessScanner.isITermRunning() {
+      do {
+        panes.append(contentsOf: try tabLayout(timeout: timeout))
+      } catch HaiyinError.itermNotRunning {
+        // 竞态退出：保留已取得的后台 PTY 列表
+      } catch {
+        if panes.isEmpty { throw error }
+      }
+    }
+    return panes
+  }
+
   /// 布局额外保留无标签的窗口、无分屏的标签（缺失的序号为 0）。
   static func tabLayout(timeout: TimeInterval = 15) throws -> [ITermPane] {
     guard ProcessScanner.isITermRunning() else {
@@ -121,6 +153,10 @@ public enum ITermBridge {
   /// 向指定分屏输入框投递严格单行文字并回车（换行符会被压平，防止 iTerm write text 提前触发回车）。
   /// 只负责打字和按回车；对方有没有真的收到，由调用方读会话文件确认（见 `DeliveryProbe`）。
   public static func sendLine(sessionId: String, text: String, timeout: TimeInterval = 15) throws {
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      try PtyHostClient.sendLine(sessionId: sessionId, text: text, timeout: timeout)
+      return
+    }
     guard ProcessScanner.isITermRunning() else {
       throw HaiyinError.itermNotRunning
     }
@@ -193,6 +229,10 @@ public enum ITermBridge {
   /// 向指定分屏以终端括号粘贴（bracketed paste）写入多行或较长文本，保留换行，稍等后单独按回车。
   /// 只负责粘贴和按回车；对方有没有真的收到，由调用方读 hook / 会话文件确认。
   public static func pasteText(sessionId: String, text: String, timeout: TimeInterval = 15) throws {
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      try PtyHostClient.pasteText(sessionId: sessionId, text: text, timeout: timeout)
+      return
+    }
     guard ProcessScanner.isITermRunning() else {
       throw HaiyinError.itermNotRunning
     }
@@ -212,6 +252,10 @@ public enum ITermBridge {
 
   /// 只补按一次回车（消息停在输入框时用），不打任何字
   public static func pressEnter(sessionId: String, timeout: TimeInterval = 15) throws {
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      try PtyHostClient.pressEnter(sessionId: sessionId, timeout: timeout)
+      return
+    }
     guard ProcessScanner.isITermRunning() else {
       throw HaiyinError.itermNotRunning
     }
@@ -264,6 +308,10 @@ public enum ITermBridge {
 
   /// 只发一次 Esc 键（不换行），用于关掉 agy 等 TUI 启动时可能弹出的提示框
   public static func pressEscape(sessionId: String, timeout: TimeInterval = 15) throws {
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      try PtyHostClient.pressEscape(sessionId: sessionId, timeout: timeout)
+      return
+    }
     guard ProcessScanner.isITermRunning() else {
       throw HaiyinError.itermNotRunning
     }
@@ -276,6 +324,9 @@ public enum ITermBridge {
 
   /// 切到指定分屏并把 iTerm2 拿到前台
   public static func focus(sessionId: String, timeout: TimeInterval = 15) throws {
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      throw HaiyinError.invalidArgument("后台 PTY 会话没有 iTerm2 窗口，无法切到前台")
+    }
     try changeSession(sessionId: sessionId, timeout: timeout, action: """
                 select t
                 select s
@@ -312,12 +363,16 @@ public enum ITermBridge {
     """)
   }
 
-  /// 修改指定分屏的标签标题：先 AppleScript 设会话名，再往该分屏 tty 写一次 OSC 1，让标签显示 `title`。
+  /// 修改指定分屏的标签标题：后台 PTY 走守护进程改名；iTerm2 先 AppleScript 设会话名，再往该分屏 tty 写一次 OSC 1。
   /// 写的是终端输出（转义序列，不显示字符），不是往 AI CLI 打字；AI CLI 看不到它。
   public static func rename(sessionId: String, title: String, timeout: TimeInterval = 15) throws {
     let clean = normalizeTitle(title)
     guard !clean.isEmpty else {
       throw HaiyinError.invalidArgument("请输入标签标题")
+    }
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      try PtyHostClient.rename(sessionId: sessionId, title: clean, timeout: timeout)
+      return
     }
     guard ProcessScanner.isITermRunning() else {
       throw HaiyinError.itermNotRunning
@@ -368,8 +423,12 @@ public enum ITermBridge {
     }
   }
 
-  /// 只关闭匹配唯一 ID 的分屏；标签里还有其他分屏时保留标签。
+  /// 只关闭匹配唯一 ID 的分屏；后台 PTY 走守护进程 stop，iTerm2 标签里还有其他分屏时保留标签。
   public static func closeSession(sessionId: String, timeout: TimeInterval = 15) throws {
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      try PtyHostClient.stop(sessionId: sessionId, timeout: timeout)
+      return
+    }
     try changeSession(sessionId: sessionId, timeout: timeout, action: "close s")
   }
 
@@ -515,8 +574,12 @@ public enum ITermBridge {
     return url.path
   }
 
-  /// 解析当前进程环境变量 `ITERM_SESSION_ID`（如 `w0t6p0:40A30EF6-...` → 取冒号后的 UUID）
+  /// 解析当前进程所在分屏 ID：优先读海印后台 PTY 注入的 `HAIYIN_PANE_ID`，
+  /// 再回退解析 `ITERM_SESSION_ID`（如 `w0t6p0:40A30EF6-...` → 取冒号后的 UUID）。
   public static func currentSessionIdFromEnv(_ env: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+    if let paneId = env["HAIYIN_PANE_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines), !paneId.isEmpty {
+      return paneId
+    }
     guard let raw = env["ITERM_SESSION_ID"], !raw.isEmpty else { return nil }
     if let colon = raw.lastIndex(of: ":") {
       let id = String(raw[raw.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)

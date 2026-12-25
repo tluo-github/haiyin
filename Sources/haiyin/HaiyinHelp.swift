@@ -705,6 +705,62 @@ enum HaiyinHelp {
       """
     ),
 
+    CommandEntry(
+      "host",
+      group: .session,
+      summary: "管理 Mac 后台 PTY 托管守护进程（daemon / status / stop）",
+      detail: """
+      用法：
+        haiyin host [daemon|status|stop] [选项]
+
+      管理海印原生 POSIX PTY 后台托管常驻守护进程。
+
+      选项：
+        --socket <路径>  指定 Unix Domain Socket 路径（默认 ~/.haiyin/state/host.sock）
+        --json           status / stop 以 JSON 格式输出
+
+      子命令：
+        daemon  前台运行后台 PTY 守护进程（按需自动由独立会话组拉起）
+        status  查看守护进程状态与活跃后台 PTY 会话（默认，不触发自启）
+        stop    优雅停止守护进程并回收全部托管子会话（不触发自启）
+
+      说明与注意：
+        守护进程通过本机 Unix Domain Socket（权限 0600）提供服务，脱离海印 App 生命周期，
+        退出或重装海印 App 不会终止正在运行的 AI 会话。运行 haiyin host <子命令> -h 查看详细用法。
+      """,
+      subcommands: [
+        SubcommandEntry("daemon", detail: """
+        用法：
+          haiyin host daemon [--socket <路径>]
+
+        前台运行后台 PTY 守护进程，捕获 SIGINT / SIGTERM 优雅退出。
+
+        选项：
+          --socket <路径>  指定监听的 Unix Domain Socket 路径
+        """),
+        SubcommandEntry("status", detail: """
+        用法：
+          haiyin host status [--socket <路径>] [--json]
+
+        查看后台 PTY 守护进程运行状态与活跃会话列表（绝不触发自启）。
+
+        选项：
+          --socket <路径>  指定查询的 Unix Domain Socket 路径
+          --json           以 JSON 格式输出
+        """),
+        SubcommandEntry("stop", detail: """
+        用法：
+          haiyin host stop [--socket <路径>] [--json]
+
+        优雅停止后台 PTY 守护进程并清理全部子 PTY 会话（绝不触发自启）。
+
+        选项：
+          --socket <路径>  指定停止的 Unix Domain Socket 路径
+          --json           以 JSON 格式输出
+        """),
+      ]
+    ),
+
     // 技能与收件
     CommandEntry(
       "skill",

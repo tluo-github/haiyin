@@ -146,6 +146,9 @@ public struct ITermPane: Codable, Hashable, Sendable {
   }
 
   public var coordinate: String { "\(window).\(tab).\(pane)" }
+
+  /// 是否为海印后台 PTY 托管会话（`pty-` 前缀）
+  public var isHostedPty: Bool { PtyHostProtocol.isPtySessionId(sessionId) }
 }
 
 /// 持久化在 `~/.haiyin/members.json` 里的成员登记（一对一锁死分屏 ↔ 会话文件）

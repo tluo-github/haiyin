@@ -43,6 +43,8 @@ enum HaiyinCLI {
         try handleFocus(rest)
       case "tab":
         try handleTab(rest)
+      case "host":
+        return HostCommand.run(rest)
       case "member":
         try handleMember(rest)
       case "role":

@@ -44,7 +44,8 @@ public enum TabManager {
     return snapshot.panes.map { pane in
       let process = snapshot.processes[pane.sessionId]
       let member = snapshot.members.first { $0.sessionId == pane.sessionId }
-      let state: SessionState? = pane.pane == 0 ? nil
+      let isEmptySlot = !pane.isHostedPty && pane.pane == 0
+      let state: SessionState? = isEmptySlot ? nil
         : (process.map { snapshot.inspect($0, in: pane).state } ?? (member == nil ? .idle : .off))
       return TabPane(
         window: pane.window, windowId: pane.windowId, tab: pane.tab > 0 ? pane.tab : nil,
@@ -113,7 +114,18 @@ public enum TabManager {
     try checkProtection()
 
     // 有些分屏会在 AI 退出时自动关闭。以重新列出的唯一 ID 为准，确认关闭之后才删登记。
-    if try ITermBridge.listPanes().contains(where: { $0.sessionId == pane.sessionId }) {
+    if pane.isHostedPty {
+      if PtyHostClient.listIfRunning().contains(where: { $0.sessionId == pane.sessionId }) {
+        do {
+          try PtyHostClient.stop(sessionId: pane.sessionId)
+        } catch {
+          if PtyHostClient.listIfRunning().contains(where: { $0.sessionId == pane.sessionId }) { throw error }
+        }
+        if PtyHostClient.listIfRunning().contains(where: { $0.sessionId == pane.sessionId }) {
+          throw HaiyinError.itermError("后台 PTY 会话仍处于活跃状态，未能关闭")
+        }
+      }
+    } else if try ITermBridge.listPanes().contains(where: { $0.sessionId == pane.sessionId }) {
       do {
         try ITermBridge.closeSession(sessionId: pane.sessionId)
       } catch {
@@ -228,7 +240,7 @@ public enum TabManager {
     let hookRecords: [HookStateRecord]
 
     init(includeEmptySlots: Bool = false) throws {
-      panes = try includeEmptySlots ? ITermBridge.tabLayout() : ITermBridge.listPanes()
+      panes = try includeEmptySlots ? ITermBridge.allTabLayout() : ITermBridge.listAllPanes()
       members = try MemberStore.loadForTab()
       processes = ProcessScanner.aiProcessesByPane(panes).byPane
       hookRecords = HookStore.shared.loadStates()
