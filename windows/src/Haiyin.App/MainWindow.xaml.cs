@@ -1,5 +1,6 @@
 using Haiyin.App.Services;
 using Haiyin.App.Views;
+using System.Globalization;
 using Haiyin.Core.Models;
 using Haiyin.Core.Sidebar;
 using Haiyin.Core.Storage;
@@ -43,6 +44,9 @@ public sealed partial class MainWindow : Window
         _collapsed = SidebarLayout.ParseKeys(App.Services.Settings?.Get(SettingKeys.SidebarCollapsedWorkspaces));
         ContentFrame.Navigated += OnContentNavigated;
         RefreshSidebar();
+        ShowSessionPane(null);
+        App.Services.EnvironmentChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateSettingsDot);
+        UpdateSettingsDot();
         App.Services.Account.Changed += (_, _) => RefreshAccount();
         RefreshAccount();
         if (App.Services.Hosting is { } hosting)
@@ -147,6 +151,10 @@ public sealed partial class MainWindow : Window
     private void OnContentNavigated(object sender, NavigationEventArgs e)
     {
         var selected = e.SourcePageType == typeof(ChatPage) ? e.Parameter as string : null;
+        if (selected is null)
+        {
+            ShowSessionPane(null);
+        }
         if (selected != _selectedSessionId)
         {
             _selectedSessionId = selected;
@@ -425,6 +433,191 @@ public sealed partial class MainWindow : Window
         {
             menu.ShowAt((FrameworkElement)target);
         }
+    }
+
+    private void UpdateSettingsDot() =>
+        SettingsDot.Visibility = App.Services.NeedsSetupAttention ? Visibility.Visible : Visibility.Collapsed;
+
+    // ---------------- 右栏：当前会话 ----------------
+
+    private const int PaneFileLimit = 30;
+
+    /// <summary>右栏显示当前会话的工作目录、概览与关联文件；null 显示空态。</summary>
+    internal void ShowSessionPane(SessionPaneInfo? info)
+    {
+        RightPaneContent.Children.Clear();
+        if (info is null)
+        {
+            RightPaneContent.Children.Add(PaneSection("当前会话", PaneCard(new TextBlock
+            {
+                Text = "选中一个会话后，这里显示它的工作目录、运行概览和对话里用到的文件。",
+                Style = Ui.Style("TertiaryCaptionStyle"),
+                TextWrapping = TextWrapping.Wrap,
+            })));
+            return;
+        }
+        var s = info.Session;
+
+        // 工作目录
+        var dir = new StackPanel { Spacing = 6 };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var icon = Ui.Icon(WorkspaceLook.GlyphOf(info.Workspace?.Icon), "WorkspaceIconDefaultStyle", 16);
+        if (WorkspaceBrushes.For(info.Workspace?.Color) is { } brush)
+        {
+            icon.Foreground = brush;
+        }
+        head.Children.Add(icon);
+        head.Children.Add(new TextBlock
+        {
+            Text = info.Workspace?.Name ?? WorkspaceLook.NameOrFolder(null, s.Cwd),
+            Style = Ui.Style("BodyStrongTextBlockStyle"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        dir.Children.Add(head);
+        dir.Children.Add(new TextBlock { Text = s.Cwd, Style = Ui.Style("TertiaryCaptionStyle"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        var dirActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        dirActions.Children.Add(Ui.SubtleButton("\uE838", "资源管理器", "在资源管理器打开工作目录", (_, _) => SessionActions.OpenInExplorer(s.Cwd)));
+        dirActions.Children.Add(Ui.SubtleButton("\uE756", "终端", "在 Windows Terminal 里打开这个目录（不影响后台会话）", (_, _) =>
+        {
+            if (WorkspaceActions.OpenTerminal(s.Cwd) is { } error)
+            {
+                ShowSidebarError("没能打开终端", error);
+            }
+        }));
+        dir.Children.Add(dirActions);
+        RightPaneContent.Children.Add(PaneSection("工作目录", PaneCard(dir)));
+
+        // 会话概览
+        var overview = new StackPanel { Spacing = 6 };
+        var (statusText, _) = ChatPage.StatusText(s.Status, info.Running);
+        overview.Children.Add(PaneRow("工具", s.Tool == SessionTool.Claude ? "Claude Code" : "agy"));
+        overview.Children.Add(PaneRow("状态", statusText));
+        overview.Children.Add(PaneRow("消息", string.Format(CultureInfo.CurrentCulture, "{0} 条", info.Messages)));
+        if (info.TurnOutputTokens > 0)
+        {
+            overview.Children.Add(PaneRow("本轮输出", Tokens(info.TurnOutputTokens)));
+        }
+        if (info.TotalInputTokens + info.TotalOutputTokens > 0)
+        {
+            overview.Children.Add(PaneRow("累计", $"输入 {Tokens(info.TotalInputTokens)} · 输出 {Tokens(info.TotalOutputTokens)}"));
+        }
+        RightPaneContent.Children.Add(PaneSection("会话概览", PaneCard(overview)));
+
+        // 关联文件
+        var files = new StackPanel { Spacing = 2 };
+        if (info.Files.Count == 0)
+        {
+            files.Children.Add(new TextBlock
+            {
+                Text = "对话里读写过的文件、拖进来的文件和图片会列在这里。",
+                Style = Ui.Style("TertiaryCaptionStyle"),
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        foreach (var file in info.Files.Take(PaneFileLimit))
+        {
+            files.Children.Add(FileRow(file));
+        }
+        if (info.Files.Count > PaneFileLimit)
+        {
+            files.Children.Add(new TextBlock
+            {
+                Text = string.Format(CultureInfo.CurrentCulture, "还有 {0} 个更早的文件未列出", info.Files.Count - PaneFileLimit),
+                Style = Ui.Style("TertiaryCaptionStyle"),
+                Margin = new Thickness(8, 4, 0, 0),
+            });
+        }
+        var title = info.Files.Count == 0 ? "关联文件" : string.Format(CultureInfo.CurrentCulture, "关联文件 · {0}", info.Files.Count);
+        RightPaneContent.Children.Add(PaneSection(title, PaneCard(files, padding: info.Files.Count == 0 ? 12 : 4)));
+    }
+
+    private static string Tokens(long n) => n >= 10_000
+        ? (n / 10_000.0).ToString("0.#", CultureInfo.CurrentCulture) + " 万"
+        : n.ToString("N0", CultureInfo.CurrentCulture);
+
+    private static StackPanel PaneSection(string title, UIElement body)
+    {
+        var section = new StackPanel { Spacing = 8 };
+        section.Children.Add(new TextBlock { Text = title, Style = Ui.Style("SectionHeaderTextStyle") });
+        section.Children.Add(body);
+        return section;
+    }
+
+    private static Border PaneCard(UIElement child, double padding = 12) => new()
+    {
+        Style = Ui.Style("WorkspaceCardStyle"),
+        Padding = new Thickness(padding),
+        Child = child,
+    };
+
+    private static Grid PaneRow(string label, string value)
+    {
+        var row = new Grid { ColumnSpacing = 10 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.Children.Add(new TextBlock { Text = label, Style = Ui.Style("TertiaryCaptionStyle"), VerticalAlignment = VerticalAlignment.Center });
+        var text = new TextBlock { Text = value, FontSize = 13, TextWrapping = TextWrapping.Wrap };
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+        return row;
+    }
+
+    /// <summary>关联文件一行：图片点开预览，文件用默认程序打开，文件夹在资源管理器打开；右键可在资源管理器里定位。</summary>
+    private Button FileRow(Haiyin.Core.Transcripts.SessionFile file)
+    {
+        var glyph = file.Kind switch
+        {
+            Haiyin.Core.Transcripts.SessionFileKind.Folder => "\uE8B7",
+            Haiyin.Core.Transcripts.SessionFileKind.Image => "\uEB9F",
+            _ => "\uE8A5",
+        };
+        var content = new Grid { ColumnSpacing = 8 };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.Children.Add(Ui.Icon(glyph, "WorkspaceIconDefaultStyle", 14));
+        var name = new TextBlock { Text = file.Name, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(name, 1);
+        content.Children.Add(name);
+        var tag = file.Written ? "改过" : file.Attached ? "附件" : null;
+        if (tag is not null)
+        {
+            var badge = new TextBlock { Text = tag, Style = Ui.Style("TertiaryCaptionStyle"), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(badge, 2);
+            content.Children.Add(badge);
+        }
+        var button = new Button
+        {
+            Style = Ui.Style("NavButtonStyle"),
+            Padding = new Thickness(8, 5, 8, 5),
+            Content = content,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        ToolTipService.SetToolTip(button, file.Path);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, file.Name);
+        button.Click += async (_, _) =>
+        {
+            switch (file.Kind)
+            {
+                case Haiyin.Core.Transcripts.SessionFileKind.Image:
+                    await ImagePreview.ShowAsync(RootGrid.XamlRoot, RootGrid.ActualTheme, file.Path);
+                    break;
+                case Haiyin.Core.Transcripts.SessionFileKind.Folder:
+                    SessionActions.OpenInExplorer(file.Path);
+                    break;
+                default:
+                    if (!ImagePreview.OpenWithDefault(file.Path))
+                    {
+                        ShowSidebarError("没能打开文件", file.Path);
+                    }
+                    break;
+            }
+        };
+        var menu = new MenuFlyout();
+        menu.Items.Add(MenuItem("\uE838", "在资源管理器中定位", () => SessionActions.RevealInExplorer(file.Path)));
+        menu.Items.Add(MenuItem("\uE8C8", "复制路径", () => Ui.CopyText(file.Path)));
+        button.ContextFlyout = menu;
+        return button;
     }
 
     private void RefreshAccount()

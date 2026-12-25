@@ -227,6 +227,10 @@
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon Glyph="&#xE713;" FontSize="14" />
                             <TextBlock Text="设置" />
+                            <!-- 缺 CLI 或没接入状态 hooks 时亮红点 -->
+                            <Ellipse x:Name="SettingsDot" Width="7" Height="7" VerticalAlignment="Center" Visibility="Collapsed"
+                                     Fill="{ThemeResource SystemFillColorCriticalBrush}"
+                                     ToolTipService.ToolTip="还有 AI 工具没装好或没接入状态 hooks，点开「设置 → 权限与工具」处理" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
@@ -252,36 +256,10 @@
                 </Grid>
             </Border>
 
-            <!-- 右栏（可折叠） -->
-            <Grid x:Name="RightPane" Grid.Column="2" Padding="16,8,16,16" RowSpacing="18">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <StackPanel Grid.Row="0" Spacing="8">
-                    <TextBlock Text="工作目录" Style="{StaticResource SectionHeaderTextStyle}" />
-                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1" CornerRadius="6" Padding="12">
-                        <StackPanel Orientation="Horizontal" Spacing="10">
-                            <FontIcon Glyph="&#xE8B7;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="选中会话后显示工作目录" TextWrapping="Wrap"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-                <StackPanel Grid.Row="1" Spacing="8">
-                    <TextBlock Text="关联文件" Style="{StaticResource SectionHeaderTextStyle}" />
-                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1" CornerRadius="6" Padding="12">
-                        <TextBlock Text="对话里读写过的文件、拖进来的文件和文件夹会列在这里。" TextWrapping="Wrap"
-                                   Style="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                    </Border>
-                </StackPanel>
-            </Grid>
+            <!-- 右栏（可折叠）：当前会话的工作目录、概览与关联文件，内容在代码里生成 -->
+            <ScrollViewer x:Name="RightPane" Grid.Column="2" VerticalScrollBarVisibility="Auto" Padding="16,8,16,16">
+                <StackPanel x:Name="RightPaneContent" Spacing="18" />
+            </ScrollViewer>
         </Grid>
     </Grid>
 </Window>

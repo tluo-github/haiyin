@@ -37,14 +37,21 @@ public sealed partial class ChatPage : Page
     private TranscriptParser? _parser;
     private TranscriptTail? _tail;
     private bool _sending;
+    // 最近一次解析出的块（只在有新行或重置时重算）；尾部窗口起点（-1 = 还没定）
+    private IReadOnlyList<TimelineBlock> _blocks = [];
+    private int _windowStart = -1;
+    private bool? _lastInteractive;
+    private string? _lastPaneKey;
 
     public ChatPage()
     {
         InitializeComponent();
         NoticeBar.IsOpen = false;
         _timer.Tick += (_, _) => Tick();
+        InputBox.TextChanged += (_, _) => SaveDraft();
         Unloaded += (_, _) =>
         {
+            SaveDraft();
             _timer.Stop();
             if (Hosting is { } h)
             {
@@ -65,9 +72,37 @@ public sealed partial class ChatPage : Page
         {
             h.SessionChanged += OnSessionChanged;
         }
+        RestoreDraft();
         Tick();
         _timer.Start();
         InputBox.Focus(FocusState.Programmatic);
+    }
+
+    // ---------------- 草稿（切会话不丢） ----------------
+
+    private bool _restoring;
+
+    private void RestoreDraft()
+    {
+        if (DraftStore.Load(_sessionId) is not { } draft)
+        {
+            return;
+        }
+        _restoring = true;
+        InputBox.Text = draft.Text;
+        InputBox.SelectionStart = draft.Text.Length;
+        _attachments.Clear();
+        _attachments.AddRange(draft.Attachments.Where(a => File.Exists(a.Path) || Directory.Exists(a.Path)));
+        RenderAttachments();
+        _restoring = false;
+    }
+
+    private void SaveDraft()
+    {
+        if (!_restoring)
+        {
+            DraftStore.Save(_sessionId, InputBox.Text, _attachments);
+        }
     }
 
     private void OnSessionChanged(object? sender, string id)
@@ -90,6 +125,37 @@ public sealed partial class ChatPage : Page
         RenderHeader(_session);
         ReadTranscript(_session);
         RenderActivity(_session);
+        ReportPane();
+    }
+
+    /// <summary>把当前会话的目录、概览与关联文件交给主窗口右栏；内容没变就不重画。</summary>
+    private void ReportPane()
+    {
+        if (_session is not { } s || App.MainWindow is not { } window)
+        {
+            return;
+        }
+        var items = _parser?.Items ?? [];
+        var key = $"{s.Status}|{IsRunning}|{s.Title}|{s.WorkspaceId}|{items.Count}|{_parser?.TurnOutputTokens}";
+        if (key == _lastPaneKey)
+        {
+            return;
+        }
+        _lastPaneKey = key;
+        var messages = items.Count(i => i.Kind is TranscriptItemKind.User or TranscriptItemKind.Reply);
+        long totalIn = 0, totalOut = 0;
+        if (TranscriptLocator.Resolve(s, App.Services.UserProfile) is { } path && App.Services.DailyTokens is { } tokens)
+        {
+            foreach (var row in tokens.ListForFile(path))
+            {
+                totalIn += row.TokensIn + row.TokensCacheRead + row.TokensCacheWrite;
+                totalOut += row.TokensOut;
+            }
+        }
+        var workspace = s.WorkspaceId is { } wsId ? App.Services.Workspaces?.Get(wsId) : null;
+        window.ShowSessionPane(new SessionPaneInfo(
+            s, IsRunning, workspace, messages, _parser?.TurnOutputTokens ?? 0, totalIn, totalOut,
+            SessionFilesExtractor.Extract(items, s.Cwd)));
     }
 
     // ---------------- 顶部 ----------------
@@ -183,11 +249,13 @@ public sealed partial class ChatPage : Page
         {
             return;
         }
+        var fresh = false;
         if (_tail is null || !string.Equals(_tail.Path, path, StringComparison.OrdinalIgnoreCase))
         {
             _tail = new TranscriptTail(path);
             _parser = new TranscriptParser(s.Tool);
             ClearTimeline();
+            fresh = true;
         }
 
         IReadOnlyList<string> lines;
@@ -203,10 +271,22 @@ public sealed partial class ChatPage : Page
         {
             _parser!.Reset();
             ClearTimeline();
+            fresh = true;
         }
         if (lines.Count > 0)
         {
             _parser!.Feed(lines);
+        }
+        // 空闲轮询：没有新行、也没有运行状态变化（询问卡片能否作答）就什么都不做
+        var interactive = IsRunning;
+        if (lines.Count == 0 && !fresh && interactive == _lastInteractive)
+        {
+            return;
+        }
+        _lastInteractive = interactive;
+        if (lines.Count > 0 || fresh)
+        {
+            _blocks = TimelineBlocks.Build(_parser!.Items);
         }
         SyncTimeline(lines.Count > 0);
     }
@@ -215,6 +295,10 @@ public sealed partial class ChatPage : Page
     {
         _views.Clear();
         TimelineStack.Children.Clear();
+        _blocks = [];
+        _windowStart = -1;
+        _lastInteractive = null;
+        LoadEarlierButton.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>按块比对：没变的保留，变了的替换，新增的追加；询问卡片在「能否作答」变化时也重建。</summary>
@@ -224,15 +308,25 @@ public sealed partial class ChatPage : Page
         {
             return;
         }
-        var blocks = TimelineBlocks.Build(_parser.Items);
+        var blocks = _blocks;
         var pending = PendingQuestion(blocks);
         var interactive = IsRunning;
         var atBottom = Scroller.VerticalOffset >= Scroller.ScrollableHeight - 60;
         var changed = false;
 
-        for (var i = 0; i < blocks.Count; i++)
+        // 尾部窗口：首次只渲染最近一页，起点锚定后新块只在尾部追加
+        var start = _windowStart < 0 ? TimelineWindow.InitialStart(blocks.Count) : TimelineWindow.Keep(_windowStart, blocks.Count);
+        if (_windowStart >= 0 && start != _windowStart)
         {
-            var block = blocks[i];
+            _views.Clear();
+            TimelineStack.Children.Clear();
+        }
+        _windowStart = start;
+        var visibleCount = blocks.Count - start;
+
+        for (var i = 0; i < visibleCount; i++)
+        {
+            var block = blocks[start + i];
             var wantInteractive = block.Kind == TimelineBlockKind.Question && ReferenceEquals(block.First, pending) && interactive;
             if (i < _views.Count && _views[i].Block.SameAs(block) && _views[i].Interactive == wantInteractive)
             {
@@ -251,14 +345,29 @@ public sealed partial class ChatPage : Page
             }
             changed = true;
         }
-        while (_views.Count > blocks.Count)
+        while (_views.Count > visibleCount)
         {
             _views.RemoveAt(_views.Count - 1);
             TimelineStack.Children.RemoveAt(TimelineStack.Children.Count - 1);
             changed = true;
         }
 
-        // 最后一条消息的复制 / 时间常显，其余悬停才显示。
+        UpdateFooters();
+        UpdateLoadEarlier();
+        EmptyText.Visibility = _views.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (changed || hasNewLines)
+        {
+            ReportPane();
+        }
+        if ((changed || hasNewLines) && atBottom)
+        {
+            _ui.TryEnqueue(DispatcherQueuePriority.Low, () => Scroller.ChangeView(null, Scroller.ScrollableHeight, null, disableAnimation: true));
+        }
+    }
+
+    /// <summary>最后一条消息的复制 / 时间常显，其余悬停才显示。</summary>
+    private void UpdateFooters()
+    {
         var lastMessage = _views.FindLastIndex(v => v.Footer is not null);
         for (var i = 0; i < _views.Count; i++)
         {
@@ -268,16 +377,41 @@ public sealed partial class ChatPage : Page
                 footer.Opacity = i == lastMessage ? 1 : 0;
             }
         }
-
-        EmptyText.Visibility = _views.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if ((changed || hasNewLines) && atBottom)
-        {
-            _ui.TryEnqueue(DispatcherQueuePriority.Low, () => Scroller.ChangeView(null, Scroller.ScrollableHeight, null, disableAnimation: true));
-        }
     }
 
-    private TranscriptItem? PendingQuestion() =>
-        _parser is null ? null : PendingQuestion(TimelineBlocks.Build(_parser.Items));
+    private void UpdateLoadEarlier()
+    {
+        LoadEarlierButton.Visibility = _windowStart > 0 ? Visibility.Visible : Visibility.Collapsed;
+        LoadEarlierButton.Content = string.Format(CultureInfo.CurrentCulture, "加载更早记录（剩余 {0} 条）", Math.Max(0, _windowStart));
+    }
+
+    /// <summary>向上多展开一页，保持当前阅读位置不跳。</summary>
+    private void OnLoadEarlierClick(object sender, RoutedEventArgs e)
+    {
+        if (_windowStart <= 0)
+        {
+            return;
+        }
+        var newStart = TimelineWindow.LoadEarlier(_windowStart);
+        var pending = PendingQuestion(_blocks);
+        var interactive = IsRunning;
+        var extentBefore = Scroller.ExtentHeight;
+        var offsetBefore = Scroller.VerticalOffset;
+        for (var i = _windowStart - 1; i >= newStart; i--)
+        {
+            var block = _blocks[i];
+            var view = BuildBlock(block, block.Kind == TimelineBlockKind.Question && ReferenceEquals(block.First, pending) && interactive);
+            _views.Insert(0, view);
+            TimelineStack.Children.Insert(0, view.Element);
+        }
+        _windowStart = newStart;
+        UpdateFooters();
+        UpdateLoadEarlier();
+        Scroller.UpdateLayout();
+        Scroller.ChangeView(null, offsetBefore + (Scroller.ExtentHeight - extentBefore), null, disableAnimation: true);
+    }
+
+    private TranscriptItem? PendingQuestion() => PendingQuestion(_blocks);
 
     /// <summary>最新一条还没回答的询问（只认最后一张询问卡片）。</summary>
     private static TranscriptItem? PendingQuestion(IReadOnlyList<TimelineBlock> blocks) =>
@@ -445,41 +579,10 @@ public sealed partial class ChatPage : Page
         return row;
     }
 
-    private static async Task LoadImageAsync(Image target, string path, int decodeHeight)
-    {
-        try
-        {
-            var bitmap = new BitmapImage { DecodePixelHeight = decodeHeight };
-            await using var stream = File.OpenRead(path);
-            await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
-            target.Source = bitmap;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
-        {
-            // 图片读不了就不显示缩略图。
-        }
-    }
+    private static Task LoadImageAsync(Image target, string path, int decodeHeight) =>
+        ImagePreview.LoadAsync(target, path, decodeHeight);
 
-    private async Task PreviewImageAsync(string path)
-    {
-        var image = new Image { Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform, MaxHeight = 620, MaxWidth = 860 };
-        await LoadImageAsync(image, path, 0);
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme,
-            Title = Path.GetFileName(path),
-            Content = image,
-            PrimaryButtonText = "用默认程序打开",
-            CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        dialog.Resources["ContentDialogMaxWidth"] = 960.0;
-        if (await Ui.ShowDialogAsync(dialog) == ContentDialogResult.Primary)
-        {
-            using var _ = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-        }
-    }
+    private Task PreviewImageAsync(string path) => ImagePreview.ShowAsync(XamlRoot, ActualTheme, path);
 
     // ---------------- 附件：拖入、粘贴 ----------------
 
@@ -569,6 +672,7 @@ public sealed partial class ChatPage : Page
         }
         _attachments.Add(Attachments.Classify(path));
         RenderAttachments();
+        SaveDraft();
         InputBox.Focus(FocusState.Programmatic);
     }
 
@@ -600,6 +704,7 @@ public sealed partial class ChatPage : Page
             {
                 _attachments.Remove(attachment);
                 RenderAttachments();
+                SaveDraft();
             });
             chip.Children.Add(remove);
             var border = new Border { Style = Ui.Style("AttachmentChipStyle"), Child = chip };
@@ -651,6 +756,7 @@ public sealed partial class ChatPage : Page
             InputBox.Text = "";
             _attachments.Clear();
             RenderAttachments();
+            DraftStore.Clear(_sessionId);
             NoticeBar.IsOpen = false;
             App.MainWindow?.RefreshSidebar();
         }

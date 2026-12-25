@@ -125,6 +125,21 @@ internal sealed class AppServices : IDisposable
         return missing.Count == 0 ? null : "还需要：" + string.Join("、", missing);
     }
 
+    /// <summary>左栏「设置」红点：一个能用的 AI 工具都没有，或已装的 CLI 没接入状态 hooks（还没检测过不提示）。</summary>
+    public bool NeedsSetupAttention
+    {
+        get
+        {
+            if (LastEnvironment is not { } r)
+            {
+                return false;
+            }
+            var noneReady = MissingFor(SessionTool.Claude) is not null && MissingFor(SessionTool.Agy) is not null;
+            var hooksMissing = (r.Claude.Installed && !r.ClaudeHooks.Installed) || (r.Agy.Installed && !r.AgyHooks.Installed);
+            return noneReady || hooksMissing;
+        }
+    }
+
     /// <summary>技能登记与分发（数据库打不开时为 null）。</summary>
     public SkillManager? Skills => _skills ??= Db is null ? null : new SkillManager(new SkillStore(Db), SkillManager.DefaultTargets(UserProfile));
 

@@ -78,6 +78,23 @@ internal static class SessionActions
         }
     }
 
+    /// <summary>在资源管理器里定位到文件（选中它）。</summary>
+    public static void RevealInExplorer(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path))
+        {
+            return;
+        }
+        try
+        {
+            using var _ = Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select," + path }, UseShellExecute = false });
+        }
+        catch (Win32Exception)
+        {
+            // 打不开就算了
+        }
+    }
+
     /// <summary>弹改名框；确定且标题非空时返回新标题。</summary>
     public static async Task<string?> AskTitleAsync(XamlRoot root, ElementTheme theme, string current)
     {
