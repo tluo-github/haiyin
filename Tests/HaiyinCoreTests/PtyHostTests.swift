@@ -720,6 +720,61 @@ final class PtyHostTests: XCTestCase {
     _ = readerDone.wait(timeout: .now() + 2.0)
   }
 
+  // MARK: - T227：PtySession.pressCtrlC 与 PtyHostClient.pressCtrlC 协议往返
+
+  func testPtySessionAndHostClientPressCtrlCRoundTrip() throws {
+    // 1. 直接验证 PtySession.pressCtrlC 精确写入单字节 0x03（不带换行）
+    let directSession = try PtySession(
+      command: "stty raw -echo; dd bs=1 count=1 2>/dev/null | od -An -tx1; echo CTRL_C_DIRECT_DONE",
+      directory: tempDir.path,
+      title: "CtrlC直测"
+    )
+    activeSessions.append(directSession)
+
+    // 短等子进程进入 stty raw + dd 阻塞读
+    Thread.sleep(forTimeInterval: 0.25)
+    try directSession.pressCtrlC()
+
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        let out = directSession.recentOutput()
+        return out.contains("03") && out.contains("CTRL_C_DIRECT_DONE")
+      },
+      "PtySession.pressCtrlC 应精确写入单字节 0x03，实际输出：\(directSession.recentOutput())"
+    )
+
+    // 2. 验证 PtyHostClient.pressCtrlC → PtyHostServer → PtySession.pressCtrlC Unix Socket RPC 往返
+    let sockPath = tempDir.appendingPathComponent("ctrlc-rpc.sock").path
+    createdSocketPaths.append(sockPath)
+
+    let server = PtyHostServer(socketPath: sockPath, pidPath: nil)
+    activeServers.append(server)
+    try server.start()
+
+    let info = try PtyHostClient.start(
+      command: "stty raw -echo; dd bs=1 count=1 2>/dev/null | od -An -tx1; echo CTRL_C_RPC_DONE; sleep 5",
+      directory: tempDir.path,
+      title: "CtrlC-RPC",
+      socketPath: sockPath,
+      autoStart: false
+    )
+
+    Thread.sleep(forTimeInterval: 0.25)
+    try PtyHostClient.pressCtrlC(sessionId: info.sessionId, socketPath: sockPath, autoStart: false)
+
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        guard let out = try? PtyHostClient.tail(sessionId: info.sessionId, socketPath: sockPath, autoStart: false) else {
+          return false
+        }
+        return out.contains("03") && out.contains("CTRL_C_RPC_DONE")
+      },
+      "PtyHostClient.pressCtrlC RPC 往返未收到 0x03，实际输出：\((try? PtyHostClient.tail(sessionId: info.sessionId, socketPath: sockPath, autoStart: false)) ?? "")"
+    )
+
+    try PtyHostClient.stop(sessionId: info.sessionId, socketPath: sockPath, autoStart: false)
+  }
+
   // MARK: - 辅助轮询
 
   private func waitUntil(timeout: TimeInterval, condition: () -> Bool) -> Bool {

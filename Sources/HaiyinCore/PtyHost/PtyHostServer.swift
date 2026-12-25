@@ -509,6 +509,17 @@ public final class PtyHostServer: @unchecked Sendable {
         return .failure(error.localizedDescription, notFound: !session.isAlive)
       }
 
+    case .pressCtrlC:
+      guard let sid = req.sessionId, let session = lookupSession(sid) else {
+        return .failure("找不到后台 PTY 会话：\(req.sessionId ?? "")", notFound: true)
+      }
+      do {
+        try session.pressCtrlC()
+        return PtyHostResponse(ok: true)
+      } catch {
+        return .failure(error.localizedDescription, notFound: !session.isAlive)
+      }
+
     case .rename:
       guard let sid = req.sessionId, let session = lookupSession(sid) else {
         return .failure("找不到后台 PTY 会话：\(req.sessionId ?? "")", notFound: true)

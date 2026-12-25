@@ -1493,4 +1493,216 @@ final class HookTests: XCTestCase {
     XCTAssertEqual(workingRec.state, .working)
     XCTAssertNil(workingRec.waitingDetail)
   }
+
+  // MARK: - T227：ClaudeInterruptProbe、HookStore.recordUserInterruptReset 与 ClaudeInterruptWatch
+
+  func testClaudeInterruptProbeOutcomesAndEscapedQuoteProtection() throws {
+    // 1. 不存在的文件返 .unknown
+    let missingPath = tempDir.appendingPathComponent("missing-claude.jsonl").path
+    XCTAssertEqual(ClaudeInterruptProbe(sessionFile: missingPath).check(), .unknown)
+
+    // 2. 构造前文件里已存在的旧中断标记不应被误读
+    let file = tempDir.appendingPathComponent("claude-session.jsonl")
+    let initial = #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"# + "\n"
+    try Data(initial.utf8).write(to: file)
+
+    let probe1 = ClaudeInterruptProbe(sessionFile: file.path)
+    XCTAssertEqual(probe1.check(), .unknown, "无新增字节必须返回 .unknown")
+
+    func appendLine(_ line: String) throws {
+      let handle = try FileHandle(forWritingTo: file)
+      defer { try? handle.close() }
+      try handle.seekToEnd()
+      try handle.write(contentsOf: Data((line + "\n").utf8))
+    }
+
+    // 3. 正文里引用转义引号与提示文本：绝不能误命中 .interrupted
+    let quotedUserLine = #"{"type":"user","message":{"role":"user","content":"说明：正文里写了 \"text\":\"[Request interrupted by user] 和 [Request interrupted by user]"}}"#
+    try appendLine(quotedUserLine)
+    XCTAssertEqual(probe1.check(), .unknown, "正文里引用转义引号不应误判为 .interrupted")
+
+    // 4. 收到 assistant 输出（正文同样引用转义中断串）→ .output
+    let probe2 = ClaudeInterruptProbe(sessionFile: file.path)
+    let assistantQuoted = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"解释一下 \"content\":\"[Request interrupted by user 的含义"}]}}"#
+    try appendLine(assistantQuoted)
+    XCTAssertEqual(probe2.check(), .output)
+
+    // 5. 追加真正的 text 字段打断标记 → .interrupted
+    let probe3 = ClaudeInterruptProbe(sessionFile: file.path)
+    let textInterrupted = #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#
+    try appendLine(textInterrupted)
+    XCTAssertEqual(probe3.check(), .interrupted)
+
+    // 6. 追加 content 字段打断标记 → .interrupted
+    let probe4 = ClaudeInterruptProbe(sessionFile: file.path)
+    let contentInterrupted = #"{"type":"user","message":{"role":"user","content":"[Request interrupted by user]"}}"#
+    try appendLine(contentInterrupted)
+    XCTAssertEqual(probe4.check(), .interrupted)
+  }
+
+  func testRecordUserInterruptResetOnlyResetsStaleWorkingHook() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-interrupt-reset").path
+    let env = ["HAIYIN_PANE_ID": "pty-reset001"]
+    let t0 = Date(timeIntervalSince1970: 1_765_300_000)
+
+    // 初始写入 UserPromptSubmit -> working
+    let submit = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "UserPromptSubmit",
+      "session_id": "claude-reset-1",
+      "transcript_path": "/tmp/claude-reset-1.jsonl",
+      "cwd": "/Users/demo/repo",
+      "prompt": "帮我检查日志"
+    ])
+    let working = try XCTUnwrap(HookStore.ingest(tool: .claude, stdinData: submit, env: env, now: t0, hooksDir: hooksDir))
+    XCTAssertEqual(working.state, .working)
+
+    // 当前仍为 working 且未超过基准时间戳 → 成功复位为 idle
+    let reset = try XCTUnwrap(HookStore.recordUserInterruptReset(
+      tool: .claude,
+      paneId: "pty-reset001",
+      sessionId: "claude-reset-1",
+      cwd: "/Users/demo/repo",
+      transcriptPath: "/tmp/claude-reset-1.jsonl",
+      notAfterEpoch: working.updatedAtEpoch,
+      hooksDir: hooksDir,
+      now: t0.addingTimeInterval(2)
+    ))
+    XCTAssertEqual(reset.event, "UserInterruptReset")
+    XCTAssertEqual(reset.state, .idle)
+    XCTAssertEqual(reset.lastPrompt, "帮我检查日志")
+
+    // 已是 idle 时再次调用 → 返回 nil，不覆写
+    XCTAssertNil(HookStore.recordUserInterruptReset(
+      tool: .claude,
+      paneId: "pty-reset001",
+      sessionId: "claude-reset-1",
+      hooksDir: hooksDir,
+      now: t0.addingTimeInterval(3)
+    ))
+
+    // 再次进入 working，但随后出现更新的 PreToolUse（时间戳 > 基准）→ 绝不覆盖更新的 working
+    let submit2 = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "UserPromptSubmit",
+      "session_id": "claude-reset-1",
+      "prompt": "第二轮"
+    ])
+    let w2 = try XCTUnwrap(HookStore.ingest(tool: .claude, stdinData: submit2, env: env, now: t0.addingTimeInterval(10), hooksDir: hooksDir))
+    let preTool = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "PreToolUse",
+      "session_id": "claude-reset-1",
+      "tool_name": "Bash",
+      "tool_input": ["command": "ls"]
+    ])
+    _ = HookStore.ingest(tool: .claude, stdinData: preTool, env: env, now: t0.addingTimeInterval(12), hooksDir: hooksDir)
+
+    let rejectedNewerWorking = HookStore.recordUserInterruptReset(
+      tool: .claude,
+      paneId: "pty-reset001",
+      sessionId: "claude-reset-1",
+      notAfterEpoch: w2.updatedAtEpoch,
+      hooksDir: hooksDir,
+      now: t0.addingTimeInterval(13)
+    )
+    XCTAssertNil(rejectedNewerWorking, "存在更新的合法 working hook 时绝不能覆盖")
+
+    // 收到 Stop -> done 后同样绝不能被覆盖
+    let stop = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "Stop",
+      "session_id": "claude-reset-1",
+      "last_assistant_message": "完成了"
+    ])
+    _ = HookStore.ingest(tool: .claude, stdinData: stop, env: env, now: t0.addingTimeInterval(15), hooksDir: hooksDir)
+    let rejectedDone = HookStore.recordUserInterruptReset(
+      tool: .claude,
+      paneId: "pty-reset001",
+      sessionId: "claude-reset-1",
+      hooksDir: hooksDir,
+      now: t0.addingTimeInterval(16)
+    )
+    XCTAssertNil(rejectedDone, "状态已为 done 时绝不能覆盖")
+
+    let finalStates = HookStore().loadStates(hooksDir: hooksDir)
+    let latest = HookStore.matchRecord(paneId: "pty-reset001", tool: .claude, processStartDate: nil, in: finalStates)
+    XCTAssertEqual(latest?.state, .done)
+    XCTAssertEqual(latest?.event, "Stop")
+  }
+
+  func testClaudeInterruptWatchCoversInterruptedOutputRetractedAndHookSuperseded() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-watch-int").path
+    let clearDir = tempDir.appendingPathComponent("pending-clear").path
+    let sessionFile = tempDir.appendingPathComponent("watch-session.jsonl")
+    try Data("{}".utf8).write(to: sessionFile)
+
+    func writeWorkingHook(paneId: String, sessionId: String, at date: Date) throws {
+      let data = try JSONSerialization.data(withJSONObject: [
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": sessionId,
+        "transcript_path": sessionFile.path,
+        "cwd": "/Users/demo/repo",
+        "prompt": "跑任务"
+      ])
+      _ = HookStore.ingest(tool: .claude, stdinData: data, env: ["HAIYIN_PANE_ID": paneId], now: date, hooksDir: hooksDir)
+    }
+
+    func appendSessionLine(_ line: String) throws {
+      let handle = try FileHandle(forWritingTo: sessionFile)
+      defer { try? handle.close() }
+      try handle.seekToEnd()
+      try handle.write(contentsOf: Data(("\n" + line).utf8))
+    }
+
+    let t0 = Date(timeIntervalSince1970: 1_765_400_000)
+
+    // 场景 1：命中 .interrupted → 立刻复位为 idle，且不写 pending-clear
+    try writeWorkingHook(paneId: "pty-w1", sessionId: "s-w1", at: t0)
+    let p1 = ClaudeInterruptWatch.prepare(paneId: "pty-w1", sessionFile: sessionFile.path, sessionId: "s-w1", cwd: "/Users/demo/repo", hooksDir: hooksDir, pendingClearDir: clearDir)
+    try appendSessionLine(#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#)
+    let r1 = ClaudeInterruptWatch.runSync(p1, windowDuration: 0.2, pollInterval: 0.01, sleep: { _ in }, now: { t0.addingTimeInterval(1) })
+    XCTAssertEqual(r1, .interruptedReset)
+    XCTAssertFalse(PendingLineClearStore.hasValidMark(paneId: "pty-w1", dir: clearDir, now: t0.addingTimeInterval(1)))
+    let st1 = HookStore.matchRecord(paneId: "pty-w1", tool: .claude, processStartDate: nil, in: HookStore().loadStates(hooksDir: hooksDir))
+    XCTAssertEqual(st1?.state, .idle)
+    XCTAssertEqual(st1?.event, "UserInterruptReset")
+
+    // 场景 2：命中 .output → 不动状态、不标清行
+    try writeWorkingHook(paneId: "pty-w2", sessionId: "s-w2", at: t0)
+    let p2 = ClaudeInterruptWatch.prepare(paneId: "pty-w2", sessionFile: sessionFile.path, sessionId: "s-w2", cwd: "/Users/demo/repo", hooksDir: hooksDir, pendingClearDir: clearDir)
+    try appendSessionLine(#"{"type":"assistant","message":{"content":[{"type":"text","text":"开始回答"}]}}"#)
+    let r2 = ClaudeInterruptWatch.runSync(p2, windowDuration: 0.2, pollInterval: 0.01, sleep: { _ in }, now: { t0.addingTimeInterval(1) })
+    XCTAssertEqual(r2, .outputDetected)
+    XCTAssertFalse(PendingLineClearStore.hasValidMark(paneId: "pty-w2", dir: clearDir, now: t0.addingTimeInterval(1)))
+    let st2 = HookStore.matchRecord(paneId: "pty-w2", tool: .claude, processStartDate: nil, in: HookStore().loadStates(hooksDir: hooksDir))
+    XCTAssertEqual(st2?.state, .working)
+
+    // 场景 3：满 3 秒窗口仍 .unknown（未输出即撤回输入框）→ 复位为 idle 且写入 pending-clear 标记
+    try writeWorkingHook(paneId: "pty-w3", sessionId: "s-w3", at: t0)
+    let p3 = ClaudeInterruptWatch.prepare(paneId: "pty-w3", sessionFile: sessionFile.path, sessionId: "s-w3", cwd: "/Users/demo/repo", hooksDir: hooksDir, pendingClearDir: clearDir)
+    var fakeClock = t0.addingTimeInterval(0.1)
+    let r3 = ClaudeInterruptWatch.runSync(
+      p3,
+      windowDuration: 3.0,
+      pollInterval: 0.25,
+      sleep: { dt in fakeClock = fakeClock.addingTimeInterval(dt) },
+      now: { fakeClock }
+    )
+    XCTAssertEqual(r3, .retractedResetAndMarkedClear)
+    XCTAssertTrue(PendingLineClearStore.hasValidMark(paneId: "pty-w3", dir: clearDir, now: fakeClock))
+    let st3 = HookStore.matchRecord(paneId: "pty-w3", tool: .claude, processStartDate: nil, in: HookStore().loadStates(hooksDir: hooksDir))
+    XCTAssertEqual(st3?.state, .idle)
+
+    // 场景 4：窗口内来了新的合法 Stop hook → 立刻停止探查、绝不覆写、不标清行
+    try writeWorkingHook(paneId: "pty-w4", sessionId: "s-w4", at: t0)
+    let p4 = ClaudeInterruptWatch.prepare(paneId: "pty-w4", sessionFile: sessionFile.path, sessionId: "s-w4", cwd: "/Users/demo/repo", hooksDir: hooksDir, pendingClearDir: clearDir)
+    let stopData = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "Stop",
+      "session_id": "s-w4",
+      "last_assistant_message": "正常结束"
+    ])
+    _ = HookStore.ingest(tool: .claude, stdinData: stopData, env: ["HAIYIN_PANE_ID": "pty-w4"], now: t0.addingTimeInterval(0.5), hooksDir: hooksDir)
+    let r4 = ClaudeInterruptWatch.runSync(p4, windowDuration: 3.0, pollInterval: 0.25, sleep: { _ in }, now: { t0.addingTimeInterval(1) })
+    XCTAssertEqual(r4, .supersededByHook)
+    XCTAssertFalse(PendingLineClearStore.hasValidMark(paneId: "pty-w4", dir: clearDir, now: t0.addingTimeInterval(1)))
+    let st4 = HookStore.matchRecord(paneId: "pty-w4", tool: .claude, processStartDate: nil, in: HookStore().loadStates(hooksDir: hooksDir))
+    XCTAssertEqual(st4?.state, .done)
+  }
 }

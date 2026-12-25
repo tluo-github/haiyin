@@ -82,6 +82,114 @@ public final class HookStore: @unchecked Sendable {
     return record
   }
 
+  /// 仅在用户显式按 Esc / 点「打断」并由只读中断探查确认中断或未输出撤回时调用：
+  /// 仅当该会话/分屏在磁盘上的最新 hook 状态仍停留在 `.working`，且未被比基准时刻更新的新一轮 hook 覆盖时，
+  /// 原子写入一条 `event: "UserInterruptReset"`、`state: .idle` 的快照并同步更新分屏绑定与当日事件日志。
+  @discardableResult
+  public static func recordUserInterruptReset(
+    tool: AITool,
+    paneId: String,
+    sessionId: String? = nil,
+    cwd: String? = nil,
+    transcriptPath: String? = nil,
+    notAfterEpoch: Double? = nil,
+    hooksDir: String = HaiyinPaths.hooksDir,
+    now: Date = Date()
+  ) -> HookStateRecord? {
+    let trimmedPane = paneId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedPane.isEmpty else { return nil }
+
+    let panesDir = hooksDir + "/panes"
+    try? FileManager.default.createDirectory(atPath: panesDir, withIntermediateDirectories: true)
+    let lockPath = panesDir + "/.lock"
+    let fd = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+    if fd >= 0 {
+      flock(fd, LOCK_EX)
+    }
+    defer {
+      if fd >= 0 {
+        flock(fd, LOCK_UN)
+        close(fd)
+      }
+    }
+
+    // 直接从磁盘读取最新状态快照，不依赖内存缓存，避免并发竞态
+    let states = HookStore().loadStates(hooksDir: hooksDir)
+    let trimmedSessionId = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let boundId = (trimmedSessionId?.isEmpty == false) ? trimmedSessionId : nil
+    let matched: HookStateRecord? = {
+      if let hit = matchRecord(
+        paneId: trimmedPane,
+        tool: tool,
+        processStartDate: nil,
+        boundSessionId: boundId,
+        in: states
+      ) {
+        return hit
+      }
+      if let sid = boundId {
+        let statePath = stateFilePath(tool: tool, sessionId: sid, hooksDir: hooksDir)
+        if let data = FileManager.default.contents(atPath: statePath),
+           let decoded = try? JSONDecoder().decode(HookStateRecord.self, from: data),
+           decoded.nested != true,
+           decoded.paneId == nil || decoded.paneId == trimmedPane {
+          return decoded
+        }
+      }
+      return nil
+    }()
+
+    guard let latest = matched else { return nil }
+    // 只有当前仍卡在 working 才允许复位，绝不覆盖 done / idle / waiting / error / off
+    guard latest.state == .working else { return nil }
+    // 若已有比基准时刻更新的合法 hook 事件（例如新一轮 UserPromptSubmit / PreToolUse），绝不覆盖
+    if let maxEpoch = notAfterEpoch, latest.updatedAtEpoch > maxEpoch {
+      return nil
+    }
+    let nowEpoch = now.timeIntervalSince1970
+    if notAfterEpoch == nil, latest.updatedAtEpoch > nowEpoch {
+      return nil
+    }
+
+    let resolvedEpoch = max(nowEpoch, latest.updatedAtEpoch + 0.001)
+    let resolvedDate = Date(timeIntervalSince1970: resolvedEpoch)
+    let cleanCwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTranscript = transcriptPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let rawReset = HookStateRecord(
+      tool: latest.tool,
+      sessionId: latest.sessionId,
+      transcriptPath: (cleanTranscript?.isEmpty == false) ? cleanTranscript : latest.transcriptPath,
+      cwd: (cleanCwd?.isEmpty == false) ? cleanCwd : latest.cwd,
+      paneId: latest.paneId ?? trimmedPane,
+      event: "UserInterruptReset",
+      state: .idle,
+      detail: "已打断",
+      updatedAt: HaiyinTime.iso(resolvedDate),
+      updatedAtEpoch: resolvedEpoch
+    )
+    var record = rawReset.merging(previous: latest)
+    // 保留非 nested 标记，同步更新分屏主会话绑定状态为 idle
+    record.nested = nil
+    updatePaneBindingLocked(for: record, paneId: trimmedPane, hooksDir: hooksDir)
+
+    let statePath = stateFilePath(tool: record.tool, sessionId: record.sessionId, hooksDir: hooksDir)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    if let encoded = try? encoder.encode(record) {
+      try? HaiyinPaths.atomicWrite(encoded, to: statePath)
+      HookStore.shared.invalidateCache(forPath: statePath)
+    }
+
+    let eventLine = HookEventLine(from: record)
+    if let lineData = try? encoder.encode(eventLine),
+       let lineText = String(data: lineData, encoding: .utf8) {
+      try? HaiyinPaths.appendLine(lineText, to: eventsFilePath(date: resolvedDate, hooksDir: hooksDir))
+    }
+
+    return record
+  }
+
   /// 在文件锁保护下判断并更新分屏当前绑定的主会话；任何 I/O 异常静默降级为放行，绝不阻塞或抛错。
   private static func updatePaneBinding(
     for record: HookStateRecord,
@@ -101,7 +209,15 @@ public final class HookStore: @unchecked Sendable {
         close(fd)
       }
     }
+    return updatePaneBindingLocked(for: record, paneId: paneId, hooksDir: hooksDir)
+  }
 
+  @discardableResult
+  private static func updatePaneBindingLocked(
+    for record: HookStateRecord,
+    paneId: String,
+    hooksDir: String
+  ) -> Bool {
     let bindingPath = paneBindingFilePath(paneId: paneId, hooksDir: hooksDir)
     let existing: HookPaneSessionPolicy.PaneBinding? = {
       guard let data = FileManager.default.contents(atPath: bindingPath) else { return nil }
@@ -180,6 +296,13 @@ public final class HookStore: @unchecked Sendable {
   public func clearCache() {
     lock.lock()
     cache.removeAll()
+    lock.unlock()
+  }
+
+  /// 使单条快照路径的内存缓存失效，避免同一秒内连续覆写导致 mtime 缓存滞后
+  func invalidateCache(forPath path: String) {
+    lock.lock()
+    cache.removeValue(forKey: path)
     lock.unlock()
   }
 

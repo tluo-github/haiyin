@@ -1159,6 +1159,9 @@ public enum HaiyinCoordinator {
         continue
       }
 
+      // 若该分屏存在未输出打断留下的待清行标记，先消费并按一次 Ctrl+C 清空残留输入，再继续发消息或 /clear
+      clearPendingInputLineIfNeeded(paneId: pane.sessionId, timeout: scriptTimeout(5))
+
       // --new：先发 /clear（Claude/agy）或 /new（Codex），等对方收到新会话的 SessionStart 回到空闲再发正文
       if resetBeforeSend {
         let resetCmd = target.tool == .codex ? "/new" : "/clear"

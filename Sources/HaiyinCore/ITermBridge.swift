@@ -322,6 +322,44 @@ public enum ITermBridge {
     }
   }
 
+  /// 生成向指定分屏发送一次 Ctrl+C（ASCII 3，不换行）的 AppleScript（纯函数，方便单测）
+  public static func pressCtrlCScript() -> String {
+    """
+    on run argv
+      set targetId to item 1 of argv
+      tell application "iTerm2"
+        repeat with w in windows
+          repeat with t in tabs of w
+            repeat with s in sessions of t
+              if (unique ID of s) is targetId then
+                tell s to write text (ASCII character 3) newline no
+                return "ok"
+              end if
+            end repeat
+          end repeat
+        end repeat
+      end tell
+      return "missing"
+    end run
+    """
+  }
+
+  /// 只发一次 Ctrl+C（`0x03`，不换行），用于清空 Claude Code 未输出被打断后退回输入框的残留内容
+  public static func pressCtrlC(sessionId: String, timeout: TimeInterval = 15) throws {
+    if PtyHostProtocol.isPtySessionId(sessionId) {
+      try PtyHostClient.pressCtrlC(sessionId: sessionId, timeout: timeout)
+      return
+    }
+    guard ProcessScanner.isITermRunning() else {
+      throw HaiyinError.itermNotRunning
+    }
+    let out = try runAppleScript(pressCtrlCScript(), args: [sessionId], timeout: timeout)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if out != "ok" {
+      throw HaiyinError.targetOffline(name: sessionId)
+    }
+  }
+
   /// 切到指定分屏并把 iTerm2 拿到前台
   public static func focus(sessionId: String, timeout: TimeInterval = 15) throws {
     if PtyHostProtocol.isPtySessionId(sessionId) {
