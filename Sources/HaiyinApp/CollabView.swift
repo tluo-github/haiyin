@@ -1976,6 +1976,42 @@ enum PreviewTarget: Hashable, Identifiable {
 
 // MARK: - 详情（中间居中对话 + 按需文件预览 + 右侧可收起信息栏）
 
+/// 单会话时间线是否需要重读的纯逻辑判断（`mtime` + `fileSize` 双重变化检测，防半行截断或同 tick 二次写入漏读）
+enum SessionTimelineSync {
+  static func needsReload(
+    currentMtime: Date?,
+    lastLoadedMtime: Date?,
+    currentSize: UInt64,
+    loadedEnd: UInt64?,
+    isOpenCode: Bool
+  ) -> Bool {
+    if isOpenCode {
+      return currentMtime != lastLoadedMtime
+    }
+    if currentMtime != lastLoadedMtime {
+      return true
+    }
+    guard let loadedEnd else { return true }
+    return currentSize != loadedEnd
+  }
+
+  /// 读取完成后应记录的 `lastLoadedMtime`：
+  /// 文件型会话若尾部仍有未闭合半行（`currentSize > loadedEnd`），不把 `lastLoadedMtime` 锁定成当前 `mtime`，
+  /// 配合 `size != loadedEnd` 保证下一轮立刻补读。
+  static func settledMtime(
+    currentMtime: Date?,
+    previousMtime: Date?,
+    currentSize: UInt64,
+    loadedEnd: UInt64,
+    isOpenCode: Bool
+  ) -> Date? {
+    if !isOpenCode, currentSize > loadedEnd {
+      return previousMtime == currentMtime ? nil : previousMtime
+    }
+    return currentMtime
+  }
+}
+
 struct AgentDetail: View {
   @Environment(Collab.self) private var collab
   var row: AgentRow
@@ -1996,6 +2032,8 @@ struct AgentDetail: View {
   @State private var liveSteps: AgentStepPlan?
   @State private var lastLoadedMtime: Date?
   @State private var loadedSessionFile: String?
+  @State private var activeTimelineLoad: (file: String, id: UUID)?
+  @State private var pendingTimelineReload: (force: Bool, triggerExtrasIfNeeded: Bool)?
   /// 切到另一个会话、正在后台读记录时为 true：中间显示大菊花（后台定时刷新不触发）
   @State private var loadingSession = false
   @State private var extrasScheduler = SessionExtrasScheduler()
@@ -2151,6 +2189,7 @@ struct AgentDetail: View {
       )
 
       if loadedSessionFile != targetFile {
+        pendingTimelineReload = nil
         if let targetFile, let cached = SessionDetailCache.shared.get(targetFile) {
           timeline = cached.timeline
           images = cached.images
@@ -2191,11 +2230,29 @@ struct AgentDetail: View {
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(1500))
         if Task.isCancelled { break }
+        let isOpenCode = OpenCodeSessionStore.parseRef(file) != nil
         let mtime = sessionModifiedDate(file)
-        if mtime != lastLoadedMtime {
+        let size = isOpenCode ? 0 : FileTail.size(file)
+        if SessionTimelineSync.needsReload(
+          currentMtime: mtime,
+          lastLoadedMtime: lastLoadedMtime,
+          currentSize: size,
+          loadedEnd: timeline?.end,
+          isOpenCode: isOpenCode
+        ) {
           await loadTimeline(force: false, triggerExtrasIfNeeded: true)
         }
       }
+    }
+    .onChange(of: row.state) { _, newState in
+      guard row.session?.file != nil,
+            newState == .done || newState == .waiting || newState == .error else { return }
+      Task { await loadTimeline(force: true, triggerExtrasIfNeeded: true) }
+    }
+    .onChange(of: row.lastReply) { _, newReply in
+      guard row.session?.file != nil,
+            let newReply, !newReply.isEmpty else { return }
+      Task { await loadTimeline(force: true, triggerExtrasIfNeeded: true) }
     }
     .onDisappear {
       extrasScheduler.cancel()
@@ -2699,9 +2756,50 @@ struct AgentDetail: View {
   /// 然后非阻塞地触发附属信息后台计算，聊天内容绝不等附属信息。
   private func loadTimeline(force: Bool, triggerExtrasIfNeeded: Bool) async {
     guard let s = row.session else { return }
+    if activeTimelineLoad?.file == s.file {
+      let existing = pendingTimelineReload
+      pendingTimelineReload = (
+        force: (existing?.force ?? false) || force,
+        triggerExtrasIfNeeded: (existing?.triggerExtrasIfNeeded ?? false) || triggerExtrasIfNeeded
+      )
+      return
+    }
+
+    let loadId = UUID()
+    activeTimelineLoad = (s.file, loadId)
+    defer {
+      if activeTimelineLoad?.id == loadId {
+        activeTimelineLoad = nil
+      }
+    }
+
+    var nextForce = force
+    var nextTriggerExtras = triggerExtrasIfNeeded
+
+    while !Task.isCancelled, loadedSessionFile == s.file {
+      await performSingleTimelineLoad(session: s, force: nextForce, triggerExtrasIfNeeded: nextTriggerExtras)
+      guard !Task.isCancelled, loadedSessionFile == s.file, let pending = pendingTimelineReload else {
+        break
+      }
+      pendingTimelineReload = nil
+      nextForce = pending.force
+      nextTriggerExtras = pending.triggerExtrasIfNeeded
+    }
+  }
+
+  private func performSingleTimelineLoad(session s: SessionRef, force: Bool, triggerExtrasIfNeeded: Bool) async {
+    let isOpenCode = OpenCodeSessionStore.parseRef(s.file) != nil
     let mtime = sessionModifiedDate(s.file)
+    let sizeBefore = isOpenCode ? 0 : FileTail.size(s.file)
     let cached = SessionDetailCache.shared.peek(s.file)
-    if !force, mtime == lastLoadedMtime {
+    if !force,
+       !SessionTimelineSync.needsReload(
+         currentMtime: mtime,
+         lastLoadedMtime: lastLoadedMtime,
+         currentSize: sizeBefore,
+         loadedEnd: timeline?.end,
+         isOpenCode: isOpenCode
+       ) {
       if triggerExtrasIfNeeded,
          let items = timeline?.items,
          !(cached?.hasLoadedExtras == true && cached?.extrasMtime == mtime) {
@@ -2722,17 +2820,33 @@ struct AgentDetail: View {
     guard !Task.isCancelled, loadedSessionFile == s.file, case .success(let page) = result else { return }
     // 上翻期间仍可能有新消息，两端各自合并，不能覆盖另一端；文件变短（/clear、压缩后换文件）时整页重读。
     let incremental = (offset != nil && page.start == offset)
+    let sizeAfter = isOpenCode ? 0 : max(sizeBefore, FileTail.size(s.file))
+    let hasTrailingHalfLine = !isOpenCode && sizeAfter > page.end
+    let recordedMtime = SessionTimelineSync.settledMtime(
+      currentMtime: mtime,
+      previousMtime: lastLoadedMtime,
+      currentSize: sizeAfter,
+      loadedEnd: page.end,
+      isOpenCode: isOpenCode
+    )
+
     if incremental {
+      guard timeline?.end == offset else { return }
+      if page.end == offset, hasTrailingHalfLine {
+        // 尾部只有未闭合半行，本次没有新完整行：不锁死 lastLoadedMtime，等下轮补读
+        lastLoadedMtime = recordedMtime
+        return
+      }
       timeline?.append(page)
     } else {
       timeline = page
     }
-    lastLoadedMtime = mtime
+    lastLoadedMtime = recordedMtime
     loadingSession = false
     if let current = timeline {
-      SessionDetailCache.shared.updateTimeline(current, mtime: mtime, for: s.file)
+      SessionDetailCache.shared.updateTimeline(current, mtime: recordedMtime, for: s.file)
       if triggerExtrasIfNeeded {
-        scheduleExtras(session: s, mtime: mtime, items: current.items)
+        scheduleExtras(session: s, mtime: recordedMtime, items: current.items)
       }
     }
   }

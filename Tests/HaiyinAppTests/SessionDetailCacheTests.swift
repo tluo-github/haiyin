@@ -279,6 +279,138 @@ final class SessionDetailCacheTests: XCTestCase {
     XCTAssertEqual(trimmed.items.map(\.role), [.user, .reply, .tools, .user])
     XCTAssertEqual(trimmed.items[1].text, "先读文件")
   }
+
+  func testTimelineSyncNeedsReloadChecksMtimeAndFileSize() {
+    let t0 = Date(timeIntervalSince1970: 1000)
+    let t1 = Date(timeIntervalSince1970: 1001)
+
+    // 文件型会话：mtime 相同但 fileSize > loadedEnd（半行截断或同 tick 追加）→ 必须重读
+    XCTAssertTrue(
+      SessionTimelineSync.needsReload(
+        currentMtime: t0,
+        lastLoadedMtime: t0,
+        currentSize: 256,
+        loadedEnd: 200,
+        isOpenCode: false
+      )
+    )
+
+    // 文件型会话：fileSize < loadedEnd（文件被重写或截断）→ 必须重读
+    XCTAssertTrue(
+      SessionTimelineSync.needsReload(
+        currentMtime: t0,
+        lastLoadedMtime: t0,
+        currentSize: 120,
+        loadedEnd: 200,
+        isOpenCode: false
+      )
+    )
+
+    // 文件型会话：首次尚未加载（loadedEnd == nil）→ 必须重读
+    XCTAssertTrue(
+      SessionTimelineSync.needsReload(
+        currentMtime: t0,
+        lastLoadedMtime: t0,
+        currentSize: 200,
+        loadedEnd: nil,
+        isOpenCode: false
+      )
+    )
+
+    // 文件型会话：mtime 变化 → 必须重读
+    XCTAssertTrue(
+      SessionTimelineSync.needsReload(
+        currentMtime: t1,
+        lastLoadedMtime: t0,
+        currentSize: 200,
+        loadedEnd: 200,
+        isOpenCode: false
+      )
+    )
+
+    // 文件型会话：mtime 与 fileSize 均一致 → 跳过
+    XCTAssertFalse(
+      SessionTimelineSync.needsReload(
+        currentMtime: t0,
+        lastLoadedMtime: t0,
+        currentSize: 200,
+        loadedEnd: 200,
+        isOpenCode: false
+      )
+    )
+
+    // OpenCode 会话仅按 mtime 判断（不看字节大小）
+    XCTAssertFalse(
+      SessionTimelineSync.needsReload(
+        currentMtime: t0,
+        lastLoadedMtime: t0,
+        currentSize: 999,
+        loadedEnd: 0,
+        isOpenCode: true
+      )
+    )
+    XCTAssertTrue(
+      SessionTimelineSync.needsReload(
+        currentMtime: t1,
+        lastLoadedMtime: t0,
+        currentSize: 0,
+        loadedEnd: 0,
+        isOpenCode: true
+      )
+    )
+  }
+
+  func testTimelineSyncSettledMtimeDoesNotLockTrailingHalfLine() {
+    let t0 = Date(timeIntervalSince1970: 1000)
+    let t1 = Date(timeIntervalSince1970: 1001)
+
+    // 尾部存在未闭合半行（currentSize > loadedEnd）：不锁定到 t1，保留旧 t0
+    XCTAssertEqual(
+      SessionTimelineSync.settledMtime(
+        currentMtime: t1,
+        previousMtime: t0,
+        currentSize: 256,
+        loadedEnd: 200,
+        isOpenCode: false
+      ),
+      t0
+    )
+
+    // 同 tick 二次写入且有半行（previousMtime == currentMtime）：退回 nil，确保下轮补读
+    XCTAssertNil(
+      SessionTimelineSync.settledMtime(
+        currentMtime: t1,
+        previousMtime: t1,
+        currentSize: 256,
+        loadedEnd: 200,
+        isOpenCode: false
+      )
+    )
+
+    // 完整读到文件尾（currentSize == loadedEnd）：正常记录 currentMtime
+    XCTAssertEqual(
+      SessionTimelineSync.settledMtime(
+        currentMtime: t1,
+        previousMtime: t0,
+        currentSize: 256,
+        loadedEnd: 256,
+        isOpenCode: false
+      ),
+      t1
+    )
+
+    // OpenCode 会话直接记录 currentMtime
+    XCTAssertEqual(
+      SessionTimelineSync.settledMtime(
+        currentMtime: t1,
+        previousMtime: t0,
+        currentSize: 256,
+        loadedEnd: 0,
+        isOpenCode: true
+      ),
+      t1
+    )
+  }
 }
 
 private actor AsyncGate {

@@ -34,6 +34,7 @@ struct ChatView: View {
   @State private var atTop = false
   @State private var settleTask: Task<Void, Never>?
   @State private var bottomScrollTask: Task<Void, Never>?
+  @State private var tailRecheckTask: Task<Void, Never>?
   var onPreview: ((PreviewTarget) -> Void)? = nil
 
   /// T176：已回车、真实消息还没进会话文件的待送达消息
@@ -116,9 +117,25 @@ struct ChatView: View {
     }
   }
 
+  /// 末尾新消息插入或增长后做一次短延迟兜底复查：
+  /// 若 ToolStepsView 折叠与长 LinkRichText 卡片排版叠加后仍离底 > 4pt，再补滚一次。
+  private func scheduleTailScrollRecheck(proxy: ScrollViewProxy) {
+    tailRecheckTask?.cancel()
+    tailRecheckTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(160))
+      guard !Task.isCancelled, scrollPin.pinnedToBottom, !loadingEarlier else { return }
+      if let m = scrollPin.lastMetrics, m.canScroll && m.distanceFromBottom > 4 {
+        proxy.scrollTo("end", anchor: .bottom)
+      }
+      tailRecheckTask = nil
+    }
+  }
+
   private func cancelBottomScroll() {
     bottomScrollTask?.cancel()
     bottomScrollTask = nil
+    tailRecheckTask?.cancel()
+    tailRecheckTask = nil
   }
 
   var body: some View {
@@ -271,16 +288,32 @@ struct ChatView: View {
               DispatchQueue.main.async { proxy.scrollTo(old, anchor: anchor) }
             }
             .onChange(of: items.last) { old, new in
-              guard new != nil,
-                    scrollPin.shouldScrollOnTailChange(isFirstContent: old == nil, loadingEarlier: loadingEarlier) else { return }
-              proxy.scrollTo("end", anchor: .bottom)
+              guard new != nil else { return }
+              if scrollPin.noteTailChange(isFirstContent: old == nil, loadingEarlier: loadingEarlier) {
+                scheduleScrollToBottom(proxy: proxy)
+                scheduleTailScrollRecheck(proxy: proxy)
+              }
             }
             .onChange(of: pendingSends.map(\.id)) { old, new in
-              // 自己刚发的：不管之前翻到哪，都回到底部
+              // 自己刚发的：不管之前翻到哪，都回到底部并清除离底新消息提示
               guard let id = new.last, !old.contains(id) else { return }
-              scrollPin.pinnedToBottom = true
-              proxy.scrollTo("end", anchor: .bottom)
+              scrollPin.jumpToBottom()
+              scheduleScrollToBottom(proxy: proxy)
+              scheduleTailScrollRecheck(proxy: proxy)
             }
+            .overlay(alignment: .bottomTrailing) {
+              if scrollPin.hasUnreadTail && !scrollPin.pinnedToBottom {
+                NewMessagesPillButton {
+                  scrollPin.jumpToBottom()
+                  scheduleScrollToBottom(proxy: proxy)
+                  scheduleTailScrollRecheck(proxy: proxy)
+                }
+                .padding(.trailing, 18)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+              }
+            }
+            .animation(.easeInOut(duration: 0.16), value: scrollPin.hasUnreadTail && !scrollPin.pinnedToBottom)
             .task(id: items.count) {
               guard let file = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !file.isEmpty else { return }
               var last = ""
@@ -374,6 +407,36 @@ struct ChatView: View {
     .padding(.bottom, 10)
     .padding(.top, (row.state == .working && !activeQuestion) ? 0 : 8)
     .frame(maxWidth: .infinity)
+  }
+}
+
+/// 离底有新消息时的右下角悬浮跳转胶囊（适配浅色/暗夜与背景图底板）
+private struct NewMessagesPillButton: View {
+  var action: () -> Void
+  @State private var hover = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 4) {
+        Image(systemName: "arrow.down")
+          .font(.system(size: 10.5, weight: .semibold))
+        Text("新消息")
+          .font(.system(size: 11.5, weight: .medium))
+      }
+      .foregroundStyle(hover ? Color.accentColor : Color.primary)
+      .padding(.horizontal, 11)
+      .padding(.vertical, 6)
+      .background(Capsule().fill(DS.elevated))
+      .overlay(
+        Capsule()
+          .strokeBorder(hover ? Color.accentColor.opacity(0.45) : DS.borderStrong, lineWidth: 0.85)
+      )
+      .shadow(color: DS.shadow, radius: 6, y: 2)
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .onHover { hover = $0 }
+    .help("跳到最新消息")
   }
 }
 
