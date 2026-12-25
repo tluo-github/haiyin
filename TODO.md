@@ -6,3 +6,5 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
+| T226 | 过滤 `haiyin host attach` 影子分屏 + `attach` 历史回放清洗终端查询序列（`docs/tasks/T226.md`） | agy | 进行中 |
+| T227 | 修复 Claude Code 被 `Esc` 打断后状态卡 `working` 与残留输入框拼接（`docs/tasks/T227.md`） | agy | 待派（等 T226 合并） |

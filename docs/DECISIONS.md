@@ -40,7 +40,7 @@
 
 ## 发版与协作流程
 
-- **装机与发版**：大脑合并后跑 `./app/build.sh` 装机（零错误零警告）；发给别的 Mac 时再跑 `NOTARY_PROFILE=<notary-profile> ./app/release.sh`，产出 `~/Documents/安装包/海印/<版本>/海印-<版本>.dmg`；每次发版 `app/build.sh` 里小版本与构建号各加 1。
+- **装机与发版**：大脑合并后跑 `./app/build.sh` 装机（零错误零警告）；发给别的 Mac 时再跑 `NOTARY_PROFILE=<notary-profile> ./app/release.sh`，产出 `~/Documents/安装包/海印/<版本>/海印-<版本>.dmg`；每次发版 `app/build.sh` 里小版本与构建号各加 1。**Mac 端与 Windows 端版本号保持一致**（下一版统一升至 `1.6.0`，后续同步递增；共用 GitHub Release 时 `SHA256SUMS.txt` 合并双端条目）。
 - **投产**：发版由大脑派「投产员」去做（预设「投产」，用 skill `~/Code/deployment-skill`，每个软件一份发版单），大脑自己不发版；发出去收不回的步骤每次先问站长；不碰别人的仓库；安装包统一放 `~/Documents/安装包/<软件中文名>/[<版本>/]`（海印、微信流、知量、指月）；每发一版在项目仓库 `docs/releases.md` 记一行并 `haiyin log deploy`。
 - **直接开发记录**：站长指定大脑直接做的任务，开工用 `haiyin log dispatch` 登记任务原名，完成用 `haiyin log merge` 记录交付，项目、任务号、执行人一致。历史缺失时间不补猜。
 - **任务规格**：每个任务一份 `docs/tasks/<Tx>.md`，工人只读自己那份；合并后规格永久留在原处备查，只把 `TODO.md` 那一行挪进归档。派活开场白用多行 Markdown 分节写（你是谁 + 任务 / 先读 / 完成标准，给站长在会话页看；agy 走括号粘贴保留换行），规格路径写主仓库绝对路径（`~/Code/<仓库>/docs/tasks/<Tx>.md`），合并删副本后仍能显示成文件卡片。
