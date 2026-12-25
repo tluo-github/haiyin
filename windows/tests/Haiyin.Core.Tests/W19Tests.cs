@@ -59,6 +59,32 @@ public class W19Tests
     }
 
     [Fact]
+    public void ToolResultSeveralPagesLaterStillResolvesTheCall()
+    {
+        var call = JsonSerializer.Serialize(new
+        {
+            type = "assistant",
+            message = new { id = "m", content = new[] { new { type = "tool_use", id = "t1", name = "Read", input = new { file_path = "a.png" } } } },
+        });
+        var result = JsonSerializer.Serialize(new
+        {
+            type = "user",
+            message = new { content = new[] { new { type = "tool_result", tool_use_id = "t1", content = "ok" } } },
+        });
+        var later = new TranscriptParser(SessionTool.Claude);
+        later.Feed(result);
+        var earlier = new TranscriptParser(SessionTool.Claude);
+        earlier.Feed(call);
+        Assert.Equal(ToolCallStatus.Pending, earlier.Items[0].ToolStatus);
+        earlier.ResolveFrom(later.OrphanResults);
+        Assert.Equal(ToolCallStatus.Ok, earlier.Items[0].ToolStatus);
+    }
+
+    [Fact]
+    public void AutoColorIsStableAndIgnoresCase() =>
+        Assert.Equal(Haiyin.Core.Sidebar.WorkspaceLook.AutoColorKey(@"D:\Code\haiyin"), Haiyin.Core.Sidebar.WorkspaceLook.AutoColorKey(@"d:\code\HAIYIN"));
+
+    [Fact]
     public void SplitMessageRoundTripsBuildMessage()
     {
         Attachment[] files = [new(@"C:\a b\图.png", AttachmentKind.Image), new(@"C:\x`y", AttachmentKind.Folder), new(@"C:\n.txt", AttachmentKind.File)];

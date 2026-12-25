@@ -26,11 +26,8 @@ public sealed class SidebarGroupItem
         ErrorText = Count(group.ErrorCount, "出错");
         WaitingText = Count(group.WaitingCount, "等回复");
         OnlineText = Count(group.OnlineCount, "在线");
-        // 无在线会话的工作区适度压淡
-        GroupOpacity = group.IsDimmed ? 0.65 : 1.0;
-        TitleOpacity = 1.0;
         Glyph = group.Workspace is null ? "\uE8B7" : WorkspaceLook.GlyphOf(group.Workspace.Icon);
-        ColorBrush = WorkspaceBrushes.For(group.Workspace?.Color);
+        ColorBrush = WorkspaceBrushes.For(group.Workspace);
         DefaultIconVisibility = ColorBrush is null ? Visibility.Visible : Visibility.Collapsed;
         ColorIconVisibility = ColorBrush is null ? Visibility.Collapsed : Visibility.Visible;
         Chevron = view.Collapsed ? "\uE76C" : "\uE70D";
@@ -53,10 +50,8 @@ public sealed class SidebarGroupItem
     public string OnlineText { get; }
     public string WaitingText { get; }
     public string ErrorText { get; }
-    public double GroupOpacity { get; }
-    public double TitleOpacity { get; }
     public string Glyph { get; }
-    /// <summary>色标画刷；没设色标为 null，此时用主题默认色的那个图标。</summary>
+    /// <summary>色标画刷；「未归属」为 null，此时用主题默认色的那个图标。</summary>
     public Microsoft.UI.Xaml.Media.Brush? ColorBrush { get; }
     public Visibility DefaultIconVisibility { get; }
     public Visibility ColorIconVisibility { get; }
@@ -95,10 +90,8 @@ public sealed class SidebarSessionItem
         WaitingDot = Show(session.Status == SessionStatus.Waiting);
         ErrorDot = Show(session.Status == SessionStatus.Error);
         ReadyDot = Show(session.Status is SessionStatus.Done or SessionStatus.Idle);
-        OfflineDot = Show(!session.IsOnline);
         IsWorking = session.Status == SessionStatus.Working;
         SelectedVisibility = Show(selected);
-        TitleOpacity = session.IsOnline ? 1.0 : 0.85;
     }
 
     internal Session Session { get; }
@@ -112,9 +105,7 @@ public sealed class SidebarSessionItem
     public Visibility WaitingDot { get; }
     public Visibility ErrorDot { get; }
     public Visibility ReadyDot { get; }
-    public Visibility OfflineDot { get; }
     public Visibility SelectedVisibility { get; }
-    public double TitleOpacity { get; }
 
     private static Visibility Show(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 }

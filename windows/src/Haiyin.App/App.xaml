@@ -15,23 +15,25 @@
                     <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FFFFFFFF" />
                     <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#EBFFFFFF" />
                     <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#D9F7F7F8" />
+                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#FFF3F7FE" />
+                    <SolidColorBrush x:Key="SidebarSelectedBrush" Color="#FFDBE8FD" />
                     <SolidColorBrush x:Key="ComposerBackgroundBrush" Color="#FFFFFFFF" />
                     <SolidColorBrush x:Key="ComposerStrokeBrush" Color="#24000000" />
                     <SolidColorBrush x:Key="ComposerFocusStrokeBrush" Color="#52000000" />
-                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FFF2F3F5" />
+                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FFEAF1FD" />
                     <SolidColorBrush x:Key="ComposerActionBrush" Color="#FF1B1B1B" />
                     <SolidColorBrush x:Key="ComposerOnActionBrush" Color="#FFFFFFFF" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FF0F0F0F" />
                     <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#E6262626" />
-                    <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FF1C1C1C" />
-                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#D9141414" />
-                    <SolidColorBrush x:Key="ComposerBackgroundBrush" Color="#FF282828" />
+                    <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FF1B1E25" />
+                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#FF14171D" />
+                    <SolidColorBrush x:Key="SidebarSelectedBrush" Color="#FF25354D" />
+                    <SolidColorBrush x:Key="ComposerBackgroundBrush" Color="#FF262A33" />
                     <SolidColorBrush x:Key="ComposerStrokeBrush" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="ComposerFocusStrokeBrush" Color="#52FFFFFF" />
-                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FF303030" />
+                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FF2B3547" />
                     <SolidColorBrush x:Key="ComposerActionBrush" Color="#FFF3F3F3" />
                     <SolidColorBrush x:Key="ComposerOnActionBrush" Color="#FF1B1B1B" />
                 </ResourceDictionary>

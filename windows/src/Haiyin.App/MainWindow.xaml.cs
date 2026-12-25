@@ -543,7 +543,7 @@ public sealed partial class MainWindow : Window
         var dir = new StackPanel { Spacing = 6 };
         var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var icon = Ui.Icon(WorkspaceLook.GlyphOf(info.Workspace?.Icon), "WorkspaceIconDefaultStyle", 16);
-        if (WorkspaceBrushes.For(info.Workspace?.Color) is { } brush)
+        if (WorkspaceBrushes.For(info.Workspace) is { } brush)
         {
             icon.Foreground = brush;
         }

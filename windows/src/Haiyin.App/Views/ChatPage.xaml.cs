@@ -39,6 +39,8 @@ public sealed partial class ChatPage : Page
     private TranscriptPager? _pager;
     // 从文件更早位置翻出来的条目（显示在实时解析的尾部之前）
     private readonly List<TranscriptItem> _olderItems = [];
+    // 翻出来的各页里还没找到调用的工具结果，留给更早的页回填
+    private readonly Dictionary<string, OrphanToolResult> _olderResults = new(StringComparer.Ordinal);
     // 已展开的长消息（按块键记，轮询刷新不重置）
     private readonly HashSet<string> _expandedMessages = new(StringComparer.Ordinal);
     private bool _sending;
@@ -679,6 +681,7 @@ public sealed partial class ChatPage : Page
     private void ClearTimeline()
     {
         _olderItems.Clear();
+        _olderResults.Clear();
         _views.Clear();
         TimelineStack.Children.Clear();
         _blocks = [];
@@ -839,6 +842,12 @@ public sealed partial class ChatPage : Page
             var parser = new TranscriptParser(_session.Tool);
             parser.Feed(page.Lines);
             var count = parser.Items.Count;
+            parser.ResolveFrom(_parser.OrphanResults);
+            parser.ResolveFrom(_olderResults);
+            foreach (var (id, result) in parser.OrphanResults)
+            {
+                _olderResults[id] = result;
+            }
             parser.Feed(page.Following);
             if (count == 0)
             {

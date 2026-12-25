@@ -77,7 +77,7 @@ public sealed partial class WorkspacesPage : Page
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var icon = Ui.Icon(WorkspaceLook.GlyphOf(ws.Icon), "WorkspaceIconDefaultStyle", 20);
-        if (WorkspaceBrushes.For(ws.Color) is { } brush)
+        if (WorkspaceBrushes.For(ws) is { } brush)
         {
             icon.Foreground = brush;
         }

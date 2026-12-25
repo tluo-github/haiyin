@@ -6,6 +6,9 @@ using Haiyin.Core.Models;
 
 namespace Haiyin.Core.Transcripts;
 
+/// <summary>暂时找不到调用的工具结果。</summary>
+public sealed record OrphanToolResult(ToolCallStatus Status, string? Content, bool IsError);
+
 /// <summary>一条还在排队的消息。</summary>
 public sealed record QueuedMessage(string Text, DateTimeOffset? Timestamp);
 
@@ -56,6 +59,7 @@ public sealed partial class TranscriptParser(SessionTool tool)
         _agyPendingTools.Clear();
         _turnOutput.Clear();
         _queue.Clear();
+        _orphanResults.Clear();
         TurnStartedAt = null;
     }
 
@@ -327,9 +331,35 @@ public sealed partial class TranscriptParser(SessionTool tool)
 
     private void SetToolStatus(string? callId, ToolCallStatus status, string? resultStatus, string? content, bool isError)
     {
-        if (callId is not null && _toolIndexById.TryGetValue(callId, out var index))
+        if (callId is null)
+        {
+            return;
+        }
+        if (_toolIndexById.TryGetValue(callId, out var index))
         {
             Resolve(index, status, resultStatus, content, isError);
+        }
+        else
+        {
+            _orphanResults[callId] = new OrphanToolResult(status, content is { Length: > 4000 } ? content[..4000] : content, isError);
+        }
+    }
+
+    private readonly Dictionary<string, OrphanToolResult> _orphanResults = new(StringComparer.Ordinal);
+
+    /// <summary>只见到结果、没见到调用的工具（调用在文件更早的位置，还没读到）。</summary>
+    public IReadOnlyDictionary<string, OrphanToolResult> OrphanResults => _orphanResults;
+
+    /// <summary>用后面各页见过的结果回填本页的工具状态：结果可能隔好几页（一张截图就能超过一页）。</summary>
+    public void ResolveFrom(IReadOnlyDictionary<string, OrphanToolResult> results)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        foreach (var (id, index) in _toolIndexById)
+        {
+            if (results.TryGetValue(id, out var r))
+            {
+                Resolve(index, r.Status, null, r.Content, r.IsError);
+            }
         }
     }
 

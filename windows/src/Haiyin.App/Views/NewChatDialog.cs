@@ -71,7 +71,7 @@ internal sealed class NewChatDialog
             // 从工作区进来：显示中文名 + 路径，目录已填好
             var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             var icon = Ui.Icon(WorkspaceLook.GlyphOf(preset.Icon), "WorkspaceIconDefaultStyle", 16);
-            if (Services.WorkspaceBrushes.For(preset.Color) is { } brush)
+            if (Services.WorkspaceBrushes.For(preset) is { } brush)
             {
                 icon.Foreground = brush;
             }
