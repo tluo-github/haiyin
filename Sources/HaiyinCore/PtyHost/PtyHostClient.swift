@@ -201,6 +201,18 @@ public enum PtyHostClient {
     guard resp.ok else { throw mapError(resp, sessionId: sessionId) }
   }
 
+  /// 向指定后台 PTY 会话发送一次 Ctrl+C（`0x03`）。
+  public static func pressCtrlC(
+    sessionId: String,
+    socketPath: String = HaiyinPaths.hostSocketFile,
+    autoStart: Bool = true,
+    timeout: TimeInterval = 15.0
+  ) throws {
+    let req = PtyHostRequest(action: .pressCtrlC, sessionId: sessionId)
+    let resp = try sendWithOptionalAutoStart(req, socketPath: socketPath, autoStart: autoStart, timeout: timeout)
+    guard resp.ok else { throw mapError(resp, sessionId: sessionId) }
+  }
+
   /// 更新指定后台 PTY 会话的标题。
   public static func rename(
     sessionId: String,

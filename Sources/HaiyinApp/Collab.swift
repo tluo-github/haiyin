@@ -1403,7 +1403,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
 
     let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
       do {
-        _ = try TabManager.close(sessionId, force: force, forget: false, allowBrain: force)
+        _ = try TabManager.close(sessionId, force: force, forget: false, allowBrain: force, allowOwnPane: true)
         return .success(())
       } catch {
         return .failure(error)
@@ -1866,7 +1866,13 @@ enum CollabTab: String, CaseIterable, Identifiable {
       Terminal.focus(session: sid)
       return nil
     }
-    Terminal.attachInExternalTerminal(sessionId: sid, title: row.title, in: row.path)
+    let title = row.title
+    let path = row.path
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      Terminal.attachInExternalTerminal(sessionId: sid, title: title, in: path) { _ in
+        continuation.resume()
+      }
+    }
     return nil
   }
 

@@ -229,7 +229,10 @@ public enum HaiyinCoordinator {
     let scan = ProcessScanner.aiProcessesByPane(panes)
     let procsByPane = scan.byPane
     let canWriteMembers = scan.consistent
-    let livePaneIds = Set(panes.map(\.sessionId))
+    let attachPaneIds = scan.attachPaneIds
+    // 跳过运行 `haiyin host attach` 的外层 iTerm2 附着影子分屏（pty-* 后台托管会话本身绝不过滤）
+    let visiblePanes = panes.filter { $0.isHostedPty || !attachPaneIds.contains($0.sessionId) }
+    let livePaneIds = Set(visiblePanes.map(\.sessionId))
     let rooms = ChatStore.listAllRooms().filter {
       $0.meta.kind == .group && (ChatStore.isGlobalRoom($0.meta.room) || ChatStore.isWechatflowRoom($0.meta.room))
     }
@@ -238,7 +241,7 @@ public enum HaiyinCoordinator {
 
     // 自动用当前环境变量锁定自身（如果正在从 AI 分屏里调用 haiyin）
     if canWriteMembers, let envSid = ITermBridge.currentSessionIdFromEnv(),
-       let pane = panes.first(where: { $0.sessionId == envSid }) {
+       let pane = visiblePanes.first(where: { $0.sessionId == envSid }) {
       let proc = procsByPane[pane.sessionId]
       let tool = proc?.tool ?? inferToolFromPaneName(pane.name)
       let cwd = proc?.cwd ?? (pane.path.isEmpty ? (ProcessScanner.cwdForTTY(pane.tty) ?? "") : pane.path)
@@ -275,7 +278,7 @@ public enum HaiyinCoordinator {
     }
 
     var paneInfo: [(pane: ITermPane, tool: AITool, pid: Int32?, cwd: String)] = []
-    for pane in panes {
+    for pane in visiblePanes {
       let proc = procsByPane[pane.sessionId]
       let tool = proc?.tool ?? inferToolFromPaneName(pane.name)
       let cwd = proc?.cwd ?? (pane.path.isEmpty ? (ProcessScanner.cwdForTTY(pane.tty) ?? "") : pane.path)
@@ -1156,6 +1159,9 @@ public enum HaiyinCoordinator {
         continue
       }
 
+      // 若该分屏存在未输出打断留下的待清行标记，先消费并按一次 Ctrl+C 清空残留输入，再继续发消息或 /clear
+      clearPendingInputLineIfNeeded(paneId: pane.sessionId, timeout: scriptTimeout(5))
+
       // --new：先发 /clear（Claude/agy）或 /new（Codex），等对方收到新会话的 SessionStart 回到空闲再发正文
       if resetBeforeSend {
         let resetCmd = target.tool == .codex ? "/new" : "/clear"
@@ -1243,6 +1249,14 @@ public enum HaiyinCoordinator {
     }
   }
 
+  /// 斜杠命令确认等待上限（秒）：Claude / Codex 默认 12 秒，agy 为 2.5 秒（agy 执行 `/clear` 未必立刻建新会话并触发 `SessionStart`）。
+  static let defaultSlashWaitLimit: TimeInterval = 12
+  static let agySlashWaitLimit: TimeInterval = 2.5
+
+  static func slashWaitLimit(for tool: AITool) -> TimeInterval {
+    tool == .agy ? agySlashWaitLimit : defaultSlashWaitLimit
+  }
+
   /// 回车后通过 hooks 事件流确认这条消息真的提交了（Claude/Codex 认 `UserPromptSubmit`，agy 认 `PreInvocation`）：
   /// - 斜杠命令（如 `/clear`、`/compact`）不触发提交事件且不补按回车，另走 `confirmSlashDelivery`；
   /// - 约 3 秒没收到任何新 hook 事件，就补按一次回车，最多补两次；
@@ -1256,7 +1270,9 @@ public enum HaiyinCoordinator {
     probe: inout DeliveryProbe,
     state: SessionState,
     allowEnterRetry: Bool = true,
-    deadline: Date
+    deadline: Date,
+    slashWaitLimit: TimeInterval? = nil,
+    slashPollInterval: TimeInterval = 0.25
   ) -> DeliveryReport {
     guard probe.canVerify else {
       return DeliveryReport(target: target.name, delivered: true, state: state, note: "对方不是 AI 会话，没法核对")
@@ -1268,7 +1284,9 @@ public enum HaiyinCoordinator {
         line: line,
         probe: &probe,
         state: state,
-        deadline: deadline
+        deadline: deadline,
+        waitLimit: slashWaitLimit ?? Self.slashWaitLimit(for: target.tool),
+        pollInterval: slashPollInterval
       )
     }
 
@@ -1355,14 +1373,14 @@ public enum HaiyinCoordinator {
 
   /// 斜杠命令投递确认：不补按回车（免得误选命令菜单）；
   /// `/clear`、`/new`、`/reset` 认同分屏 `SessionStart`，其他斜杠命令认同分屏任意新 hook 事件；
-  /// 12 秒内（且不超过总时限）没收到任何确认事件也按「已投递（未核对）」处理，不报失败。
+  /// 超出等待上限（Claude / Codex 12 秒，agy 2.5 秒，且不超过总时限）没收到任何确认事件也按「已投递（未核对）」处理，不报失败。
   static func confirmSlashDelivery(
     target: AgentPresence,
     line: String,
     probe: inout DeliveryProbe,
     state: SessionState,
     deadline: Date,
-    waitLimit: TimeInterval = 12,
+    waitLimit: TimeInterval = defaultSlashWaitLimit,
     pollInterval: TimeInterval = 0.25
   ) -> DeliveryReport {
     let slashDeadline = min(Date().addingTimeInterval(waitLimit), deadline)

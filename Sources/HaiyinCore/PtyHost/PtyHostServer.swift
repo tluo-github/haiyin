@@ -385,7 +385,7 @@ public final class PtyHostServer: @unchecked Sendable {
       outbound.closeAndDrain()
     }
 
-    outbound.deliverSnapshot(snapshot)
+    outbound.deliverSnapshot(PtyAttachReplay.stripTerminalQueries(snapshot))
 
     if let cols = req.columns, let rows = req.rows, cols > 0, rows > 0 {
       try? session.resize(columns: cols, rows: rows)
@@ -504,6 +504,17 @@ public final class PtyHostServer: @unchecked Sendable {
       }
       do {
         try session.pressEscape()
+        return PtyHostResponse(ok: true)
+      } catch {
+        return .failure(error.localizedDescription, notFound: !session.isAlive)
+      }
+
+    case .pressCtrlC:
+      guard let sid = req.sessionId, let session = lookupSession(sid) else {
+        return .failure("找不到后台 PTY 会话：\(req.sessionId ?? "")", notFound: true)
+      }
+      do {
+        try session.pressCtrlC()
         return PtyHostResponse(ok: true)
       } catch {
         return .failure(error.localizedDescription, notFound: !session.isAlive)

@@ -1,4 +1,10 @@
-# 总持（zongchi）与海印 Windows 版对接契约
+# 总持（zongchi）与海印 Windows 版对接契约（已停用归档）
+
+> **状态说明（2026-12-25 站长定案）**：海印（Mac / Windows 双端）均**不登录、不注册、不接入总持账号与 Token 上报**；Windows 端对应代码（W02）、单测与 DPAPI 依赖已全部移除，保持 100% 本地独立运行（仅手动「检查更新」连 GitHub Releases）。总持后端（`https://app.quotlet.com`）继续服务知量，本文仅作历史设计归档，不再作为海印开发依据。
+
+---
+
+以下为原设计存档：
 
 供 `~/Code/haiyin/windows` 对接已上线的总持后端 `https://app.quotlet.com`（`~/Code/zongchi/cloud`）。
 **本文涉及的登录、设备管理与每日 Token 同步接口均已在总持线上就绪，Windows 端可直接联调，无需等待后端改动。**

@@ -11,7 +11,16 @@
 
 ## 最新交接（Mac 大脑 → Windows 端，2026-12-25）
 
-### 0. W15–W16 验收结论、版本统一决定与下一批任务（W17–W18，最新）
+### 0. W17–W18 与去登录验收结论 + 下一批任务（W19，最新）
+- **审查通过**：W17–W18 与「去掉总持账号登录」（`1fbca0b`、`6db01f1`、`be07435`）已合并至 `main` 并推送；`Core/Auth`、`Core/Sync`、DPAPI 依赖与界面入口删得干净利落，仅留备份导出时顺手清旧库同步游标字段，合理。上层 `docs/windows-plan.md` 与 `docs/zongchi-ai-gateway.md` 已同步更新为「海印不登录、不注册」。
+- **发版节奏**：站长定**暂不发 1.6.0**，先继续收口细节与修复。
+- **关于 W17 提到的 Claude Code 步骤清单工具（重要实测结论！）**：
+  - 站长希望让 Claude Code 默认启用 `TaskCreate` / `TaskUpdate` 以便展示步骤条；但 **Mac 端在 Claude Code `2.1.358` 上实测发现大坑**：命令行 `--tools` 是**严格白名单覆盖**而非追加！传 `--tools "default,TaskCreate,TaskUpdate"` 或 `--tools default TaskCreate TaskUpdate` 都会直接把 `Bash/Read/Edit/Write` 等全部内置工具干掉，只剩 `["TaskCreate", "TaskUpdate"]`！**切勿把 `--tools` 写进 `LaunchPlanner.Claude`！**
+  - Mac 端实际能出 `TaskCreate / TaskUpdate` 是靠 Claude Code 环境变量 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`（见 `Sources/HaiyinCore/Hooks/StepChecklist.swift`）。请 Windows 端在 **W19** 里优先在 Windows 真机实测 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`（确认 `init` 事件里 `tools` 同时包含 `Bash/Read/Edit/Write` 与 `TaskCreate/TaskUpdate`）再合入 `LaunchPlanner.Claude`；若该环境变量在 Windows 上无效，千万别退回破坏性的 `--tools`，直接如实回报再定。
+- **下一批任务（见 `windows/TODO.md` 与 `windows/tasks/W19.md`）**：
+  - **W19**：Claude 步骤清单工具安全启用（实测并接入 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`，绝不用覆盖式 `--tools`）+ 核对 agy / Claude 斜杠命令（如 `/clear`）投递不误报失败。
+
+### 0.1 W15–W16 验收结论、版本统一决定（归档）
 - **审查通过**：W15–W16（`6822a6c`、`1467491`）已快进合并至 `main`，隐私扫描 `CLEAN`，443 条单测零警告全过。特别赞：W15 踩出的 Claude Code 被 `Esc` 打断不发 hook / 未输出退回输入框两个真坑，以及 W16 回放去终端查询序列与修掉进程退出并发崩溃，已经反哺同步排进 Mac 端 T226–T227！
 - **站长定案（版本号保持一致）**：Mac 端与 Windows 端版本号统一保持一致，**下一版双方同走 `1.6.0`**（不再 Windows 单独停留在 `0.1.0`），后续同步递增，共用 GitHub Release 时合并 `SHA256SUMS.txt`。
 - **下一批已拍板（按 `windows/TODO.md` 顺序推进 W17 → W18）**：

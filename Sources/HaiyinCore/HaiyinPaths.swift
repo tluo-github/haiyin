@@ -164,6 +164,8 @@ public enum HaiyinPaths {
   }
   /// 群消息逐条已读回执目录（T100）：`~/.haiyin/state/chat-reads/<房间>.json`，不改写只增不改的 `chat.jsonl`
   public static var chatReadsDir: String { stateDir + "/chat-reads" }
+  /// Claude Code 未输出被打断后待清行标记目录（T227）：`~/.haiyin/state/pending-clear/<paneId>.json`
+  public static var pendingClearDir: String { stateDir + "/pending-clear" }
   /// 统一 AI CLI hooks 数据目录（T79）：state/<工具>-<会话ID>.json 最新快照 + events-<年月日>.jsonl 每日日志
   public static var hooksDir: String { base + "/hooks" }
   public static var hooksStateDir: String { hooksDir + "/state" }

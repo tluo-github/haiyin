@@ -5,10 +5,78 @@ import HaiyinCore
 /// 通过临时脚本 + `create tab ... command` 直接启动，避免 `write text` 在 zsh 尚未初始化完时
 /// 出现开头重复回显、多行长 prompt 被 PTY 1024 字节截断乱码的问题；命令结束后自动 `exec /bin/zsh -l` 留在当前目录。
 enum Terminal {
-  enum ExternalTerminalKind: Equatable {
+  enum ExternalTerminalKind: Equatable, Sendable {
     case iterm
     case terminalApp
   }
+
+  /// 按 `sessionId` 维度的外置终端附着防连点去重器（纯逻辑，便于单测）：
+  /// - 同一 `sessionId` 正在打开/聚焦中（in-flight）时，直接拦截重复请求；
+  /// - 刚刚新建过外部终端标签后，在冷却窗口（默认 2.0 秒）内拦截重复请求，
+  ///   等待新标签里的 `haiyin host attach` 子进程启动就绪；
+  /// - 若本次是「命中已有分屏并聚焦」，结束时不加冷却，用户切回海印后可随时立刻再次聚焦；
+  /// - 不同 `sessionId` 之间互不干扰。
+  struct AttachLaunchCoalescer {
+    enum Outcome: Equatable, Sendable {
+      case focusedExisting
+      case openedNewTab
+      case failed
+    }
+
+    let launchCooldown: TimeInterval
+    private var inFlight: Set<String> = []
+    private var cooldownUntil: [String: TimeInterval] = [:]
+
+    init(launchCooldown: TimeInterval = 2.0) {
+      self.launchCooldown = launchCooldown
+    }
+
+    mutating func begin(sessionId: String, now: TimeInterval) -> Bool {
+      let key = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !key.isEmpty else { return false }
+      if !cooldownUntil.isEmpty {
+        cooldownUntil = cooldownUntil.filter { $0.value > now }
+      }
+      if inFlight.contains(key) {
+        return false
+      }
+      if let until = cooldownUntil[key], now < until {
+        return false
+      }
+      inFlight.insert(key)
+      return true
+    }
+
+    mutating func finish(sessionId: String, outcome: Outcome, now: TimeInterval) {
+      let key = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !key.isEmpty else { return }
+      inFlight.remove(key)
+      switch outcome {
+      case .openedNewTab:
+        if launchCooldown > 0 {
+          cooldownUntil[key] = now + launchCooldown
+        }
+      case .focusedExisting, .failed:
+        cooldownUntil.removeValue(forKey: key)
+      }
+    }
+  }
+
+  enum FocusExistingResult: Equatable, Sendable {
+    case focused
+    case targetGone
+    case failed
+  }
+
+  enum AttachExecutionOutcome: Equatable, Sendable {
+    case skipped
+    case focusedExisting(String)
+    case openedNewTab(ExternalTerminalKind)
+    case failed
+  }
+
+  private static let attachCoalescerLock = NSLock()
+  nonisolated(unsafe) private static var attachCoalescer = AttachLaunchCoalescer()
 
   enum LaunchError: LocalizedError {
     case osascriptFailed(String)
@@ -79,37 +147,152 @@ enum Terminal {
     return "\(shq(bin)) host attach \(shq(sessionId))"
   }
 
-  /// 在外部终端（优先 iTerm2，未装退回 Terminal.app）中无损附着到活跃的后台 PTY 会话；
-  /// 关闭该终端标签或按 `Ctrl+]` 仅脱附视图，绝不结束后台会话。
-  static func attachInExternalTerminal(sessionId: String, title: String? = nil, in dir: String? = nil) {
-    let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    let resolvedDir: String
+  private static func resolveAttachDirectory(_ dir: String?) -> String {
     if let dir, !dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       let expanded = Paths.expand(dir)
       var isDir: ObjCBool = false
       if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
-        resolvedDir = expanded
-      } else {
-        resolvedDir = HaiyinPaths.home
+        return expanded
       }
-    } else {
-      resolvedDir = HaiyinPaths.home
     }
+    return HaiyinPaths.home
+  }
+
+  /// 外置终端附着的同步执行体（支持依赖注入，供后台队列与单测共用）。
+  /// iTerm2 路径先查找已有 `haiyin host attach <sessionId>` 活跃分屏，命中直接聚焦复用、绝不新建标签；
+  /// 仅在未命中（或聚焦瞬间旧分屏刚关闭）时才新建外部终端标签。
+  @discardableResult
+  static func performAttachInExternalTerminal(
+    sessionId: String,
+    title: String? = nil,
+    in dir: String? = nil,
+    target: ExternalTerminalKind,
+    begin: (String) -> Bool,
+    finish: (String, AttachLaunchCoalescer.Outcome) -> Void,
+    findExistingITermPane: (String) -> String?,
+    focusITermPane: (String) -> FocusExistingResult,
+    openNewTab: (_ target: ExternalTerminalKind, _ command: String, _ dir: String, _ title: String?) -> Bool
+  ) -> AttachExecutionOutcome {
+    let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return .skipped }
+    guard begin(trimmed) else { return .skipped }
+
+    var coalescerOutcome: AttachLaunchCoalescer.Outcome = .failed
+    defer { finish(trimmed, coalescerOutcome) }
+
+    if target == .iterm, let existingPaneId = findExistingITermPane(trimmed) {
+      switch focusITermPane(existingPaneId) {
+      case .focused:
+        coalescerOutcome = .focusedExisting
+        return .focusedExisting(existingPaneId)
+      case .failed:
+        coalescerOutcome = .failed
+        return .failed
+      case .targetGone:
+        // 竞态下旧分屏刚被关掉：回退到新建标签，不让用户点完没反应
+        break
+      }
+    }
+
+    let resolvedDir = resolveAttachDirectory(dir)
     let command = attachCommand(sessionId: trimmed)
-    openInExternalTerminal(command, in: resolvedDir, title: title)
+    if openNewTab(target, command, resolvedDir, title) {
+      coalescerOutcome = .openedNewTab
+      return .openedNewTab(target)
+    }
+    coalescerOutcome = .failed
+    return .failed
+  }
+
+  /// 在外部终端（优先 iTerm2，未装退回 Terminal.app）中无损附着到活跃的后台 PTY 会话；
+  /// - 走 iTerm2 路径时，优先查找已有运行 `haiyin host attach <sessionId>` 的活跃分屏并聚焦复用；
+  /// - 按 `sessionId` 防连点并发与新建冷却，全程在后台执行不阻塞主线程；
+  /// - 关闭该终端标签或按 `Ctrl+]` 仅脱附视图，绝不结束后台会话。
+  static func attachInExternalTerminal(
+    sessionId: String,
+    title: String? = nil,
+    in dir: String? = nil,
+    completion: (@Sendable (AttachExecutionOutcome) -> Void)? = nil
+  ) {
+    let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      completion?(.skipped)
+      return
+    }
+    let accepted = attachCoalescerLock.withLock {
+      attachCoalescer.begin(sessionId: trimmed, now: ProcessInfo.processInfo.systemUptime)
+    }
+    guard accepted else {
+      completion?(.skipped)
+      return
+    }
+    let target = externalTerminalTarget(itermInstalled: isITermInstalled())
+    DispatchQueue.global(qos: .userInitiated).async {
+      let outcome = performAttachInExternalTerminal(
+        sessionId: trimmed,
+        title: title,
+        in: dir,
+        target: target,
+        begin: { _ in true },
+        finish: { sid, result in
+          attachCoalescerLock.withLock {
+            attachCoalescer.finish(
+              sessionId: sid,
+              outcome: result,
+              now: ProcessInfo.processInfo.systemUptime
+            )
+          }
+        },
+        findExistingITermPane: { ProcessScanner.existingHostAttachITermPaneId(for: $0) },
+        focusITermPane: { paneId in
+          do {
+            try ITermBridge.focus(sessionId: paneId)
+            return .focused
+          } catch HaiyinError.targetOffline {
+            return .targetGone
+          } catch {
+            DispatchQueue.main.async {
+              let a = NSAlert()
+              a.messageText = "没能切到这个分屏"
+              a.informativeText = error.localizedDescription
+              a.runModal()
+            }
+            return .failed
+          }
+        },
+        openNewTab: { kind, command, resolvedDir, tabTitle in
+          openInExternalTerminalSync(target: kind, command: command, in: resolvedDir, title: tabTitle)
+        }
+      )
+      completion?(outcome)
+    }
   }
 
   /// 在外部可见终端打开并激活会话：优先 iTerm2，未装则退回系统自带 Terminal.app。
   static func openInExternalTerminal(_ command: String, in dir: String, title: String? = nil) {
-    switch externalTerminalTarget(itermInstalled: isITermInstalled()) {
+    let target = externalTerminalTarget(itermInstalled: isITermInstalled())
+    DispatchQueue.global(qos: .userInitiated).async {
+      _ = openInExternalTerminalSync(target: target, command: command, in: dir, title: title)
+    }
+  }
+
+  /// 在当前后台线程同步打开外部终端标签页（供 `openInExternalTerminal` 与 `attachInExternalTerminal` 共用）。
+  @discardableResult
+  private static func openInExternalTerminalSync(
+    target: ExternalTerminalKind,
+    command: String,
+    in dir: String,
+    title: String?
+  ) -> Bool {
+    switch target {
     case .iterm:
-      run(command, in: dir, title: title)
+      return runSync(command, in: dir, title: title)
     case .terminalApp:
       let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
       let cleanTitle = ITermBridge.normalizeTitle(title)
+      let created = makeLaunchScript(command: cmd, dir: dir, title: cleanTitle.isEmpty ? nil : cleanTitle)
       let launchCmd: String
-      if let created = makeLaunchScript(command: cmd, dir: dir, title: cleanTitle.isEmpty ? nil : cleanTitle) {
+      if let created {
         launchCmd = created.launchCmd
       } else {
         launchCmd = cmd.isEmpty ? "cd \(shq(dir))" : "cd \(shq(dir)) && \(cmd)"
@@ -120,15 +303,78 @@ enum Terminal {
         do script \(appleString(launchCmd))
       end tell
       """
-      osascript(script, failure: "没能在终端里打开", includeITermHint: false)
+      let ok = runOsascriptSync(script, failure: "没能在终端里打开", includeITermHint: false)
+      if !ok, let fileURL = created?.fileURL {
+        try? FileManager.default.removeItem(at: fileURL)
+      }
+      return ok
     }
   }
 
   /// 向在线会话（后台 PTY 或 iTerm2 分屏）发送 Esc 打断当前操作（异步执行，不阻塞主线程）
   static func interruptSession(sessionId: String) {
+    interruptSession(
+      sessionId: sessionId,
+      tool: nil,
+      sessionFile: nil,
+      conversationId: nil,
+      cwd: nil
+    )
+  }
+
+  /// 向在线会话（后台 PTY 或 iTerm2 分屏）发送 Esc 打断当前操作；
+  /// 若为 Claude Code 会话，发 Esc 前记录会话文件基线与 hook 基准时间戳，发出后在后台启动 3 秒只读探查，
+  /// 修复 Claude Code 被 Esc 打断不触发 hook 卡在 working 及未输出撤回输入框导致下次拼接的问题。
+  static func interruptSession(
+    sessionId: String,
+    tool: String?,
+    sessionFile: String?,
+    conversationId: String? = nil,
+    cwd: String? = nil
+  ) {
     guard !sessionId.isEmpty else { return }
+    let normalizedTool = tool?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let trimmedFile = sessionFile?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedConversationId = conversationId?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedCwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+
     DispatchQueue.global(qos: .userInitiated).async {
-      try? ITermBridge.pressEscape(sessionId: sessionId)
+      let preparedWatch: ClaudeInterruptWatch.Prepared?
+      if normalizedTool == "claude" {
+        let resolvedFile: String? = {
+          if let f = trimmedFile, !f.isEmpty { return f }
+          let states = HookStore().loadStates()
+          return HookStore.matchRecord(
+            paneId: sessionId,
+            tool: .claude,
+            processStartDate: nil,
+            boundSessionId: (trimmedConversationId?.isEmpty == false) ? trimmedConversationId : nil,
+            in: states
+          )?.transcriptPath
+        }()
+        if let file = resolvedFile, !file.isEmpty {
+          preparedWatch = ClaudeInterruptWatch.prepare(
+            paneId: sessionId,
+            sessionFile: file,
+            sessionId: (trimmedConversationId?.isEmpty == false) ? trimmedConversationId : nil,
+            cwd: (trimmedCwd?.isEmpty == false) ? trimmedCwd : nil
+          )
+        } else {
+          preparedWatch = nil
+        }
+      } else {
+        preparedWatch = nil
+      }
+
+      do {
+        try ITermBridge.pressEscape(sessionId: sessionId)
+      } catch {
+        return
+      }
+
+      if let preparedWatch {
+        ClaudeInterruptWatch.shared.start(preparedWatch)
+      }
     }
   }
 
@@ -152,11 +398,17 @@ enum Terminal {
   }
 
   static func run(_ command: String, in dir: String, title: String? = nil) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      _ = runSync(command, in: dir, title: title)
+    }
+  }
+
+  @discardableResult
+  private static func runSync(_ command: String, in dir: String, title: String? = nil) -> Bool {
     let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanTitle = ITermBridge.normalizeTitle(title)
     guard let created = makeLaunchScript(command: cmd, dir: dir, title: cleanTitle.isEmpty ? nil : cleanTitle) else {
-      runViaWriteText(command: cmd, dir: dir)
-      return
+      return runViaWriteTextSync(command: cmd, dir: dir)
     }
     let script = """
     set wasRunning to application "iTerm" is running
@@ -178,7 +430,11 @@ enum Terminal {
       end if
     end tell
     """
-    osascript(script, failure: "没能在 iTerm 里打开")
+    let ok = runOsascriptSync(script, failure: "没能在 iTerm 里打开")
+    if !ok {
+      try? FileManager.default.removeItem(at: created.fileURL)
+    }
+    return ok
   }
 
   /// 在 iTerm 里新开一个标签页（未运行 iTerm 时自动拉起），可选设置会话名，并在后台队列跑完 AppleScript 后返回新分屏的 `unique ID`。
@@ -378,8 +634,9 @@ enum Terminal {
     }
   }
 
-  /// 写临时脚本失败时的兜底方案
-  private static func runViaWriteText(command: String, dir: String) {
+  /// 写临时脚本失败时的兜底方案（同步在后台线程执行）
+  @discardableResult
+  private static func runViaWriteTextSync(command: String, dir: String) -> Bool {
     let text = command.isEmpty ? "cd \(shq(dir))" : "cd \(shq(dir)) && \(command)"
     let script = """
     set wasRunning to application "iTerm" is running
@@ -397,7 +654,7 @@ enum Terminal {
       end if
     end tell
     """
-    osascript(script, failure: "没能在 iTerm 里打开")
+    return runOsascriptSync(script, failure: "没能在 iTerm 里打开")
   }
 
   /// 切到 iTerm 里某个会话所在的分屏：直接走 HaiyinCore.ITermBridge
@@ -503,19 +760,33 @@ enum Terminal {
   /// 后台跑一段 AppleScript；失败时弹窗说明（多半是「自动化」授权没给）
   static func osascript(_ script: String, failure: String, includeITermHint: Bool = true) {
     DispatchQueue.global(qos: .userInitiated).async {
-      let p = Process()
-      p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-      p.arguments = ["-e", script]
-      let err = Pipe()
-      p.standardError = err
-      p.standardOutput = FileHandle.nullDevice
-      do { try p.run() } catch { return }
-      let data = err.fileHandleForReading.readDataToEndOfFile()
-      p.waitUntilExit()
-      guard p.terminationStatus != 0 else { return }
+      _ = runOsascriptSync(script, failure: failure, includeITermHint: includeITermHint)
+    }
+  }
+
+  /// 在当前线程同步跑一段 AppleScript（仅供后台队列调用）；失败时弹窗说明。
+  @discardableResult
+  private static func runOsascriptSync(_ script: String, failure: String, includeITermHint: Bool = true) -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    p.arguments = ["-e", script]
+    let err = Pipe()
+    p.standardError = err
+    p.standardOutput = FileHandle.nullDevice
+    do {
+      try p.run()
+    } catch {
+      presentAppleScriptFailure(title: failure, detail: error.localizedDescription, includeITermHint: includeITermHint)
+      return false
+    }
+    let data = err.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else {
       let msg = String(decoding: data, as: UTF8.self)
       presentAppleScriptFailure(title: failure, detail: msg, includeITermHint: includeITermHint)
+      return false
     }
+    return true
   }
 
   private static func appleString(_ s: String) -> String {

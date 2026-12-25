@@ -336,4 +336,292 @@ final class DirectSendTests: XCTestCase {
     XCTAssertEqual(escCalls, 2)
     XCTAssertEqual(deliveredText, "回答：继续")
   }
+
+  // MARK: - T227：PendingLineClearStore 与投递前自动 Ctrl+C 清行保护
+
+  func testPendingLineClearStoreSingleConsumeAndExpiration() throws {
+    let clearDir = tempDir.appendingPathComponent("pending-clear-store").path
+    let t0 = Date(timeIntervalSince1970: 1_765_500_000)
+
+    XCTAssertFalse(PendingLineClearStore.hasValidMark(paneId: "pty-c1", dir: clearDir, now: t0))
+    XCTAssertFalse(PendingLineClearStore.consume(paneId: "pty-c1", dir: clearDir, now: t0))
+
+    PendingLineClearStore.mark(paneId: "pty-c1", ttl: 600, dir: clearDir, now: t0)
+    XCTAssertTrue(PendingLineClearStore.hasValidMark(paneId: "pty-c1", dir: clearDir, now: t0.addingTimeInterval(100)))
+    XCTAssertTrue(PendingLineClearStore.consume(paneId: "pty-c1", dir: clearDir, now: t0.addingTimeInterval(100)), "首次消费应返回 true")
+    XCTAssertFalse(PendingLineClearStore.consume(paneId: "pty-c1", dir: clearDir, now: t0.addingTimeInterval(101)), "同一标记只能消费一次")
+
+    // 过期标记不应触发清行，并在下次写入时自动清理
+    PendingLineClearStore.mark(paneId: "pty-expired", ttl: 10, dir: clearDir, now: t0)
+    XCTAssertFalse(PendingLineClearStore.hasValidMark(paneId: "pty-expired", dir: clearDir, now: t0.addingTimeInterval(11)))
+    XCTAssertFalse(PendingLineClearStore.consume(paneId: "pty-expired", dir: clearDir, now: t0.addingTimeInterval(11)))
+
+    PendingLineClearStore.mark(paneId: "pty-old", ttl: 10, dir: clearDir, now: t0)
+    PendingLineClearStore.mark(paneId: "pty-fresh", ttl: 600, dir: clearDir, now: t0.addingTimeInterval(30))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: PendingLineClearStore.filePath(for: "pty-old", dir: clearDir)))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: PendingLineClearStore.filePath(for: "pty-fresh", dir: clearDir)))
+  }
+
+  func testDirectSendClearsPendingLineBeforeDeliveryOnceAndIgnoresLegacyHostFailure() throws {
+    let clearDir = tempDir.appendingPathComponent("pending-clear-send").path
+    let t0 = Date(timeIntervalSince1970: 1_765_501_000)
+
+    // 1. 命中 pending-clear：先发 Ctrl+C，再投递正文，且仅消费一次
+    PendingLineClearStore.mark(paneId: "PANE-CLAUDE", ttl: 600, dir: clearDir, now: t0)
+    var events: [String] = []
+
+    let out1 = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "新消息 1",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .idle, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(5),
+      pressCtrlC: { paneId, _ in
+        XCTAssertEqual(paneId, "PANE-CLAUDE")
+        events.append("ctrlC")
+      },
+      deliver: { target, paneId, text, _ in
+        XCTAssertEqual(paneId, "PANE-CLAUDE")
+        XCTAssertEqual(text, "新消息 1")
+        events.append("deliver")
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+    XCTAssertEqual(out1.status, .delivered)
+    XCTAssertEqual(events, ["ctrlC", "deliver"], "必须先按 Ctrl+C 清行再投递正文")
+
+    // 第二次发送：标记已消费，不再按 Ctrl+C
+    events.removeAll()
+    let out2 = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "新消息 2",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .idle, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(10),
+      pressCtrlC: { _, _ in events.append("ctrlC") },
+      deliver: { target, _, _, _ in
+        events.append("deliver")
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+    XCTAssertEqual(out2.status, .delivered)
+    XCTAssertEqual(events, ["deliver"], "标记只消费一次，后续发送不应重复发 Ctrl+C")
+
+    // 2. 忙时入队不消耗标记
+    PendingLineClearStore.mark(paneId: "PANE-CLAUDE", ttl: 600, dir: clearDir, now: t0)
+    let queued = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "先排队",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .working, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(1),
+      pressCtrlC: { _, _ in XCTFail("排队时不应发送 Ctrl+C") }
+    )
+    XCTAssertEqual(queued.status, .queued)
+    XCTAssertTrue(PendingLineClearStore.hasValidMark(paneId: "PANE-CLAUDE", dir: clearDir, now: t0.addingTimeInterval(2)))
+
+    // 3. 旧版 haiyin host 不认识 pressCtrlC 抛错时，静默忽略并正常投递，绝不阻断发送
+    var deliveredAfterLegacyErr = false
+    let out3 = try HaiyinCoordinator.sendWithPresences(
+      member: "claude-t1",
+      body: "兼容旧版守护进程",
+      presences: [presence(id: "claude-t1", tool: .claude, state: .idle, paneId: "PANE-CLAUDE")],
+      store: store,
+      pendingClearDir: clearDir,
+      now: t0.addingTimeInterval(3),
+      pressCtrlC: { _, _ in
+        throw HaiyinError.itermError("请求 JSON 解析失败：Cannot initialize PtyHostAction from invalid String value pressCtrlC")
+      },
+      deliver: { target, _, _, _ in
+        deliveredAfterLegacyErr = true
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+      }
+    )
+    XCTAssertEqual(out3.status, .delivered)
+    XCTAssertTrue(deliveredAfterLegacyErr)
+
+    // 4. iTerm2 Ctrl+C AppleScript 模板检查
+    let ctrlCScript = ITermBridge.pressCtrlCScript()
+    XCTAssertTrue(ctrlCScript.contains("ASCII character 3"))
+    XCTAssertTrue(ctrlCScript.contains("newline no"))
+  }
+
+  // MARK: - T230：agy 斜杠命令分流跳过 AgyStartupDelivery，走 sendLine + confirmSlashDelivery 短等待
+
+  func testAgySlashCommandsBypassAgyStartupDeliveryAndUseSendLine() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-slash-bypass").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-slash-bypass").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-SLASH")
+
+    for cmd in ["/clear", "/new", "/compact", "/compact 保留关键决定", "/model"] {
+      var agyDeliverCalls = 0
+      var pasteCalls = 0
+      var sentLines: [(String, String)] = []
+
+      let report = HaiyinCoordinator.deliverDirect(
+        target: target,
+        paneId: "PANE-AGY-SLASH",
+        text: cmd,
+        deadline: Date().addingTimeInterval(15),
+        hooksDir: hooksDir,
+        pendingClearDir: clearDir,
+        agyDeliver: { _, _, _, _ in
+          agyDeliverCalls += 1
+          return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: true, state: target.state)
+        },
+        sendLine: { paneId, text, _ in
+          sentLines.append((paneId, text))
+        },
+        pasteText: { _, _, _ in
+          pasteCalls += 1
+        },
+        slashWaitLimit: 0.05,
+        slashPollInterval: 0.01
+      )
+
+      XCTAssertEqual(agyDeliverCalls, 0, "\(cmd) 不应走 AgyStartupDelivery.deliverOpeningTask")
+      XCTAssertEqual(pasteCalls, 0, "\(cmd) 应走 sendLine 而非 pasteText")
+      XCTAssertEqual(sentLines.count, 1, "\(cmd) 应恰好调用一次 sendLine")
+      XCTAssertEqual(sentLines.first?.0, "PANE-AGY-SLASH")
+      XCTAssertEqual(sentLines.first?.1, cmd)
+      XCTAssertTrue(report.delivered, "\(cmd) 应按已投递返回")
+      XCTAssertNil(report.error)
+      XCTAssertEqual(report.note, "斜杠命令不触发提交事件，已按回车，未核对")
+    }
+  }
+
+  func testAgyNormalTextMultilineAndFilePathStillUseAgyStartupDelivery() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-normal").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-normal").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-NORMAL")
+
+    let cases = [
+      "普通消息请继续",
+      "第一行\n第二行",
+      "/clear\n第二行",
+      "/Users/foo/a.png",
+      "/clear\n\n/Users/foo/a.png"
+    ]
+
+    for body in cases {
+      var agyDelivered: [String] = []
+      var sendLineCalls = 0
+      var pasteCalls = 0
+
+      let report = HaiyinCoordinator.deliverDirect(
+        target: target,
+        paneId: "PANE-AGY-NORMAL",
+        text: body,
+        deadline: Date().addingTimeInterval(15),
+        hooksDir: hooksDir,
+        pendingClearDir: clearDir,
+        agyDeliver: { t, paneId, text, _ in
+          XCTAssertEqual(paneId, "PANE-AGY-NORMAL")
+          agyDelivered.append(text)
+          return HaiyinCoordinator.DeliveryReport(target: t.name, delivered: true, state: t.state)
+        },
+        sendLine: { _, _, _ in sendLineCalls += 1 },
+        pasteText: { _, _, _ in pasteCalls += 1 }
+      )
+
+      XCTAssertTrue(report.delivered)
+      XCTAssertEqual(agyDelivered, [body], "非斜杠命令「\(body)」仍应走 AgyStartupDelivery")
+      XCTAssertEqual(sendLineCalls, 0)
+      XCTAssertEqual(pasteCalls, 0)
+    }
+  }
+
+  func testAgyClearConfirmsImmediatelyOnSamePaneSessionStartWithoutNote() throws {
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-clear-confirm").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-clear-confirm").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-CLEAR")
+    let env = ["ITERM_SESSION_ID": "w0t0p0:PANE-AGY-CLEAR"]
+    let otherEnv = ["ITERM_SESSION_ID": "w0t0p0:PANE-OTHER"]
+
+    var agyDeliverCalls = 0
+    var sentText: String?
+    let started = Date()
+
+    let report = HaiyinCoordinator.deliverDirect(
+      target: target,
+      paneId: "PANE-AGY-CLEAR",
+      text: "/clear",
+      deadline: Date().addingTimeInterval(15),
+      hooksDir: hooksDir,
+      pendingClearDir: clearDir,
+      agyDeliver: { _, _, _, _ in
+        agyDeliverCalls += 1
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: false, state: target.state, error: "不应调用")
+      },
+      sendLine: { paneId, text, _ in
+        XCTAssertEqual(paneId, "PANE-AGY-CLEAR")
+        sentText = text
+        // 先写一条其他分屏的 SessionStart（不应误判），再写同分屏 SessionStart
+        let other = try JSONSerialization.data(withJSONObject: [
+          "hookEventName": "SessionStart",
+          "conversationId": "conv-other"
+        ])
+        _ = HookStore.ingest(tool: .agy, stdinData: other, env: otherEnv, now: Date(), hooksDir: hooksDir)
+
+        let same = try JSONSerialization.data(withJSONObject: [
+          "hookEventName": "SessionStart",
+          "conversationId": "conv-agy-new"
+        ])
+        _ = HookStore.ingest(tool: .agy, stdinData: same, env: env, now: Date(), hooksDir: hooksDir)
+      }
+    )
+
+    let elapsed = Date().timeIntervalSince(started)
+    XCTAssertEqual(agyDeliverCalls, 0)
+    XCTAssertEqual(sentText, "/clear")
+    XCTAssertTrue(report.delivered)
+    XCTAssertNil(report.error)
+    XCTAssertNil(report.note, "收到同分屏 SessionStart 应直接确认，无未核对提示")
+    XCTAssertLessThan(elapsed, 1.0, "收到同分屏 SessionStart 应立刻返回")
+  }
+
+  func testAgyClearUsesShortWaitLimitAndReturnsDeliveredWithoutErrorWhenSilent() throws {
+    XCTAssertEqual(HaiyinCoordinator.slashWaitLimit(for: .agy), 2.5)
+    XCTAssertEqual(HaiyinCoordinator.slashWaitLimit(for: .claude), 12)
+    XCTAssertEqual(HaiyinCoordinator.slashWaitLimit(for: .codex), 12)
+
+    let hooksDir = tempDir.appendingPathComponent("hooks-agy-clear-silent").path
+    let clearDir = tempDir.appendingPathComponent("clear-agy-clear-silent").path
+    let target = presence(id: "agy-t230", tool: .agy, state: .idle, paneId: "PANE-AGY-SILENT")
+
+    var agyDeliverCalls = 0
+    var sendLineCalls = 0
+    let started = Date()
+
+    // 不传 slashWaitLimit，验证默认使用 agy 短等待上限（2.5 秒）而非 12 秒，且绝不报失败、不补回车
+    let report = HaiyinCoordinator.deliverDirect(
+      target: target,
+      paneId: "PANE-AGY-SILENT",
+      text: "/clear",
+      deadline: Date().addingTimeInterval(20),
+      hooksDir: hooksDir,
+      pendingClearDir: clearDir,
+      agyDeliver: { _, _, _, _ in
+        agyDeliverCalls += 1
+        return HaiyinCoordinator.DeliveryReport(target: target.name, delivered: false, state: target.state, error: "不应调用")
+      },
+      sendLine: { paneId, text, _ in
+        XCTAssertEqual(paneId, "PANE-AGY-SILENT")
+        XCTAssertEqual(text, "/clear")
+        sendLineCalls += 1
+      }
+    )
+
+    let elapsed = Date().timeIntervalSince(started)
+    XCTAssertEqual(agyDeliverCalls, 0)
+    XCTAssertEqual(sendLineCalls, 1)
+    XCTAssertTrue(report.delivered, "短等待超时后仍应按已投递返回，不挂红气泡")
+    XCTAssertNil(report.error)
+    XCTAssertEqual(report.note, "斜杠命令不触发提交事件，已按回车，未核对")
+    XCTAssertGreaterThanOrEqual(elapsed, 2.3, "应按默认 2.5 秒上限等待")
+    XCTAssertLessThan(elapsed, 5.0, "不应干等 Claude/Codex 的 12 秒上限")
+  }
 }
