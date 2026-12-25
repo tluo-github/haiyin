@@ -176,6 +176,7 @@ internal sealed class UpdateDialog : IDisposable
             return;
         }
         _dialog.Hide();
+        App.MainWindow?.RemoveTrayIcon();
         Application.Current.Exit();
     }
 

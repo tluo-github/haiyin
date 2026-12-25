@@ -23,6 +23,8 @@ public static class SettingKeys
     public const string WallpaperOpacity = "wallpaper.opacity";
     /// <summary>后台完成 / 等确认 / 出错时发桌面通知（默认开）。</summary>
     public const string NotificationsEnabled = "notifications.enabled";
+    /// <summary>是否已提示过「点 × 只是收进托盘」（只提示一次）。</summary>
+    public const string TrayHintShown = "tray.hint_shown";
     /// <summary>新建对话的全局默认 AI 工具（claude / agy，没设为 Claude Code）。</summary>
     public const string DefaultTool = "chat.default_tool";
     /// <summary>微信流根目录（默认「文档\微信流」）。</summary>

@@ -68,8 +68,44 @@ public partial class App : Application
         });
     }
 
+    // 与进程同寿：句柄在，别的海印就知道已有一个在跑
+#pragma warning disable CA2213
+    private EventWaitHandle? _showWindow;
+#pragma warning restore CA2213
+
+    /// <summary>已有海印在跑（可能收在托盘里）：让它把窗口唤出来，自己退出。两个同时跑会互相把会话标成离线。</summary>
+    private bool HandOverToRunningInstance()
+    {
+        _showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, Haiyin.Core.HaiyinPaths.Default.ShowWindowEventName, out var first);
+        if (first)
+        {
+            return false;
+        }
+        _ = NativeMethods.AllowSetForegroundWindow(-1);
+        _showWindow.Set();
+        return true;
+    }
+
+    private void ListenForShowRequests()
+    {
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        var signal = _showWindow!;
+        new Thread(() =>
+        {
+            while (signal.WaitOne())
+            {
+                queue.TryEnqueue(() => MainWindow?.BringToFront());
+            }
+        }) { IsBackground = true, Name = "haiyin-show" }.Start();
+    }
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (HandOverToRunningInstance())
+        {
+            Environment.Exit(0);
+            return;
+        }
         Services = AppServices.Create();
         // 通知要在窗口激活前注册；点击通知（App 在跑时）切回 UI 线程打开对应会话
         Services.Notifications.Register();
@@ -78,6 +114,7 @@ public partial class App : Application
         _window = new MainWindow();
         _window.Closed += (_, _) => Services.Dispose();
         _window.Activate();
+        ListenForShowRequests();
         // 被点击通知拉起：直接打开那个会话
         if (Haiyin.App.Services.NotificationService.SessionFromLaunch() is { } launchSession)
         {

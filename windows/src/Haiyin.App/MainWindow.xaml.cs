@@ -16,7 +16,9 @@ using Windows.Graphics;
 
 namespace Haiyin.App;
 
+#pragma warning disable CA1001 // _tray 在窗口 Closed 时释放
 public sealed partial class MainWindow : Window
+#pragma warning restore CA1001
 {
     private const int DefaultWidth = 1280;
     private const int DefaultHeight = 820;
@@ -37,7 +39,7 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         AppWindow.Title = "海印";
-        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "haiyin.ico"));
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "haiyin-tray.ico"));
         SizeAndCenter();
 
         ApplyAppearance(App.Services.Appearance);
@@ -71,10 +73,18 @@ public sealed partial class MainWindow : Window
 
         ContentFrame.Navigate(typeof(WelcomePage));
         AppWindow.Closing += OnAppWindowClosing;
+        _tray = new TrayIcon(
+            WinRT.Interop.WindowNative.GetWindowHandle(this),
+            Path.Combine(AppContext.BaseDirectory, "Assets", "haiyin-tray.ico"),
+            open: () => DispatcherQueue.TryEnqueue(BringToFront),
+            exit: () => DispatcherQueue.TryEnqueue(() => _ = ExitAsync()),
+            endSession: () => _exiting = true);
+        Closed += (_, _) => _tray.Dispose();
         Activated += (_, e) => _windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
     }
 
-    private bool _closeConfirmed;
+    private readonly TrayIcon _tray;
+    private bool _exiting;
     private bool _windowActive = true;
     private readonly Haiyin.Core.Hosting.SessionNotificationPolicy _notificationPolicy = new();
 
@@ -86,7 +96,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         var minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
-        var context = new Haiyin.Core.Hosting.NotificationContext(App.Services.NotificationsEnabled, _windowActive && !minimized, _selectedSessionId);
+        var context = new Haiyin.Core.Hosting.NotificationContext(App.Services.NotificationsEnabled, _windowActive && !minimized && AppWindow.IsVisible, _selectedSessionId);
         var hook = session.Status is SessionStatus.Done or SessionStatus.Waiting or SessionStatus.Error ? App.Services.Hosting?.LatestHook(sessionId) : null;
         var detail = session.Status switch
         {
@@ -111,35 +121,59 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>关窗防误杀：还有 AI 在处理（working / waiting）时先确认，退出会结束这些会话。</summary>
-    private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    /// <summary>点 × 只收进右下角托盘，会话照常在后台跑；真正退出走托盘菜单。托盘图标没挂上时才直接退出。</summary>
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        var busy = App.Services.Hosting?.BusyCount() ?? 0;
-        if (_closeConfirmed || busy == 0)
+        if (_exiting)
         {
             return;
         }
         args.Cancel = true;
-        if (Ui.IsDialogOpen)
+        if (!_tray.IsVisible)
         {
+            _ = ExitAsync();
             return;
         }
-        var confirm = new ContentDialog
+        AppWindow.Hide();
+        if (App.Services.Settings is { } settings && !settings.GetBool(SettingKeys.TrayHintShown, fallback: false))
         {
-            XamlRoot = RootGrid.XamlRoot,
-            RequestedTheme = RootGrid.ActualTheme,
-            Title = "还有 AI 在处理",
-            Content = $"当前还有 {busy} 个 AI 会话正在处理，退出会结束它们（之后发消息能恢复会话，但这一轮不会接着做）。确定退出吗？",
-            PrimaryButtonText = "退出",
-            CloseButtonText = "再等等",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (await Ui.ShowDialogAsync(confirm) == ContentDialogResult.Primary)
-        {
-            _closeConfirmed = true;
-            Close();
+            settings.SetBool(SettingKeys.TrayHintShown, true);
+            _tray.ShowHint("海印还在后台运行", "点右下角的海印图标可以重新打开；要退出，请右键图标选「退出海印」。");
         }
     }
+
+    /// <summary>退出海印：还有 AI 在处理（working / waiting）时先确认，退出会结束这些会话。</summary>
+    private async Task ExitAsync()
+    {
+        var busy = App.Services.Hosting?.BusyCount() ?? 0;
+        if (busy > 0)
+        {
+            BringToFront();
+            if (Ui.IsDialogOpen)
+            {
+                return;
+            }
+            var confirm = new ContentDialog
+            {
+                XamlRoot = RootGrid.XamlRoot,
+                RequestedTheme = RootGrid.ActualTheme,
+                Title = "还有 AI 在处理",
+                Content = $"当前还有 {busy} 个 AI 会话正在处理，退出会结束它们（之后发消息能恢复会话，但这一轮不会接着做）。确定退出吗？",
+                PrimaryButtonText = "退出",
+                CloseButtonText = "再等等",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await Ui.ShowDialogAsync(confirm) != ContentDialogResult.Primary)
+            {
+                return;
+            }
+        }
+        _exiting = true;
+        Close();
+    }
+
+    /// <summary>更新前直接结束进程时先摘掉图标，免得托盘里留个空壳。</summary>
+    internal void RemoveTrayIcon() => _tray.Dispose();
 
     /// <summary>导入数据库后：外观按导入的设置、左栏与右栏重读（中栏留在设置页显示导入结果）。</summary>
     internal void AfterDataImported()
@@ -958,8 +992,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void BringToFront()
+    internal void BringToFront()
     {
+        AppWindow.Show();
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
         {
             presenter.Restore();

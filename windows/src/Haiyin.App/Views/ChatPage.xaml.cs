@@ -280,8 +280,12 @@ public sealed partial class ChatPage : Page
         UpdateNewMessageButton();
     }
 
-    private static Border UserBubble(UIElement? content = null) =>
-        new() { Style = Ui.Style("UserBubbleStyle"), MaxWidth = 620, HorizontalAlignment = HorizontalAlignment.Right, Child = content };
+    private Border UserBubble(UIElement? content = null)
+    {
+        var bubble = new Border { Style = Ui.Style("UserBubbleStyle"), HorizontalAlignment = HorizontalAlignment.Right, Child = content };
+        bubble.SetBinding(MaxWidthProperty, new Microsoft.UI.Xaml.Data.Binding { Source = BubbleRuler, Path = new PropertyPath("MaxWidth") });
+        return bubble;
+    }
 
     /// <summary>用户消息带的附件：图片出缩略图，其余（含已删掉的图片）出文件名标签，悬停看完整路径。</summary>
     private StackPanel? AttachmentRow(IReadOnlyList<Attachment> files)
@@ -509,13 +513,16 @@ public sealed partial class ChatPage : Page
 
     // ---------------- 时间线 ----------------
 
-    private const double ReadingColumnMaxWidth = 820;
-
-    /// <summary>阅读列居中、最宽 920：宽度按可视区实时计算（留出内边距和滚动条）。</summary>
+    /// <summary>阅读列、输入区、提示条同宽居中，按可视区实时计算（留出内边距和滚动条）。</summary>
     private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e)
     {
         var available = e.NewSize.Width - Scroller.Padding.Left - Scroller.Padding.Right - 16;
-        ReadingColumn.Width = Math.Max(200, Math.Min(ReadingColumnMaxWidth, available));
+        var width = ReadingWidth.For(available);
+        ReadingColumn.Width = width;
+        BubbleRuler.MaxWidth = ReadingWidth.Bubble(width);
+        NoticeBar.MaxWidth = width;
+        // 输入区自带左右各 24 的内边距
+        InputPlate.Width = Math.Min(e.NewSize.Width, width + 48);
         // 窗口缩放、底部状态条显隐只改变可视高度，不算离底
         if (_pin.Pinned)
         {

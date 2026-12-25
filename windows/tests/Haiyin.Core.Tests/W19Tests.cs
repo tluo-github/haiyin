@@ -117,6 +117,14 @@ public class W19Tests
         Assert.Contains(note ?? "", row.Tip, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(700, 700)]
+    [InlineData(1100, 960)]
+    [InlineData(2000, 1440)]
+    [InlineData(3400, 1600)]
+    public void ReadingWidthGrowsWithWindow(double available, double expected) =>
+        Assert.Equal(expected, ReadingWidth.For(available), 3);
+
     [Fact]
     public void AgyReadFilePathIsShown()
     {

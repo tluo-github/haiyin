@@ -59,13 +59,15 @@
         </Grid>
         </Border>
 
-        <InfoBar x:Name="NoticeBar" Grid.Row="1" Margin="24,8,24,0" IsClosable="True" MaxWidth="820" />
+        <InfoBar x:Name="NoticeBar" Grid.Row="1" Margin="24,8,24,0" IsClosable="True" />
 
         <!-- 时间线：居中阅读列 -->
         <ScrollViewer x:Name="Scroller" Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="24,16,24,4"
                       HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" SizeChanged="OnScrollerSizeChanged"
                       ViewChanged="OnScrollerViewChanged">
             <Grid x:Name="ReadingColumn" HorizontalAlignment="Center" Padding="0,0,0,20" SizeChanged="OnReadingColumnSizeChanged">
+                <!-- 只用来存用户气泡的最大宽度，气泡绑定它，窗口缩放时一起变 -->
+                <Border x:Name="BubbleRuler" MaxWidth="620" Visibility="Collapsed" />
                 <TextBlock x:Name="EmptyText" Margin="0,40,0,0" HorizontalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" Text="对话内容会显示在这里。" />
                 <StackPanel Spacing="10">
@@ -87,7 +89,7 @@
         </Button>
 
         <!-- 底部：正在做什么 + 附件 + 输入框 -->
-        <Border x:Name="InputPlate" Grid.Row="3" MaxWidth="868">
+        <Border x:Name="InputPlate" Grid.Row="3" HorizontalAlignment="Center">
         <StackPanel Padding="24,6,24,10" Spacing="8">
             <!-- 步骤清单：默认折叠成一行，点开看逐条状态 -->
             <Border x:Name="StepsStrip" Style="{StaticResource WorkspaceCardStyle}" Padding="0" Visibility="Collapsed">

@@ -62,6 +62,9 @@ public sealed class HaiyinPaths
     /// <summary>终端附着命名管道名（<c>haiyin attach</c> 连正在跑的托管会话）。</summary>
     public string PtyAttachPipeName => "haiyin-pty-attach-" + RootHash;
 
+    /// <summary>「唤出已有窗口」事件名：再次启动海印时通知已在跑的那个，同样按数据目录区分。</summary>
+    public string ShowWindowEventName => "haiyin-show-" + RootHash;
+
     private string RootHash =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Root.ToUpperInvariant())))[..16].ToLowerInvariant();
