@@ -191,7 +191,7 @@ public sealed partial class MainWindow : Window
     {
         if (GroupByKey((sender as FrameworkElement)?.Tag)?.Workspace is { } ws)
         {
-            OpenNewChat(ws.Path);
+            OpenNewChat(ws.Id);
         }
     }
 
@@ -202,16 +202,52 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        var visible = WorkspaceActions.VisibleOrdered();
+        var index = visible.ToList().FindIndex(w => w.Id == ws.Id);
         var menu = new MenuFlyout();
-        menu.Items.Add(MenuItem("\uE710", "新建会话", () => OpenNewChat(ws.Path)));
+        menu.Items.Add(MenuItem("\uE710", "新建会话", () => OpenNewChat(ws.Id)));
         menu.Items.Add(MenuItem("\uE838", "在资源管理器打开", () => SessionActions.OpenInExplorer(ws.Path)));
+        menu.Items.Add(MenuItem("\uE70F", "编辑…", () => _ = EditWorkspaceAsync(ws)));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var up = MenuItem("\uE70E", "上移", () => MoveWorkspace(ws, -1));
+        up.IsEnabled = index > 0;
+        menu.Items.Add(up);
+        var down = MenuItem("\uE70D", "下移", () => MoveWorkspace(ws, 1));
+        down.IsEnabled = index >= 0 && index < visible.Count - 1;
+        menu.Items.Add(down);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuItem("\uED1A", "从左栏隐藏", () =>
         {
-            App.Services.Workspaces?.Upsert(ws with { Hidden = true });
+            WorkspaceActions.SetHidden(ws, hidden: true);
             RefreshSidebar();
+            ReloadWorkspacesPage();
         }));
         ShowFlyout(menu, sender, args);
+    }
+
+    private void MoveWorkspace(Haiyin.Core.Models.Workspace ws, int delta)
+    {
+        WorkspaceActions.Move(ws, delta);
+        RefreshSidebar();
+        ReloadWorkspacesPage();
+    }
+
+    private async Task EditWorkspaceAsync(Haiyin.Core.Models.Workspace ws)
+    {
+        if (await WorkspaceActions.EditAsync(RootGrid.XamlRoot, RootGrid.ActualTheme, ws))
+        {
+            RefreshSidebar();
+            ReloadWorkspacesPage();
+        }
+    }
+
+    /// <summary>工作区页开着时，左栏改了顺序 / 隐藏 / 编辑要同步过去。</summary>
+    private void ReloadWorkspacesPage()
+    {
+        if (ContentFrame.Content is WorkspacesPage page)
+        {
+            page.Refresh();
+        }
     }
 
     // ---------------- 会话行 ----------------
@@ -439,8 +475,8 @@ public sealed partial class MainWindow : Window
         ContentFrame.Navigate(page, parameter, new SuppressNavigationTransitionInfo());
     }
 
-    /// <summary>打开新建会话页；带目录时预填（工作区的「+ 新建会话」）。</summary>
-    internal void OpenNewChat(string? folder = null) => Navigate(typeof(NewChatPage), folder);
+    /// <summary>打开新建会话页；带工作区 id 时预填目录与该工作区的默认 / 上次工具（左栏 +、工作区页「新建会话」）。</summary>
+    internal void OpenNewChat(string? presetWorkspaceId = null) => Navigate(typeof(NewChatPage), presetWorkspaceId);
 
     private void OnNewChatClick(object sender, RoutedEventArgs e) => OpenNewChat();
 
@@ -454,6 +490,9 @@ public sealed partial class MainWindow : Window
 
     internal void OpenSession(string id) =>
         ContentFrame.Navigate(typeof(ChatPage), id, new SuppressNavigationTransitionInfo());
+
+    private void OnWorkspacesClick(object sender, RoutedEventArgs e) =>
+        Navigate(typeof(WorkspacesPage));
 
     private void OnSkillsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(SkillsPage));

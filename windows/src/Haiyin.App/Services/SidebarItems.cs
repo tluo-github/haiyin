@@ -29,13 +29,17 @@ public sealed class SidebarGroupItem
         // 无在线会话的工作区适度压淡
         GroupOpacity = group.IsDimmed ? 0.65 : 1.0;
         TitleOpacity = 1.0;
-        Glyph = group.Workspace is null ? "\uE8B7" : "\uE8D5";
+        Glyph = group.Workspace is null ? "\uE8B7" : WorkspaceLook.GlyphOf(group.Workspace.Icon);
+        ColorBrush = WorkspaceBrushes.For(group.Workspace?.Color);
+        DefaultIconVisibility = ColorBrush is null ? Visibility.Visible : Visibility.Collapsed;
+        ColorIconVisibility = ColorBrush is null ? Visibility.Collapsed : Visibility.Visible;
         Chevron = view.Collapsed ? "\uE76C" : "\uE70D";
         Sessions = view.Visible.Select(s => new SidebarSessionItem(s, s.Id == selectedSessionId)).ToList();
         RemainingOffline = view.RemainingOffline;
         LoadMoreText = string.Format(CultureInfo.CurrentCulture, "加载更多（剩余 {0} 条）", view.RemainingOffline);
         LoadMoreVisibility = view.RemainingOffline > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ToolTip = Path is null ? Title : $"{Title}\n{Path}";
+        var note = string.IsNullOrWhiteSpace(group.Workspace?.Note) ? "" : $"\n{group.Workspace!.Note}";
+        ToolTip = Path is null ? Title : $"{Title}{note}\n{Path}";
     }
 
     public string Key { get; }
@@ -52,6 +56,10 @@ public sealed class SidebarGroupItem
     public double GroupOpacity { get; }
     public double TitleOpacity { get; }
     public string Glyph { get; }
+    /// <summary>色标画刷；没设色标为 null，此时用主题默认色的那个图标。</summary>
+    public Microsoft.UI.Xaml.Media.Brush? ColorBrush { get; }
+    public Visibility DefaultIconVisibility { get; }
+    public Visibility ColorIconVisibility { get; }
     public string Chevron { get; }
     public IReadOnlyList<SidebarSessionItem> Sessions { get; }
     public int RemainingOffline { get; }

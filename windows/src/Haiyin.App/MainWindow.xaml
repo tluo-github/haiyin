@@ -107,7 +107,11 @@
                                                     <FontIcon Glyph="{x:Bind Chevron}" FontSize="9"
                                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                                     <FontIcon Grid.Column="1" Glyph="{x:Bind Glyph}" FontSize="14"
-                                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                              Visibility="{x:Bind DefaultIconVisibility}" />
+                                                    <FontIcon Grid.Column="1" Glyph="{x:Bind Glyph}" FontSize="14"
+                                                              Foreground="{x:Bind ColorBrush}"
+                                                              Visibility="{x:Bind ColorIconVisibility}" />
                                                     <TextBlock Grid.Column="2" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"
                                                                Opacity="{x:Bind TitleOpacity}"
                                                                Style="{StaticResource BodyStrongTextBlockStyle}" />
@@ -190,6 +194,12 @@
 
                         <Rectangle Height="1" Margin="10,8" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
+                        <Button Style="{StaticResource NavButtonStyle}" Click="OnWorkspacesClick" AutomationProperties.Name="工作区管理">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <FontIcon Glyph="&#xE8F1;" FontSize="14" />
+                                <TextBlock Text="工作区" />
+                            </StackPanel>
+                        </Button>
                         <Button Style="{StaticResource NavButtonStyle}" Click="OnSkillsClick" AutomationProperties.Name="技能与卡片">
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <FontIcon Glyph="&#xE945;" FontSize="14" />

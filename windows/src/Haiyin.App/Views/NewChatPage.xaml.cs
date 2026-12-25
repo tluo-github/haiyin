@@ -17,11 +17,11 @@ public sealed partial class NewChatPage : Page
         ToolButtons.SelectedIndex = 0;
         ErrorBar.IsOpen = false;
 
-        foreach (var ws in App.Services.Workspaces?.List() ?? [])
+        foreach (var ws in Haiyin.Core.Sidebar.WorkspaceGroups.Sort(App.Services.Workspaces?.List() ?? []))
         {
             var button = new Button { Content = ws.Name, Tag = ws.Path, Padding = new Thickness(10, 4, 10, 4) };
             ToolTipService.SetToolTip(button, ws.Path);
-            button.Click += (_, _) => FolderBox.Text = ws.Path;
+            button.Click += (_, _) => Preset(ws);
             RecentList.Items.Add(button);
         }
 
@@ -37,13 +37,22 @@ public sealed partial class NewChatPage : Page
         Unloaded += (_, _) => App.Services.EnvironmentChanged -= OnEnvironmentChanged;
     }
 
-    /// <summary>从工作区「+ 新建会话」进来时带着目录，直接预填。</summary>
+    /// <summary>从工作区「+ 新建会话」进来时带着工作区 id：预填目录，并选中它的默认 / 上次工具。</summary>
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e?.Parameter is string { Length: > 0 } folder)
+        if (e?.Parameter is string { Length: > 0 } id && App.Services.Workspaces?.Get(id) is { } ws)
         {
-            FolderBox.Text = folder;
+            Preset(ws);
+        }
+    }
+
+    private void Preset(Workspace ws)
+    {
+        FolderBox.Text = ws.Path;
+        if (ws.SuggestedTool is { } tool)
+        {
+            ToolButtons.SelectedIndex = tool == SessionTool.Agy ? 1 : 0;
         }
     }
 

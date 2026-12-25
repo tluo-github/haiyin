@@ -25,7 +25,7 @@ public class HaiyinDbTests
 
         Assert.Equal(ExpectedTables, ListTables(t.Db));
         Assert.Equal(HaiyinDb.LatestSchemaVersion, t.Db.SchemaVersion);
-        Assert.Equal(2, HaiyinDb.LatestSchemaVersion);
+        Assert.Equal(3, HaiyinDb.LatestSchemaVersion);
     }
 
     [Fact]

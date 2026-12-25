@@ -113,6 +113,8 @@ public sealed class HostedSessionManager : IDisposable
             _sessions.UpdateStatus(session.Id, SessionStatus.Offline);
             throw;
         }
+        // 记住这个工作区最近用的工具，下次从这里新建默认选中它
+        _workspaces.UpdateLastTool(workspace.Id, tool);
         return _sessions.Get(session.Id) ?? session;
     }
 

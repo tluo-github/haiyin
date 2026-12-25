@@ -30,11 +30,7 @@ public static class WorkspaceGroups
 
         var allWorkspaces = workspaces.ToList();
         var known = allWorkspaces.Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
-        var visible = allWorkspaces
-            .Where(w => !w.Hidden)
-            .OrderBy(w => w.SortOrder)
-            .ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
-            .ToList();
+        var visible = Sort(allWorkspaces.Where(w => !w.Hidden));
 
         var byWorkspace = sessions.ToLookup(s => s.WorkspaceId is { } id && known.Contains(id) ? id : null);
 
@@ -49,6 +45,13 @@ public static class WorkspaceGroups
         }
         return groups;
     }
+
+    /// <summary>工作区的唯一展示顺序：sort_order，再按名称（当前文化，中文按拼音）。左栏、工作区页、上移下移都用它。</summary>
+    public static List<Workspace> Sort(IEnumerable<Workspace> workspaces) => workspaces
+        .OrderBy(w => w.SortOrder)
+        .ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
+        .ThenBy(w => w.Id, StringComparer.Ordinal)
+        .ToList();
 
     /// <summary>全部可见分组里的在线会话总数（左栏顶部「X 在线」胶囊）。</summary>
     public static int TotalOnline(IEnumerable<WorkspaceGroup> groups) =>
