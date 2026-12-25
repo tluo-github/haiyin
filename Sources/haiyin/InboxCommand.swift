@@ -9,8 +9,11 @@ final class InboxCommand {
   private init(timeout: TimeInterval) {
     deadline = ProcessInfo.processInfo.systemUptime + timeout - 0.5
   }
-  private let lock = NSLock()
-  private var ready = false
+
+  /// 后台 PTY 会话无独立终端窗口，仅 iTerm2 分屏需要切到前台。
+  static func shouldFocusPane(_ sessionId: String) -> Bool {
+    !PtyHostProtocol.isPtySessionId(sessionId)
+  }
 
   func remaining() throws -> TimeInterval {
     let seconds = deadline - ProcessInfo.processInfo.systemUptime
@@ -32,9 +35,18 @@ final class InboxCommand {
   }
 
   static func run(_ args: [String], resume: Bool) -> Int32 {
+    run(args, resume: resume, handoffHandler: nil)
+  }
+
+  /// 内部重载供单测注入收件交接回调（避免单测期间唤起真实海印 App，同时完整校验收件与无 iTerm2 依赖路径）。
+  static func run(
+    _ args: [String],
+    resume: Bool,
+    handoffHandler: ((InboxManifest, Bool, String?) throws -> Void)?
+  ) -> Int32 {
     let json = !resume && args.prefix(while: { $0 != "--" }).contains("--json")
     do {
-      return try execute(args, resume: resume, json: json)
+      return try execute(args, resume: resume, json: json, handoffHandler: handoffHandler)
     } catch HaiyinError.itermNotRunning {
       return failure("iTerm2 未就绪，请检查安装和自动化授权后重试", json: json, code: 4)
     } catch let error as AccountError {
@@ -44,7 +56,12 @@ final class InboxCommand {
     }
   }
 
-  private static func execute(_ args: [String], resume: Bool, json: Bool) throws -> Int32 {
+  private static func execute(
+    _ args: [String],
+    resume: Bool,
+    json: Bool,
+    handoffHandler: ((InboxManifest, Bool, String?) throws -> Void)? = nil
+  ) throws -> Int32 {
     if !resume && (args == ["--help"] || args == ["-h"]) {
       if let text = HaiyinHelp.detail(for: "inbox") { print(text) }
       return 0
@@ -54,8 +71,7 @@ final class InboxCommand {
     let command = InboxCommand(timeout: timeout)
     // 文件系统或系统授权挂起时也必须及时还给调用方控制权。
     let watchdog = DispatchWorkItem {
-      let code: Int32 = command.lock.withLock { command.ready ? 1 : 4 }
-      _exit(failure("收件超时，请检查 iTerm2 和最近收件记录", json: json, code: code))
+      _exit(failure("收件超时，请查看海印最近收件记录", json: json, code: 1))
     }
     DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
     defer { watchdog.cancel() }
@@ -67,7 +83,6 @@ final class InboxCommand {
       let request = try InboxRequest.read(file, stage: .accepted, in: command.store)
       try request.move(.accepted, to: .running, in: command.store)
       do {
-        try command.ensureITerm()
         try command.process(
           request.manifest,
           requestID: request.id,
@@ -86,7 +101,6 @@ final class InboxCommand {
       }
     } else {
       let options = try InboxOptions(args)
-      try command.ensureITerm()
       let manifest = try command.store.receive(options)
       let presences = (try? HaiyinCoordinator.who(includeOfflineMembers: true, paneTimeout: min(2.5, try command.remaining()))) ?? []
       let members = (try? MemberStore.loadChecked()) ?? []
@@ -106,7 +120,11 @@ final class InboxCommand {
       let defaultCandidate = listing.defaultCandidate
       let automatic = options.pick == .new && options.skill == nil && memory != nil
       let automaticMember = automatic ? defaultCandidate?.memberId : nil
-      try command.handoff(manifest, automatic: automatic, automaticMember: automaticMember)
+      if let handoffHandler {
+        try handoffHandler(manifest, automatic, automaticMember)
+      } else {
+        try command.handoff(manifest, automatic: automatic, automaticMember: automaticMember)
+      }
       command.printPending(manifest, defaultMember: defaultCandidate?.memberId, json: options.json)
     }
     return 0
@@ -120,22 +138,6 @@ final class InboxCommand {
     try p.run()
     p.waitUntilExit()
     guard p.terminationStatus == 0 else { throw HaiyinError.invalidArgument("无法打开应用，请检查安装位置") }
-  }
-
-  private func ensureITerm() throws {
-    if !ProcessScanner.isITermRunning() {
-      do { try open(["-g", "-b", "com.googlecode.iterm2"]) }
-      catch { throw HaiyinError.itermNotRunning }
-    }
-    let until = min(deadline - 1, ProcessInfo.processInfo.systemUptime + 5)
-    repeat {
-      if ProcessScanner.isITermRunning(), (try? ITermBridge.listPanes(timeout: 1)) != nil {
-        lock.withLock { ready = true }
-        return
-      }
-      Thread.sleep(forTimeInterval: 0.15)
-    } while ProcessInfo.processInfo.systemUptime < until
-    throw HaiyinError.itermNotRunning
   }
 
   private func handoff(_ manifest: InboxManifest, automatic: Bool, automaticMember: String?) throws {
@@ -288,8 +290,10 @@ final class InboxCommand {
       try store.record(manifest, choice: choice, agent: row.agent, account: row.account,
                        requestID: requestID, member: session.member, mode: mode)
     } catch { warnings.append("已投递，但未能更新收件记录") }
-    do { try ITermBridge.focus(sessionId: session.pane, timeout: min(2, try remaining())) }
-    catch { warnings.append("已投递，未能切到前台") }
+    if Self.shouldFocusPane(session.pane) {
+      do { try ITermBridge.focus(sessionId: session.pane, timeout: min(2, try remaining())) }
+      catch { warnings.append("已投递，未能切到前台") }
+    }
     if json {
       let result: [String: Any] = ["ok": true, "pending": false, "agent": row.agent as Any, "account": row.account as Any,
         "skill": choice.skill as Any, "skillSource": choice.skillSource as Any, "workspace": choice.workspace as Any,
@@ -304,7 +308,8 @@ final class InboxCommand {
     let rawTitle = (titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? titleOverride! : defaultTitle
     let values = InboxPickArgs.launchValues(member: member, title: rawTitle, account: account, model: model)
     let result = try HaiyinCLI.launch(tool: tool, projectArg: workspace, role: .none, values: values,
-                                    openingTask: prompt, restoring: restoring, inboxTimeout: remaining)
+                                    openingTask: prompt, restoring: restoring, inboxTimeout: remaining,
+                                    preferITerm: false)
     guard let pane = result.sessionId else { throw HaiyinError.invalidArgument("没有打开会话分屏") }
     return pane
   }

@@ -567,14 +567,14 @@ enum HaiyinHelp {
     CommandEntry(
       "start",
       group: .session,
-      summary: "一条命令开工人/大脑/验收员（建副本、开标签并登记）",
+      summary: "一条命令开工人/大脑/验收员（建副本、后台 PTY 托管并登记）",
       detail: """
       用法：
-        haiyin start <claude|codex|agy> --project <项目名或路径> [--task <如 T9>] [--account <账号或邮箱>]
+        haiyin start <claude|codex|agy|opencode> --project <项目名或路径> [--task <如 T9>] [--account <账号或邮箱>]
                      [--model <模型ID>] [--role <角色ID|none>] [--name <显示名>] [--id <成员ID>]
-                     [--dry-run] [--json] [--] ["<开场任务>"]
+                     [--iterm] [--dry-run] [--json] [--] ["<开场任务>"]
 
-      一条命令开工人/大脑/验收员（建副本、开标签并登记）。
+      一条命令开工人/大脑/验收员（建副本、默认后台 PTY 无窗口托管并登记）。
 
       选项：
         --project <项目>  必填，config.json 里已配置的工作区名或本地目录路径
@@ -584,11 +584,12 @@ enum HaiyinHelp {
         --role <身份>     worker（默认）/ brain / qa / none 或任意合法角色 ID（[a-z0-9_-]）；未给开场任务时按 roles 表守则与提示词生成开场白
         --name <显示名>   成员显示名
         --id <成员ID>     成员唯一 ID（缺省按工具与任务/项目自动生成）
-        --dry-run         只算路径、命令与启动脚本，不开窗口、不建副本、不改 members.json
+        --iterm           在 iTerm2 新标签中启动（默认后台 PTY 无窗口托管，不依赖 iTerm2）
+        --dry-run         只算路径、命令与启动方式，不开会话、不建副本、不改 members.json
         --json            以 JSON 格式输出结果
 
       说明与注意：
-        - 会在 iTerm2 新标签用该账号启动并交开场任务，登记进 ~/.haiyin/members.json 并输出成员 ID；带 --task 自动记一笔 dispatch 事件。
+        - 默认通过后台 PTY 无窗口托管启动并交开场任务，登记进 ~/.haiyin/members.json 并输出成员 ID；传 --iterm 时改在 iTerm2 新标签启动；带 --task 自动记一笔 dispatch 事件。
         - 权限固定：Claude --permission-mode auto、Codex --approve-for-me 并可写主仓库 .git、agy --dangerously-skip-permissions，不提供 --yolo。
         - 开场任务以 - 开头时请放在 -- 后面。
       """
@@ -663,7 +664,7 @@ enum HaiyinHelp {
         用法：
           haiyin tab list [--json]
 
-        列出全部 iTerm2 分屏。
+        列出全部后台 PTY 托管会话与 iTerm2 分屏（后台 PTY 坐标显示为 pty）。
         """),
         SubcommandEntry("close", detail: """
         用法：
@@ -698,10 +699,10 @@ enum HaiyinHelp {
       用法：
         haiyin focus <成员名或分屏ID>
 
-      将 iTerm2 切到指定成员或分屏。
+      将 iTerm2 切到指定成员或分屏（后台 PTY 会话给出查看提示）。
 
       说明与注意：
-        在当前在线分屏中匹配成员名、成员 ID 或分屏 ID，并将 iTerm2 切到目标分屏。
+        在当前在线分屏中匹配成员名、成员 ID 或分屏 ID；若目标运行在后台 PTY，会提示在海印单会话页查看而不调用 iTerm2。
       """
     ),
 
@@ -846,7 +847,7 @@ enum HaiyinHelp {
         --json           以 JSON 格式输出结果（ok / pending / inboxDir / memberId / sessionMode）
 
       说明与注意：
-        收件文件列表必须放在 -- 之后；命令会确认 iTerm2 就绪并把收件交给海印处理。
+        收件文件列表必须放在 -- 之后；默认通过后台 PTY 托管会话，不依赖 iTerm2 运行，并把收件交给海印处理。
       """
     ),
 
