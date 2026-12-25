@@ -249,6 +249,7 @@ public class HostedSessionManagerTests
         Assert.Equal("你好，海印", session.Title);
         Assert.True(Guid.TryParse(session.CliSessionId, out _));
         Assert.Equal("work space", workspaces.GetByPath(workspace)!.Name);
+        Assert.Equal(SessionTool.Claude, workspaces.GetByPath(workspace)!.LastTool);
         Assert.True(ClaudeWorkspaceTrust.IsTrusted(ClaudeWorkspaceTrust.ConfigPath(profile), workspace));
         Assert.True(manager.IsRunning(session.Id));
 

@@ -78,7 +78,12 @@
             <Grid x:Name="ReadingColumn" HorizontalAlignment="Center">
                 <TextBlock x:Name="EmptyText" Margin="0,40,0,0" HorizontalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" Text="对话内容会显示在这里。" />
-                <StackPanel x:Name="TimelineStack" Spacing="14" />
+                <StackPanel Spacing="10">
+                    <!-- 长会话只渲染尾部，往上按页展开 -->
+                    <HyperlinkButton x:Name="LoadEarlierButton" HorizontalAlignment="Center" Visibility="Collapsed"
+                                     Click="OnLoadEarlierClick" />
+                    <StackPanel x:Name="TimelineStack" Spacing="14" />
+                </StackPanel>
             </Grid>
         </ScrollViewer>
 

@@ -3,6 +3,7 @@ using Haiyin.Core.Models;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
 
 namespace Haiyin.App.Views;
 
@@ -13,14 +14,14 @@ public sealed partial class NewChatPage : Page
     public NewChatPage()
     {
         InitializeComponent();
-        ToolButtons.SelectedIndex = 0;
+        ToolButtons.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
         ErrorBar.IsOpen = false;
 
-        foreach (var ws in App.Services.Workspaces?.List() ?? [])
+        foreach (var ws in Haiyin.Core.Sidebar.WorkspaceGroups.Sort(App.Services.Workspaces?.List() ?? []))
         {
             var button = new Button { Content = ws.Name, Tag = ws.Path, Padding = new Thickness(10, 4, 10, 4) };
             ToolTipService.SetToolTip(button, ws.Path);
-            button.Click += (_, _) => FolderBox.Text = ws.Path;
+            button.Click += (_, _) => Preset(ws);
             RecentList.Items.Add(button);
         }
 
@@ -34,6 +35,23 @@ public sealed partial class NewChatPage : Page
             }
         };
         Unloaded += (_, _) => App.Services.EnvironmentChanged -= OnEnvironmentChanged;
+    }
+
+    /// <summary>从工作区「+ 新建会话」进来时带着工作区 id：预填目录，并选中它的默认 / 上次工具。</summary>
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e?.Parameter is string { Length: > 0 } id && App.Services.Workspaces?.Get(id) is { } ws)
+        {
+            Preset(ws);
+        }
+    }
+
+    private void Preset(Workspace ws)
+    {
+        FolderBox.Text = ws.Path;
+        var tool = ws.SuggestedTool ?? App.Services.DefaultTool;
+        ToolButtons.SelectedIndex = tool == SessionTool.Agy ? 1 : 0;
     }
 
     private SessionTool SelectedTool => ToolButtons.SelectedIndex == 1 ? SessionTool.Agy : SessionTool.Claude;

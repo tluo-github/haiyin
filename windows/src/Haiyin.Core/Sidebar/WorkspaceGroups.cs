@@ -7,6 +7,10 @@ public sealed record WorkspaceGroup(Workspace? Workspace, string Title, IReadOnl
 {
     public int OnlineCount => Sessions.Count(s => s.IsOnline);
 
+    public int WaitingCount => Sessions.Count(s => s.Status == SessionStatus.Waiting);
+
+    public int ErrorCount => Sessions.Count(s => s.Status == SessionStatus.Error);
+
     /// <summary>没有在线会话的工作区在左栏压淡。</summary>
     public bool IsDimmed => OnlineCount == 0;
 }
@@ -17,7 +21,7 @@ public static class WorkspaceGroups
 
     /// <summary>
     /// 按工作区分组：隐藏的工作区不出现；组按工作区自身顺序（sort_order、名称）；
-    /// 组内在线会话在前、再按最近更新；找不到工作区的会话归入末尾「未归属工作区」（没有就不出这一组）。
+    /// 组内在线会话在前（按开始时间倒序，启动后顺序稳定，不随新消息跳动），离线会话按最近更新倒序；找不到工作区的会话归入末尾「未归属工作区」（没有就不出这一组）。
     /// </summary>
     public static IReadOnlyList<WorkspaceGroup> Build(IEnumerable<Workspace> workspaces, IEnumerable<Session> sessions)
     {
@@ -26,11 +30,7 @@ public static class WorkspaceGroups
 
         var allWorkspaces = workspaces.ToList();
         var known = allWorkspaces.Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
-        var visible = allWorkspaces
-            .Where(w => !w.Hidden)
-            .OrderBy(w => w.SortOrder)
-            .ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
-            .ToList();
+        var visible = Sort(allWorkspaces.Where(w => !w.Hidden));
 
         var byWorkspace = sessions.ToLookup(s => s.WorkspaceId is { } id && known.Contains(id) ? id : null);
 
@@ -46,13 +46,20 @@ public static class WorkspaceGroups
         return groups;
     }
 
+    /// <summary>工作区的唯一展示顺序：sort_order，再按名称（当前文化，中文按拼音）。左栏、工作区页、上移下移都用它。</summary>
+    public static List<Workspace> Sort(IEnumerable<Workspace> workspaces) => workspaces
+        .OrderBy(w => w.SortOrder)
+        .ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
+        .ThenBy(w => w.Id, StringComparer.Ordinal)
+        .ToList();
+
     /// <summary>全部可见分组里的在线会话总数（左栏顶部「X 在线」胶囊）。</summary>
     public static int TotalOnline(IEnumerable<WorkspaceGroup> groups) =>
         groups?.Sum(g => g.OnlineCount) ?? 0;
 
     private static List<Session> Order(IEnumerable<Session> sessions) => sessions
         .OrderByDescending(s => s.IsOnline)
-        .ThenByDescending(s => s.UpdatedAt)
+        .ThenByDescending(s => s.IsOnline ? s.CreatedAt : s.UpdatedAt)
         .ThenBy(s => s.Id, StringComparer.Ordinal)
         .ToList();
 }

@@ -80,6 +80,11 @@ internal static class HaiyinSchema
         new(2, """
             ALTER TABLE wechat_memories ADD COLUMN last_message_count INTEGER;
             """),
+        // v3：工作区设置（W08）——默认 AI 工具（空 = 跟随全局）与最近一次新建会话用的工具。
+        new(3, """
+            ALTER TABLE workspaces ADD COLUMN preferred_tool TEXT;
+            ALTER TABLE workspaces ADD COLUMN last_tool TEXT;
+            """),
     ];
 
     public static int LatestVersion => Migrations[^1].Version;

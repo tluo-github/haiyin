@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Haiyin.App.Services;
 using Haiyin.Core.Auth;
+using Haiyin.Core.Models;
+using Haiyin.Core.WeChat;
 using Haiyin.Core.Storage;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -21,6 +23,9 @@ public sealed partial class SettingsPage : Page
             _ => 0,
         };
         DataDirText.Text = App.Services.Paths.Root;
+        DefaultToolButtons.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
+        DataNotice.IsOpen = false;
+        RefreshWeChatRoot();
         VersionText.Text = AboutView.VersionText;
         BaseUrlBox.Text = Account.BaseUrl == ZongchiEndpoint.DefaultBaseUrl ? "" : Account.BaseUrl;
         _loading = false;
@@ -125,5 +130,126 @@ public sealed partial class SettingsPage : Page
             DefaultButton = ContentDialogButton.Close,
         };
         await Ui.ShowDialogAsync(dialog);
+    }
+
+    // ---------------- 新建对话默认工具 ----------------
+
+    private void OnDefaultToolChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loading && DefaultToolButtons.SelectedIndex >= 0)
+        {
+            App.Services.DefaultTool = DefaultToolButtons.SelectedIndex == 1 ? SessionTool.Agy : SessionTool.Claude;
+        }
+    }
+
+    // ---------------- 微信流根目录 ----------------
+
+    private void RefreshWeChatRoot()
+    {
+        WeChatRootText.Text = App.Services.WeChatRoot;
+        ResetWeChatRootButton.IsEnabled = !string.Equals(App.Services.WeChatRoot, WeChatInbox.DefaultRoot, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async void OnChangeWeChatRootClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (await Pickers.PickFolderAsync() is { } folder && App.Services.Inbox is { } inbox)
+            {
+                inbox.Root = folder; // 同时归并该目录下的旧工作区
+                RefreshWeChatRoot();
+                App.MainWindow?.RefreshSidebar();
+                ShowDataNotice(InfoBarSeverity.Success, "微信流根目录已更新", "收件页与工作区归属立即按新目录生效。");
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            ShowDataNotice(InfoBarSeverity.Error, "没打开选择框", ex.Message);
+        }
+    }
+
+    private void OnResetWeChatRootClick(object sender, RoutedEventArgs e)
+    {
+        App.Services.Settings?.Remove(SettingKeys.WeChatRoot);
+        App.Services.ConsolidateWeChatWorkspaces();
+        RefreshWeChatRoot();
+        App.MainWindow?.RefreshSidebar();
+        ShowDataNotice(InfoBarSeverity.Success, "已恢复默认微信流根目录", WeChatInbox.DefaultRoot);
+    }
+
+    // ---------------- 备份与迁移 ----------------
+
+    private async void OnExportClick(object sender, RoutedEventArgs e)
+    {
+        if (App.Services.Db is not { } db)
+        {
+            ShowDataNotice(InfoBarSeverity.Error, "本地数据库不可用", App.Services.StartupError ?? "");
+            return;
+        }
+        try
+        {
+            var name = $"海印备份-{DateTime.Now:yyyyMMdd-HHmmss}";
+            if (await Pickers.PickSaveFileAsync(name, "海印备份", ".sqlite") is not { } path)
+            {
+                return;
+            }
+            await Task.Run(() => DatabaseBackup.Export(db, path));
+            ShowDataNotice(InfoBarSeverity.Success, "已导出", path);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            ShowDataNotice(InfoBarSeverity.Error, "导出失败", ex.Message);
+        }
+    }
+
+    private async void OnImportClick(object sender, RoutedEventArgs e)
+    {
+        if (App.Services.Db is not { } db)
+        {
+            ShowDataNotice(InfoBarSeverity.Error, "本地数据库不可用", App.Services.StartupError ?? "");
+            return;
+        }
+        try
+        {
+            if (await Pickers.PickFileAsync(".sqlite", ".db", ".bak") is not { } path)
+            {
+                return;
+            }
+            DatabaseBackup.Validate(path);
+            var running = App.Services.Hosting?.RunningCount() ?? 0;
+            var confirm = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                RequestedTheme = ActualTheme,
+                Title = "导入这个备份？",
+                Content = "导入会替换当前全部工作区、会话记录、技能登记和设置；当前数据会先自动备份到数据目录里的 .bak 文件。"
+                    + (running > 0 ? $"\n\n正在运行的 {running} 个会话会被结束（之后发消息可以恢复）。" : ""),
+                PrimaryButtonText = "导入",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await Ui.ShowDialogAsync(confirm) != ContentDialogResult.Primary)
+            {
+                return;
+            }
+            App.Services.Hosting?.StopAll();
+            var result = await Task.Run(() => DatabaseBackup.Import(db, path, DateTimeOffset.Now));
+            DraftStore.ClearAll();
+            App.MainWindow?.AfterDataImported();
+            ShowDataNotice(InfoBarSeverity.Success, "已导入",
+                $"{result.Workspaces} 个工作区、{result.Sessions} 个会话、{result.Skills} 个技能。导入前的数据备份在：{result.BackupPath}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            ShowDataNotice(InfoBarSeverity.Error, "导入失败", ex.Message);
+        }
+    }
+
+    private void ShowDataNotice(InfoBarSeverity severity, string title, string message)
+    {
+        DataNotice.Severity = severity;
+        DataNotice.Title = title;
+        DataNotice.Message = message;
+        DataNotice.IsOpen = true;
     }
 }

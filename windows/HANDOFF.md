@@ -31,3 +31,30 @@
 ## Windows 端回报（待 Windows 大脑填写）
 
 - （每次完成任务并推送前，在这里按条记下：完成编号与提交号、真机实测情况、遇到的新限制或待站长拍板项。）
+
+### W07 左栏多会话（2026-12-25，Windows 大脑）
+- **交付**：顶部「N 在线 / N 等回复 / N 出错」胶囊（零项隐藏，点击筛选、再点回全部，计数归零自动回全部）；在线按 `created_at` 倒序、离线按 `updated_at` 倒序；工作区折叠存 `settings.sidebar.collapsed_workspaces`（JSON 数组）；每组默认只显在线，「加载更多」每次 +5；选中会话底色 + 强调条（跟随 `ContentFrame.Navigated`，含收件/新建/卡片入口），选中的离线会话即使在分页外也保持可见；五态圆点（working 为小转圈）；悬停 `×` 关会话（忙时复用二次确认）；会话 / 工作区右键菜单与悬停 `+`（带目录进新建页）；微信流根下的聊天目录统一归入「微信流」工作区，启动时与改微信流根目录时做一次幂等存量归并（删已空的子工作区，不动会话 `cwd` 与 `updated_at`）。
+- **新接口**：`SessionStore.UpdateTitle / UpdateWorkspace`（都不刷新 `updated_at`，免得顺序跳动）、`HostedSessionManager.Rename / Remove / Resume / EnsureWorkspaceFor`、`HostingEnvironment.WeChatRoot`、`Sidebar/SidebarLayout`、`WeChat/WeChatWorkspace`；对话页与左栏共用 `Services/SessionActions`（结束确认、在终端打开、资源管理器、改名框）。
+- **实测**（临时数据目录 + UI 自动化）：微信流两个旧群工作区归并为一个；加载更多 12→7→2；折叠重启后保留；真起 2 个空闲 Claude 会话 + 伪造 hook 状态验证胶囊、筛选、五态点、选中高亮；右键改名 / 关闭（等回复时弹确认）/ 从列表移除（回欢迎页）/ 恢复；工作区右键新建（目录已预填）与隐藏；浅色暗夜都看过。悬停 `×` / `+` 需要真鼠标，自动化没覆盖，逻辑与右键「关闭会话」共用。
+- **顺手**：左栏按钮补了 `AutomationProperties.Name`（原来复合内容的按钮读屏 / UI 自动化读不到名字）。
+- **待拍板**：无。
+
+### W08 工作区管理与设置（2026-12-25，Windows 大脑）
+- **交付**：左栏新增「工作区」入口与 `WorkspacesPage`：卡片显示图标 / 色标、中文名、备注、路径、在线数与会话总数、默认 / 上次工具；「添加工作区」（已登记则高亮提示，隐藏的也能找到）、「恢复按名称排序」；卡片快捷「新建会话 / 资源管理器 / 终端 / 上移 / 下移 / 编辑 / 更多（隐藏或恢复、删除登记）」。编辑弹窗：显示名（留空回退文件夹名）、备注、12 个 Fluent 图标、7 种色标、默认 AI 工具（跟随全局 / Claude Code / agy）。删除登记只删库记录，会话解绑到「未归属工作区」，不碰硬盘。左栏工作区右键加「编辑 / 上移 / 下移」，悬停说明带备注。
+- **库表**：v3 迁移给 `workspaces` 加 `preferred_tool`（空 = 跟随全局）和 `last_tool`；`HostedSessionManager.StartNew` 成功后记 `last_tool`（任何入口新建都算）；新建页默认选中 `preferred_tool ?? last_tool`。`WorkspaceStore.Reorder / ResetSortOrder / UpdateLastTool`。
+- **排序统一**：原来左栏按当前文化（中文拼音）排名称、库查询按 Unicode 排，两处顺序不一致；现在左栏、工作区页、新建页芯片、上移下移都走 `WorkspaceGroups.Sort`（sort_order → 名称当前文化 → id）。
+- **实测**（临时数据目录 v2 库自动升到 v3 + UI 自动化）：编辑中文名 / 备注 / 图标 / 色标 / 默认 agy 后左栏即时同步；上移两次、左栏右键下移，左栏与页面顺序一致；隐藏后进「已隐藏」再恢复；卡片「新建会话」带入目录并默认选中 agy；浅色暗夜都看过。
+- **待拍板**：「跟随全局」目前等于 Claude Code（全局默认工具在 W10 做）。
+
+### W09 多会话并发打磨（2026-12-25，Windows 大脑）
+- **交付**：`Services/DraftStore`（内存）按会话保存未发文字与附件，切会话 / 离开页面自动存、切回恢复（光标在末尾），发送成功清空；右栏改为代码生成：工作目录（工作区中文名 + 图标色标 + 路径 + 资源管理器 / 终端）、会话概览（工具、状态、消息数、本轮输出、累计 token 读 `DailyTokenStore`）、关联文件（`SessionFilesExtractor`：AI 读写改过的文件 / 目录与用户附件、消息里的图片，最近的在前、去重、只留存在的；图片点开预览、文件默认程序打开、文件夹进资源管理器，右键定位 / 复制路径，最多列 30 个）；非对话页右栏显示空态。
+- **性能**：`ChatPage` 缓存 `TimelineBlocks`，只有新行或重置时重算；空闲轮询（无新行且运行态没变）直接返回，不重建、不遍历控件。长会话尾部窗口 `TimelineWindow`：首次只渲染最近 60 块，起点锚定后新块只在尾部追加（避免整体错位重建），顶部「加载更早记录（剩余 N 条）」每次 +60 并保持阅读位置。
+- **红点**：`AppServices.NeedsSetupAttention`——一个能用的工具都没有，或已装的 CLI 没接入 hooks，左栏「设置」亮红点，环境检测结果变化时刷新。
+- **实测**：用上次 W01–W06 的超长会话记录（28MB、380 块）建离线会话：首屏只渲染 60 块，「加载更早记录」320→260 且画面不跳；对话页静置 20 秒约 0.8% 单核 CPU；右栏列出 60 个关联文件并标「改过」；输入半句话 + 剪贴板粘一张图 → 切到别的会话 → 切回，文字和图片都在。红点只验证了「全部就绪不亮」，「缺项时亮」靠逻辑保证、没在真机造缺项环境。
+- **顺手**：图片预览 / 缩略图加载抽到 `Views/ImagePreview`，右栏和对话页共用。
+- **注意**：首次打开超长会话时解析 28MB 记录本身仍要 1～2 秒（这次没改解析器）；后台每分钟的 token 索引会重扫有变化的大会话文件，期间 CPU 会冒一下，和对话页无关。
+
+### W10 数据迁移与日常设置（2026-12-25，Windows 大脑）
+- **交付**：`Storage/DatabaseBackup`——导出用 SQLite Online Backup 生成单文件（切回 DELETE 日志模式并 VACUUM，会话一律离线，清掉 `zongchi.sync_cursor / last_sync_at` 这类本机绑定设置；DPAPI 凭据本就不在库里）；导入先校验（必须有海印的表、结构版本 ≤ 本程序，否则拒绝且当前库不动），把当前库备份成 `haiyin.sqlite.导入前-时间.bak`，再用 Online Backup 整库覆盖、迁移到最新结构、会话全部离线。设置页新增「新建对话 → 默认 AI 工具」（新建页、技能卡片没指定工具时、微信流收件都用它；工作区默认 / 上次工具优先）、「数据」里显示并可更改 / 恢复默认微信流根目录（改后立即归并工作区）、「导出配置与记录 / 导入备份」（另存为 / 打开对话框，导入前确认并结束运行中的会话，导入后左栏、外观、右栏刷新）。关窗防误杀：`AppWindow.Closing` 时有 working / waiting 的托管会话就拦下确认。
+- **新接口**：`HaiyinDb.MigrateToLatest`、`SettingsStore.Get/SetDefaultTool`（键 `chat.default_tool`）、`HostedSessionManager.BusyCount / RunningCount / StopAll`、`Pickers.PickFileAsync / PickSaveFileAsync`。
+- **实测**：设置默认 agy 后新建页默认选中 agy；起一个真 Claude 会话并伪造 working，点关闭弹「还有 1 个 AI 会话正在处理」，「再等等」不退出，「退出」后海印与子进程都结束；「恢复默认」微信流根目录生效。**导出 / 导入只做了单测**（导出干净、导入覆盖 + .bak + 会话离线、v2 备份自动升级、非海印库 / 更高版本拒绝且不动当前库）：系统「另存为 / 打开」对话框跨进程，UI 自动化填不进路径，没在真机点通，需要站长手动点一次。

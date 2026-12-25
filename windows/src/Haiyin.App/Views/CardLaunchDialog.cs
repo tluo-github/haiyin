@@ -38,7 +38,8 @@ internal sealed class CardLaunchDialog
         };
         _tools.Items.Add("Claude Code");
         _tools.Items.Add("agy");
-        _tools.SelectedIndex = card.DefaultTool == "agy" ? 1 : 0;
+        // 卡片自己指定了工具就用它，否则用全局默认
+        _tools.SelectedIndex = (SessionTools.TryParse(card.DefaultTool, out var tool) ? tool : App.Services.DefaultTool) == SessionTool.Agy ? 1 : 0;
     }
 
     public static async Task<string?> ShowAsync(XamlRoot root, ElementTheme theme, ActionCard card)

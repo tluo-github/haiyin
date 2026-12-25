@@ -4,11 +4,13 @@ using Haiyin.Core.Pty;
 using Haiyin.Core.Setup;
 using Haiyin.Core.Storage;
 using Haiyin.Core.Transcripts;
+using Haiyin.Core.WeChat;
 
 namespace Haiyin.Core.Hosting;
 
 /// <summary>托管会话启动所需的环境（由 App 检测后注入，便于单测替换）。</summary>
-public sealed record HostingEnvironment(string UserProfile, string? ClaudePath, string? AgyPath, string? GitBashPath);
+/// <param name="WeChatRoot">微信流根目录：工作目录在它下面的会话统一归到「微信流」工作区。</param>
+public sealed record HostingEnvironment(string UserProfile, string? ClaudePath, string? AgyPath, string? GitBashPath, string? WeChatRoot = null);
 
 /// <summary>
 /// 海印托管会话：用 ConPTY 在后台无黑框跑官方 CLI，把 hook 上报的状态写回 <c>sessions</c> 表。
@@ -89,12 +91,7 @@ public sealed class HostedSessionManager : IDisposable
             throw new DirectoryNotFoundException($"目录不存在：{cwd}");
         }
         var fullCwd = Path.GetFullPath(cwd);
-        var workspace = _workspaces.GetByPath(fullCwd) ?? _workspaces.Upsert(new Workspace
-        {
-            Id = Workspace.NewId(),
-            Name = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullCwd)) is { Length: > 0 } name ? name : fullCwd,
-            Path = fullCwd,
-        });
+        var workspace = EnsureWorkspaceFor(fullCwd);
 
         var session = _sessions.Upsert(new Session
         {
@@ -116,8 +113,14 @@ public sealed class HostedSessionManager : IDisposable
             _sessions.UpdateStatus(session.Id, SessionStatus.Offline);
             throw;
         }
+        // 记住这个工作区最近用的工具，下次从这里新建默认选中它
+        _workspaces.UpdateLastTool(workspace.Id, tool);
         return _sessions.Get(session.Id) ?? session;
     }
+
+    /// <summary>工作目录归属的工作区（没有就建）；微信流根目录下的聊天目录统一归到「微信流」工作区。</summary>
+    public Workspace EnsureWorkspaceFor(string cwd) =>
+        WeChatWorkspace.EnsureFor(_workspaces, cwd, Environment().WeChatRoot);
 
     /// <summary>发消息；会话没在跑就先恢复（Claude --resume / agy --conversation）再投递。</summary>
     public void Send(string sessionId, string text)
@@ -144,6 +147,17 @@ public sealed class HostedSessionManager : IDisposable
             session = _sessions.Upsert(session with { Title = TitleFrom(text) });
         }
         Launch(session, resume: !string.IsNullOrWhiteSpace(session.CliSessionId), text);
+    }
+
+    /// <summary>恢复离线会话（Claude --resume / agy --conversation），不发消息；已在跑则什么都不做。</summary>
+    public void Resume(string sessionId)
+    {
+        if (IsRunning(sessionId))
+        {
+            return;
+        }
+        var session = _sessions.Get(sessionId) ?? throw new InvalidOperationException("会话不存在");
+        Launch(session, resume: !string.IsNullOrWhiteSpace(session.CliSessionId), null);
     }
 
     /// <summary>
@@ -225,6 +239,74 @@ public sealed class HostedSessionManager : IDisposable
         hosted?.Pty.Dispose();
         _sessions.UpdateStatus(sessionId, SessionStatus.Offline);
         Raise(sessionId);
+    }
+
+    /// <summary>改会话标题（同步托管中的缓存，免得发消息时又按消息开头覆盖）。空标题忽略。</summary>
+    public bool Rename(string sessionId, string title)
+    {
+        var trimmed = ConPtySession.OneLine(title ?? "").Trim();
+        if (trimmed.Length == 0 || !_sessions.UpdateTitle(sessionId, trimmed))
+        {
+            return false;
+        }
+        lock (_gate)
+        {
+            if (_hosted.TryGetValue(sessionId, out var h))
+            {
+                h.Session = h.Session with { Title = trimmed };
+            }
+        }
+        Raise(sessionId);
+        return true;
+    }
+
+    /// <summary>从列表移除离线会话：只删 <c>sessions</c> 记录，不碰 CLI 的会话文件。在线会话不删，返回 false。</summary>
+    public bool Remove(string sessionId)
+    {
+        if (IsRunning(sessionId) || _sessions.Get(sessionId) is not { IsOnline: false })
+        {
+            return false;
+        }
+        var removed = _sessions.Delete(sessionId);
+        if (removed)
+        {
+            Raise(sessionId);
+        }
+        return removed;
+    }
+
+    /// <summary>正在跑且 AI 在忙（working / waiting）的会话数（关窗前确认用）。</summary>
+    public int BusyCount()
+    {
+        List<string> ids;
+        lock (_gate)
+        {
+            ids = _hosted.Where(p => !p.Value.Pty.HasExited).Select(p => p.Key).ToList();
+        }
+        return ids.Count(id => _sessions.Get(id)?.Status is SessionStatus.Working or SessionStatus.Waiting);
+    }
+
+    /// <summary>正在跑的会话数。</summary>
+    public int RunningCount()
+    {
+        lock (_gate)
+        {
+            return _hosted.Values.Count(h => !h.Pty.HasExited);
+        }
+    }
+
+    /// <summary>结束全部托管会话（导入数据库前用）。</summary>
+    public void StopAll()
+    {
+        List<string> ids;
+        lock (_gate)
+        {
+            ids = _hosted.Keys.ToList();
+        }
+        foreach (var id in ids)
+        {
+            Stop(id);
+        }
     }
 
     /// <summary>最近一段终端输出（去掉控制序列），仅供排错。</summary>

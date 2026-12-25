@@ -38,4 +38,44 @@ internal static class Pickers
             throw new InvalidOperationException($"打不开文件选择框：{ex.Message}", ex);
         }
     }
+
+    /// <summary>选一个文件（按扩展名过滤，如 ".sqlite"）。</summary>
+    public static async Task<string?> PickFileAsync(params string[] extensions)
+    {
+        try
+        {
+            var picker = new FileOpenPicker(App.MainWindow!.AppWindow.Id) { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+            foreach (var ext in extensions.Length == 0 ? ["*"] : extensions)
+            {
+                picker.FileTypeFilter.Add(ext);
+            }
+            var result = await picker.PickSingleFileAsync();
+            return result?.Path;
+        }
+        catch (COMException ex)
+        {
+            throw new InvalidOperationException($"打不开文件选择框：{ex.Message}", ex);
+        }
+    }
+
+    /// <summary>另存为：返回用户选的保存路径（取消为 null）。</summary>
+    public static async Task<string?> PickSaveFileAsync(string suggestedName, string typeLabel, string extension)
+    {
+        try
+        {
+            var picker = new FileSavePicker(App.MainWindow!.AppWindow.Id)
+            {
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+                SuggestedFileName = suggestedName,
+                DefaultFileExtension = extension,
+            };
+            picker.FileTypeChoices.Add(typeLabel, [extension]);
+            var result = await picker.PickSaveFileAsync();
+            return result?.Path;
+        }
+        catch (COMException ex)
+        {
+            throw new InvalidOperationException($"打不开保存对话框：{ex.Message}", ex);
+        }
+    }
 }

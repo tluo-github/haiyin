@@ -147,23 +147,72 @@
                 </RadioButtons>
             </Border>
 
+            <TextBlock Text="新建对话" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <StackPanel Spacing="6">
+                    <RadioButtons x:Name="DefaultToolButtons" Header="默认 AI 工具" SelectionChanged="OnDefaultToolChanged">
+                        <x:String>Claude Code</x:String>
+                        <x:String>agy</x:String>
+                    </RadioButtons>
+                    <TextBlock TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                               Text="新建对话、技能卡片和微信流收件默认选它；工作区设了自己的默认工具或用过别的工具时，以工作区为准。" />
+                </StackPanel>
+            </Border>
+
             <TextBlock Text="数据" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2">
-                        <TextBlock Text="本机数据目录" />
-                        <TextBlock x:Name="DataDirText" IsTextSelectionEnabled="True" TextWrapping="Wrap"
-                                   Style="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    </StackPanel>
-                    <Button Grid.Column="1" Content="打开" VerticalAlignment="Center" Click="OnOpenDataDirClick" />
-                </Grid>
+                <StackPanel Spacing="14">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="本机数据目录" />
+                            <TextBlock x:Name="DataDirText" IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="打开" VerticalAlignment="Center" Click="OnOpenDataDirClick" />
+                    </Grid>
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="微信流根目录" />
+                            <TextBlock x:Name="WeChatRootText" IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Content="更改" Click="OnChangeWeChatRootClick" AutomationProperties.Name="更改微信流根目录" />
+                            <Button x:Name="ResetWeChatRootButton" Content="恢复默认" Click="OnResetWeChatRootClick" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="备份与迁移" />
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="导出工作区、会话记录、技能登记和设置为一个 .sqlite 文件，可在另一台电脑导入。不含总持登录凭据。" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Content="导出配置与记录" Click="OnExportClick" />
+                            <Button Content="导入备份" Click="OnImportClick" />
+                        </StackPanel>
+                    </Grid>
+                    <InfoBar x:Name="DataNotice" IsClosable="True" />
+                </StackPanel>
             </Border>
 
             <TextBlock Text="关于" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />

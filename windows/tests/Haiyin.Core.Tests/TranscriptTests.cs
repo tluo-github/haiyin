@@ -266,3 +266,72 @@ public class TokenUsageIndexerTests
         Assert.Equal(clock.GetUtcNow(), left.UpdatedAt);
     }
 }
+
+/// <summary>W09：关联文件提取与长会话尾部窗口。</summary>
+public class SessionFilesAndWindowTests
+{
+    private static TranscriptItem Tool(string name, string detail) =>
+        new() { Kind = TranscriptItemKind.Tool, ToolName = name, Text = name, Detail = detail, ToolStatus = ToolCallStatus.Ok };
+
+    private static TranscriptItem User(string text) => new() { Kind = TranscriptItemKind.User, Text = text };
+
+    [Fact]
+    public void ExtractsToolAndAttachmentPathsRecentFirstAndDeduped()
+    {
+        using var dir = new TempDir();
+        var cwd = dir.Path;
+        var readme = Path.Combine(cwd, "README.md");
+        var src = Directory.CreateDirectory(Path.Combine(cwd, "src")).FullName;
+        var app = Path.Combine(src, "app.cs");
+        var shot = Path.Combine(cwd, "截图 1.png");
+        var doc = Path.Combine(cwd, "需求`说明.docx");
+        foreach (var f in new[] { readme, app, shot, doc })
+        {
+            File.WriteAllText(f, "x");
+        }
+        var message = Attachments.BuildMessage("看看这些", [Attachments.Classify(doc), Attachments.Classify(src)]);
+
+        var files = SessionFilesExtractor.Extract(
+        [
+            User(message + $"\n还有截图 `{shot}`"),
+            Tool("Read", "文件：README.md"),
+            Tool("list_dir", "目录：" + src.Replace('\\', '/')),
+            Tool("Bash", "命令：type " + readme),          // 命令不算
+            Tool("Grep", "匹配：foo\n路径：" + cwd),        // 搜索不算
+            Tool("Edit", "文件：" + app),
+            Tool("Read", "文件：" + readme.ToUpperInvariant()), // 大小写不同算同一个
+            Tool("Write", "文件：" + Path.Combine(cwd, "不存在.txt")),
+            Tool("Read", "文件：src/*.cs"),                // 通配符不算
+        ], cwd);
+
+        // 倒序：最近的在前；同一条用户消息里先附件行、再正文里的图片
+        Assert.Equal(new[] { readme, app, src, doc, shot }, files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+        Assert.True(files.Single(f => f.Path.EndsWith("app.cs", StringComparison.Ordinal)).Written);
+        Assert.False(files[0].Written);
+        var folder = files.Single(f => f.Kind == SessionFileKind.Folder);
+        Assert.True(folder.Attached); // 先拖进来，后来 AI 又列过
+        Assert.Equal(SessionFileKind.Image, files.Single(f => f.Path == shot).Kind);
+        Assert.True(files.Single(f => f.Path == doc).Attached);
+    }
+
+    [Fact]
+    public void ExtractRespectsLimitAndToleratesBadPaths()
+    {
+        var items = Enumerable.Range(0, 10).Select(i => Tool("Read", $"文件：C:\\f{i}.txt")).Append(Tool("Read", "文件：  ")).ToList();
+        var files = SessionFilesExtractor.Extract(items, @"C:\", fileExists: _ => true, directoryExists: _ => false, limit: 3);
+        Assert.Equal([@"C:\f9.txt", @"C:\f8.txt", @"C:\f7.txt"], files.Select(f => f.Path));
+        Assert.Null(SessionFilesExtractor.Resolve("相对.txt", ""));
+        Assert.Equal(@"D:\a\b.txt", SessionFilesExtractor.Resolve("`D:/a/b.txt`", @"C:\"));
+    }
+
+    [Fact]
+    public void TimelineWindowAnchorsStartAndPagesUpward()
+    {
+        Assert.Equal(0, TimelineWindow.InitialStart(40));
+        Assert.Equal(140, TimelineWindow.InitialStart(200));
+        Assert.Equal(140, TimelineWindow.Keep(140, 260));     // 新块只在尾部追加，起点不动
+        Assert.Equal(40, TimelineWindow.Keep(140, 100));      // 块数缩到起点之前：重新取尾部
+        Assert.Equal(80, TimelineWindow.LoadEarlier(140));
+        Assert.Equal(0, TimelineWindow.LoadEarlier(30));
+    }
+}
