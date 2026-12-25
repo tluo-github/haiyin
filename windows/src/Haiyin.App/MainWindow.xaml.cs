@@ -52,9 +52,10 @@ public sealed partial class MainWindow : Window
         if (App.Services.Hosting is { } hosting)
         {
             // 托管会话状态在后台线程变化，切回 UI 线程刷新左栏；会话刚回复完顺手更新 token 统计。
-            hosting.SessionChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            hosting.SessionChanged += (_, id) => DispatcherQueue.TryEnqueue(() =>
             {
                 RefreshSidebar();
+                NotifyIfNeeded(id);
                 App.Services.IndexTokensInBackground();
             });
         }
@@ -66,9 +67,45 @@ public sealed partial class MainWindow : Window
 
         ContentFrame.Navigate(typeof(WelcomePage));
         AppWindow.Closing += OnAppWindowClosing;
+        Activated += (_, e) => _windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
     }
 
     private bool _closeConfirmed;
+    private bool _windowActive = true;
+    private readonly Haiyin.Core.Hosting.SessionNotificationPolicy _notificationPolicy = new();
+
+    /// <summary>后台完成 / 等确认 / 出错时发桌面通知（窗口在前台且正看着这个会话时不发）。</summary>
+    private void NotifyIfNeeded(string sessionId)
+    {
+        if (App.Services.Sessions?.Get(sessionId) is not { } session)
+        {
+            return;
+        }
+        var minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+        var context = new Haiyin.Core.Hosting.NotificationContext(App.Services.NotificationsEnabled, _windowActive && !minimized, _selectedSessionId);
+        var hook = session.Status is SessionStatus.Done or SessionStatus.Waiting or SessionStatus.Error ? App.Services.Hosting?.LatestHook(sessionId) : null;
+        var detail = session.Status switch
+        {
+            SessionStatus.Done => hook?.LastReply,
+            SessionStatus.Waiting => hook?.WaitingDetail ?? hook?.Detail,
+            SessionStatus.Error => hook?.ErrorDetail ?? hook?.Detail,
+            _ => null,
+        };
+        if (_notificationPolicy.Observe(session, context, detail) is { } notification)
+        {
+            App.Services.Notifications.Show(notification);
+        }
+    }
+
+    /// <summary>点了桌面通知：窗口提到前台并打开那个会话。</summary>
+    internal void OpenFromNotification(string sessionId)
+    {
+        BringToFront();
+        if (App.Services.Sessions?.Get(sessionId) is not null)
+        {
+            OpenSession(sessionId);
+        }
+    }
 
     /// <summary>关窗防误杀：还有 AI 在处理（working / waiting）时先确认，退出会结束这些会话。</summary>
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -716,8 +753,30 @@ public sealed partial class MainWindow : Window
         ContentFrame.Navigate(page, parameter, new SuppressNavigationTransitionInfo());
     }
 
-    /// <summary>打开新建会话页；带工作区 id 时预填目录与该工作区的默认 / 上次工具（左栏 +、工作区页「新建会话」）。</summary>
-    internal void OpenNewChat(string? presetWorkspaceId = null) => Navigate(typeof(NewChatPage), presetWorkspaceId);
+    /// <summary>弹出新建对话；带工作区 id 时预填目录与该工作区的默认 / 上次工具（左栏 +、工作区页「新建会话」）。不打断当前页面。</summary>
+    internal async void OpenNewChat(string? presetWorkspaceId = null)
+    {
+        try
+        {
+            var preset = presetWorkspaceId is null ? null : App.Services.Workspaces?.Get(presetWorkspaceId);
+            var (sessionId, wantTools) = await NewChatDialog.ShowAsync(RootGrid.XamlRoot, RootGrid.ActualTheme, preset);
+            if (sessionId is not null)
+            {
+                RefreshSidebar();
+                OpenSession(sessionId);
+            }
+            else if (wantTools)
+            {
+                Navigate(typeof(ToolsPage));
+            }
+        }
+#pragma warning disable CA1031 // async void：弹窗出错只记录，不能让 App 崩
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            System.Diagnostics.Debug.WriteLine($"新建对话弹窗失败：{ex}");
+        }
+    }
 
     private void OnNewChatClick(object sender, RoutedEventArgs e) => OpenNewChat();
 

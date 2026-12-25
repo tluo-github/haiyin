@@ -25,6 +25,11 @@ public sealed partial class SettingsPage : Page
         DataDirText.Text = App.Services.Paths.Root;
         DefaultToolButtons.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
         DataNotice.IsOpen = false;
+        NotificationsSwitch.IsOn = App.Services.NotificationsEnabled;
+        if (!App.Services.Notifications.IsAvailable)
+        {
+            NotificationsHint.Text += "（本机现在发不了系统通知：可能在「Windows 设置 → 通知」里关掉了，或当前是调试运行。）";
+        }
         RefreshWeChatRoot();
         VersionText.Text = AboutView.VersionText;
         BaseUrlBox.Text = Account.BaseUrl == ZongchiEndpoint.DefaultBaseUrl ? "" : Account.BaseUrl;
@@ -130,6 +135,14 @@ public sealed partial class SettingsPage : Page
             DefaultButton = ContentDialogButton.Close,
         };
         await Ui.ShowDialogAsync(dialog);
+    }
+
+    private void OnNotificationsToggled(object sender, RoutedEventArgs e)
+    {
+        if (!_loading)
+        {
+            App.Services.NotificationsEnabled = NotificationsSwitch.IsOn;
+        }
     }
 
     // ---------------- 新建对话默认工具 ----------------

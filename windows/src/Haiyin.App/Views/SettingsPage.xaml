@@ -161,6 +161,18 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Text="通知" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <StackPanel Spacing="4">
+                    <ToggleSwitch x:Name="NotificationsSwitch" Header="后台完成或等待确认时发送桌面通知"
+                                  OnContent="开" OffContent="关" Toggled="OnNotificationsToggled" />
+                    <TextBlock x:Name="NotificationsHint" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                               Text="AI 回复完、等你确认或出错时，如果海印不在前台或你正看着别的会话，右下角弹一条通知；点通知直接打开那个会话。" />
+                </StackPanel>
+            </Border>
+
             <TextBlock Text="数据" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"

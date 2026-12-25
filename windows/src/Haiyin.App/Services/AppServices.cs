@@ -49,6 +49,15 @@ internal sealed class AppServices : IDisposable
     public SessionStore? Sessions { get; }
     public DailyTokenStore? DailyTokens { get; }
     public AccountService Account { get; }
+
+    /// <summary>桌面通知（W12）；App 启动时注册。</summary>
+    public NotificationService Notifications { get; } = new();
+
+    public bool NotificationsEnabled
+    {
+        get => Settings?.GetNotificationsEnabled() ?? true;
+        set => Settings?.SetNotificationsEnabled(value);
+    }
     public CliEnvironmentService CliEnvironment { get; }
     public HostedSessionManager? Hosting { get; }
     public TokenUsageIndexer? TokenIndexer { get; }
@@ -224,6 +233,7 @@ internal sealed class AppServices : IDisposable
     public void Dispose()
     {
         _tokenTimer?.Dispose();
+        Notifications.Dispose();
         Hosting?.Dispose();
         Account.Dispose();
         Db?.Dispose();

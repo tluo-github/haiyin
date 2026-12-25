@@ -1,0 +1,247 @@
+using System.ComponentModel;
+using Haiyin.Core.Models;
+using Haiyin.Core.Sidebar;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+
+namespace Haiyin.App.Views;
+
+/// <summary>
+/// 新建对话轻弹窗（W12，替代原来的整页跳转）：不打断当前阅读。
+/// 带工作区打开时预填目录并预选 <c>preferred_tool ?? last_tool ?? 全局默认</c>；否则给最近工作区芯片 +「选择文件夹」。
+/// 第一句话可留空，Ctrl+Enter 直接开始。成功返回新会话 id，取消返回 null。
+/// </summary>
+internal sealed class NewChatDialog
+{
+    private readonly ContentDialog _dialog;
+    private readonly TextBox _folder;
+    private readonly RadioButtons _tools;
+    private readonly TextBox _message;
+    private readonly InfoBar _ready;
+    private readonly InfoBar _error;
+    private readonly ProgressRing _ring;
+    private string? _sessionId;
+    private bool _wantTools;
+
+    private NewChatDialog(XamlRoot root, ElementTheme theme, Workspace? preset)
+    {
+        _folder = new TextBox { PlaceholderText = "选一个文件夹，AI 会在这里读写文件", MinWidth = 340 };
+        var pick = new Button { Content = Labeled("\uE8B7", "选择文件夹") };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pick, "选择文件夹");
+        pick.Click += async (_, _) => await PickFolderAsync();
+        var folderRow = new Grid { ColumnSpacing = 8 };
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        folderRow.Children.Add(_folder);
+        Grid.SetColumn(pick, 1);
+        folderRow.Children.Add(pick);
+
+        _tools = new RadioButtons { Header = "用哪个 AI", MaxColumns = 2 };
+        _tools.Items.Add("Claude Code");
+        _tools.Items.Add("agy");
+        _tools.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
+
+        _message = new TextBox
+        {
+            Header = "第一句话（可不填，Ctrl + Enter 开始）",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 90,
+            MaxHeight = 220,
+            PlaceholderText = "比如：帮我看看这个项目是做什么的",
+        };
+        _message.PreviewKeyDown += OnMessageKeyDown;
+
+        _ready = new InfoBar { Severity = InfoBarSeverity.Warning, IsClosable = false, Title = "还差几步才能开始" };
+        var toolsLink = new Button { Content = "去「权限与工具」" };
+        toolsLink.Click += (_, _) =>
+        {
+            _wantTools = true;
+            _dialog!.Hide();
+        };
+        _ready.ActionButton = toolsLink;
+        _error = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = true, Title = "没能启动" };
+        _ring = new ProgressRing { IsActive = false, Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Left };
+
+        var panel = new StackPanel { Spacing = 12, MinWidth = 460 };
+        panel.Children.Add(_ready);
+        if (preset is not null)
+        {
+            // 从工作区进来：显示中文名 + 路径，目录已填好
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var icon = Ui.Icon(WorkspaceLook.GlyphOf(preset.Icon), "WorkspaceIconDefaultStyle", 16);
+            if (Services.WorkspaceBrushes.For(preset.Color) is { } brush)
+            {
+                icon.Foreground = brush;
+            }
+            head.Children.Add(icon);
+            head.Children.Add(new TextBlock { Text = preset.Name, Style = Ui.Style("BodyStrongTextBlockStyle") });
+            var card = new StackPanel { Spacing = 2 };
+            card.Children.Add(head);
+            card.Children.Add(new TextBlock { Text = preset.Path, Style = Ui.Style("TertiaryCaptionStyle"), TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new Border { Style = Ui.Style("WorkspaceCardStyle"), Child = card });
+            _folder.Text = preset.Path;
+            var tool = preset.SuggestedTool ?? App.Services.DefaultTool;
+            _tools.SelectedIndex = tool == SessionTool.Agy ? 1 : 0;
+        }
+        else
+        {
+            panel.Children.Add(new TextBlock { Text = "工作目录", Style = Ui.Style("BodyStrongTextBlockStyle") });
+            panel.Children.Add(folderRow);
+            var recent = WorkspaceGroups.Sort(App.Services.Workspaces?.List() ?? []).Take(8).ToList();
+            if (recent.Count > 0)
+            {
+                var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                foreach (var ws in recent)
+                {
+                    var chip = new Button { Content = ws.Name, Padding = new Thickness(10, 3, 10, 3) };
+                    ToolTipService.SetToolTip(chip, ws.Path);
+                    chip.Click += (_, _) =>
+                    {
+                        _folder.Text = ws.Path;
+                        var tool = ws.SuggestedTool ?? App.Services.DefaultTool;
+                        _tools.SelectedIndex = tool == SessionTool.Agy ? 1 : 0;
+                    };
+                    chips.Children.Add(chip);
+                }
+                panel.Children.Add(new ScrollViewer
+                {
+                    Content = chips,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    HorizontalScrollMode = ScrollMode.Auto,
+                    VerticalScrollMode = ScrollMode.Disabled,
+                });
+            }
+        }
+        panel.Children.Add(_tools);
+        panel.Children.Add(_message);
+        panel.Children.Add(_error);
+        panel.Children.Add(_ring);
+
+        _dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            RequestedTheme = theme,
+            Title = "新建对话",
+            Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            PrimaryButtonText = "开始对话",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        _dialog.PrimaryButtonClick += (_, args) =>
+        {
+            // 失败时留在弹窗里显示原因
+            if (!TryStart())
+            {
+                args.Cancel = true;
+            }
+        };
+        _folder.TextChanged += (_, _) => UpdateReadiness();
+        _tools.SelectionChanged += (_, _) => UpdateReadiness();
+        _dialog.Opened += (_, _) =>
+        {
+            App.Services.EnvironmentChanged += OnEnvironmentChanged;
+            if (App.Services.LastEnvironment is null)
+            {
+                _ = App.Services.RefreshEnvironmentAsync();
+            }
+            (preset is null && _folder.Text.Length == 0 ? (Control)_folder : _message).Focus(FocusState.Programmatic);
+        };
+        _dialog.Closed += (_, _) => App.Services.EnvironmentChanged -= OnEnvironmentChanged;
+        _error.IsOpen = false;
+        UpdateReadiness();
+    }
+
+    /// <summary>弹出新建对话；返回新会话 id（取消为 null）。<paramref name="wantTools"/> 为 true 表示用户点了「去权限与工具」。</summary>
+    public static async Task<(string? SessionId, bool WantTools)> ShowAsync(XamlRoot root, ElementTheme theme, Workspace? preset)
+    {
+        var dialog = new NewChatDialog(root, theme, preset);
+        await Ui.ShowDialogAsync(dialog._dialog);
+        return (dialog._sessionId, dialog._wantTools);
+    }
+
+    private SessionTool SelectedTool => _tools.SelectedIndex == 1 ? SessionTool.Agy : SessionTool.Claude;
+
+    private void OnEnvironmentChanged(object? sender, EventArgs e) => _dialog.DispatcherQueue.TryEnqueue(UpdateReadiness);
+
+    private void UpdateReadiness()
+    {
+        var missing = App.Services.MissingFor(SelectedTool);
+        _ready.IsOpen = missing is not null;
+        _ready.Message = missing ?? "";
+        _dialog.IsPrimaryButtonEnabled = missing is null && Directory.Exists(_folder.Text.Trim()) && App.Services.Hosting is not null;
+    }
+
+    private void OnMessageKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter)
+        {
+            return;
+        }
+        var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (ctrl && _dialog.IsPrimaryButtonEnabled)
+        {
+            e.Handled = true;
+            if (TryStart())
+            {
+                _dialog.Hide();
+            }
+        }
+    }
+
+    private bool TryStart()
+    {
+        var hosting = App.Services.Hosting;
+        if (hosting is null || _sessionId is not null)
+        {
+            return _sessionId is not null;
+        }
+        _error.IsOpen = false;
+        _ring.IsActive = true;
+        try
+        {
+            var message = _message.Text.Trim();
+            _sessionId = hosting.StartNew(SelectedTool, _folder.Text.Trim(), message.Length == 0 ? null : message).Id;
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException or InvalidDataException)
+        {
+            _error.Message = ex.Message;
+            _error.IsOpen = true;
+            UpdateReadiness();
+            return false;
+        }
+        finally
+        {
+            _ring.IsActive = false;
+        }
+    }
+
+    private async Task PickFolderAsync()
+    {
+        try
+        {
+            if (await Pickers.PickFolderAsync() is { } folder)
+            {
+                _folder.Text = folder;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error.Title = "没打开选择框";
+            _error.Message = ex.Message;
+            _error.IsOpen = true;
+        }
+    }
+
+    private static StackPanel Labeled(string glyph, string text)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row.Children.Add(Ui.Icon(glyph, size: 14));
+        row.Children.Add(new TextBlock { Text = text });
+        return row;
+    }
+}

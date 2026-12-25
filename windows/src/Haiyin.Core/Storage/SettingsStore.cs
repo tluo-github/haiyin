@@ -19,6 +19,8 @@ public static class SettingKeys
     public const string SidebarCollapsedWorkspaces = "sidebar.collapsed_workspaces";
     /// <summary>总持服务地址（空则用默认线上地址）。</summary>
     public const string ZongchiBaseUrl = "zongchi.base_url";
+    /// <summary>后台完成 / 等确认 / 出错时发桌面通知（默认开）。</summary>
+    public const string NotificationsEnabled = "notifications.enabled";
     /// <summary>新建对话的全局默认 AI 工具（claude / agy，没设为 Claude Code）。</summary>
     public const string DefaultTool = "chat.default_tool";
     /// <summary>微信流根目录（默认「文档\微信流」）。</summary>
@@ -78,6 +80,10 @@ public sealed class SettingsStore(HaiyinDb db)
     }
 
     public void SetBool(string key, bool value) => Set(key, value ? "true" : "false");
+
+    public bool GetNotificationsEnabled() => GetBool(SettingKeys.NotificationsEnabled, fallback: true);
+
+    public void SetNotificationsEnabled(bool enabled) => SetBool(SettingKeys.NotificationsEnabled, enabled);
 
     /// <summary>全局默认 AI 工具；没设或不认识时为 Claude Code。</summary>
     public SessionTool GetDefaultTool() => SessionTools.TryParse(Get(SettingKeys.DefaultTool), out var tool) ? tool : SessionTool.Claude;

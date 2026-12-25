@@ -18,7 +18,7 @@ public sealed partial class WelcomePage : Page
         Unloaded += (_, _) => App.Services.EnvironmentChanged -= OnEnvironmentChanged;
     }
 
-    private void OnNewChatClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(NewChatPage));
+    private void OnNewChatClick(object sender, RoutedEventArgs e) => App.MainWindow?.OpenNewChat();
 
     private void OnSetupClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(ToolsPage));
 
