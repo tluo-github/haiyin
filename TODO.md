@@ -6,6 +6,5 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T220 | Mac 后台 PTY 托管底座（POSIX PTY + `haiyin host` 独立守护进程 + 统一路由） | agy | 进行中 |
-| T221 | CLI 与收件接入后台 PTY（`haiyin start` / `inbox` / 离线自动恢复） | agy | 待开始（依赖 T220） |
-| T222 | App 默认无终端后台 PTY 托管 + 顶栏「打断 / 关闭 / 在终端打开」与权限页降级 | agy | 待开始（依赖 T220） |
+| T221 | CLI 与收件接入后台 PTY（`haiyin start` / `inbox` 去 iTerm2 强依赖） | agy | 进行中 |
+| T222 | App 默认无终端后台 PTY 托管 + 顶栏「打断 / 在终端打开」+ 离线直发恢复 + 权限页降级 | agy | 进行中 |
