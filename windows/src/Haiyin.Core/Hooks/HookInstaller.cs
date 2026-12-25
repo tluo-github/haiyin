@@ -26,7 +26,8 @@ public sealed record HookTargetStatus(SessionTool Tool, string Path, bool FileEx
 /// <item>首次改写前备份为 <c>&lt;原文件&gt;.haiyin-bak</c>；卸载只删带标记的条目，其他人的配置原样保留；</item>
 /// <item>原文件不是合法 JSON 时报错，绝不覆盖。</item>
 /// </list>
-/// Windows 版 Claude Code 用 Git Bash 执行 hook 命令，所以命令用 bash 单引号包路径、<c>#</c> 之后是注释。
+/// Windows 版 Claude Code 用 Git Bash 执行 hook 命令，所以命令用 bash 单引号包路径、<c>#</c> 之后是注释；
+/// agy 用 <c>cmd /c</c> 执行，单引号无效、双引号会被它转义坏，所以用反斜杠路径 + <c>^</c> 转义（标记成为多余参数，CLI 会忽略）。
 /// </summary>
 public static class HookInstaller
 {
@@ -66,10 +67,49 @@ public static class HookInstaller
     public static string TargetPath(SessionTool tool, string userProfile) =>
         tool == SessionTool.Claude ? ClaudeSettingsPath(userProfile) : AgyHooksPath(userProfile);
 
-    /// <summary><c>'C:/Users/me/.haiyin/bin/haiyin.exe' hook claude   # haiyin-hook</c></summary>
+    /// <summary>
+    /// Claude：<c>'C:/Users/me/.haiyin/bin/haiyin.exe' hook claude   # haiyin-hook</c>；
+    /// agy：<c>C:\Users\me\.haiyin\bin\haiyin.exe hook agy   # haiyin-hook</c>。
+    /// </summary>
     public static string HookCommand(SessionTool tool, string cliPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cliPath);
+        return tool == SessionTool.Claude
+            ? BashCommand(tool, cliPath)
+            : $"{CmdEscape(cliPath.Replace('/', '\\'))} hook {tool.ToWire()}   {Marker}";
+    }
+
+    private static string CmdEscape(string path)
+    {
+        var sb = new StringBuilder(path.Length);
+        foreach (var c in path)
+        {
+            if (" &()^,;=!'`~+{}[]".Contains(c, StringComparison.Ordinal))
+            {
+                sb.Append('^');
+            }
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 1.6.0 及以前给 agy 写的是 bash 写法，在 cmd 里一条都跑不起来。只在已接入、且命令正是「同一个 haiyin.exe 的旧写法」时换成新写法；
+    /// 没接入、已是新写法、指向别的 haiyin.exe 都不动。返回是否改了。
+    /// </summary>
+    public static bool RepairAgy(string path, string cliPath)
+    {
+        if (!File.Exists(path) || Load(path)[AgyHookKey] is not JsonObject existing
+            || !JsonNode.DeepEquals(existing, AgySpec(BashCommand(SessionTool.Agy, cliPath))))
+        {
+            return false;
+        }
+        InstallAgy(path, cliPath);
+        return true;
+    }
+
+    private static string BashCommand(SessionTool tool, string cliPath)
+    {
         var bashPath = cliPath.Replace('\\', '/');
         return $"'{bashPath.Replace("'", "'\\''", StringComparison.Ordinal)}' hook {tool.ToWire()}   {Marker}";
     }

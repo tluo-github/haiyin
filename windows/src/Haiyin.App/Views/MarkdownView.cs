@@ -63,7 +63,49 @@ internal static class MarkdownView
             rtb.FontWeight = w;
         }
         rtb.Blocks.Add(paragraph);
+        // 行内代码的淡底：按字符位置高亮（换行算 1 个字符）
+        var ranges = new List<TextRange>();
+        CodeRanges(inlines, 0, ranges);
+        if (ranges.Count > 0)
+        {
+            var highlighter = new TextHighlighter { Background = Ui.InlineCodeBackground, Foreground = Ui.InlineCodeText };
+            ranges.ForEach(highlighter.Ranges.Add);
+            rtb.TextHighlighters.Add(highlighter);
+        }
         return rtb;
+    }
+
+    private static int CodeRanges(IReadOnlyList<MdInline> inlines, int at, List<TextRange> ranges)
+    {
+        foreach (var inline in inlines)
+        {
+            switch (inline)
+            {
+                case MdText t:
+                    at += t.Text.Length;
+                    break;
+                case MdCode c:
+                    ranges.Add(new TextRange { StartIndex = at, Length = c.Code.Length });
+                    at += c.Code.Length;
+                    break;
+                case MdBold b:
+                    at = CodeRanges(b.Children, at, ranges);
+                    break;
+                case MdItalic i:
+                    at = CodeRanges(i.Children, at, ranges);
+                    break;
+                case MdStrike s:
+                    at = CodeRanges(s.Children, at, ranges);
+                    break;
+                case MdLink l:
+                    at = CodeRanges(l.Children, at, ranges);
+                    break;
+                case MdLineBreak:
+                    at++;
+                    break;
+            }
+        }
+        return at;
     }
 
     private static void AddInlines(InlineCollection target, IReadOnlyList<MdInline> inlines)
@@ -76,7 +118,7 @@ internal static class MarkdownView
                     target.Add(new Run { Text = t.Text });
                     break;
                 case MdCode c:
-                    target.Add(new Run { Text = c.Code, FontFamily = Ui.Mono });
+                    target.Add(new Run { Text = c.Code, FontFamily = Ui.Mono, Foreground = Ui.InlineCodeText });
                     break;
                 case MdBold b:
                     var bold = new Bold();

@@ -6,6 +6,12 @@ using Haiyin.Core.Models;
 
 namespace Haiyin.Core.Transcripts;
 
+/// <summary>暂时找不到调用的工具结果。</summary>
+public sealed record OrphanToolResult(ToolCallStatus Status, string? Content, bool IsError);
+
+/// <summary>一条还在排队的消息。</summary>
+public sealed record QueuedMessage(string Text, DateTimeOffset? Timestamp);
+
 /// <summary>
 /// 会话时间线增量解析（只读 JSONL，不碰终端输出）。逐行喂入，<see cref="Items"/> 为当前完整时间线：
 /// <list type="bullet">
@@ -32,6 +38,14 @@ public sealed partial class TranscriptParser(SessionTool tool)
 
     public IReadOnlyList<TranscriptItem> Items => _items;
 
+    private readonly List<QueuedMessage> _queue = [];
+
+    /// <summary>
+    /// AI 工作时发出、还没被它读到的消息（Claude 写成 queue-operation 记录；按先后）。
+    /// 被读到后从这里消失，成为 <see cref="Items"/> 里的用户消息。
+    /// </summary>
+    public IReadOnlyList<QueuedMessage> Queued => _queue.FindAll(q => q.Text.Length > 0);
+
     /// <summary>本轮（最近一条用户消息起）开始时间。</summary>
     public DateTimeOffset? TurnStartedAt { get; private set; }
 
@@ -44,6 +58,8 @@ public sealed partial class TranscriptParser(SessionTool tool)
         _toolIndexById.Clear();
         _agyPendingTools.Clear();
         _turnOutput.Clear();
+        _queue.Clear();
+        _orphanResults.Clear();
         TurnStartedAt = null;
     }
 
@@ -88,8 +104,19 @@ public sealed partial class TranscriptParser(SessionTool tool)
 
     private void FeedClaude(JsonElement o)
     {
+        switch (HookParser.Str(o, "type"))
+        {
+            case "queue-operation":
+                FeedClaudeQueue(o);
+                return;
+            case "attachment":
+                FeedClaudeQueuedCommand(o);
+                return;
+        }
         if (!o.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object ||
-            IsTrue(o, "isMeta") || IsTrue(o, "isSidechain"))
+            IsTrue(o, "isMeta") || IsTrue(o, "isSidechain") ||
+            // /compact 或自动压缩后写给 AI 的摘要，不是用户说的话
+            IsTrue(o, "isCompactSummary"))
         {
             return;
         }
@@ -125,6 +152,57 @@ public sealed partial class TranscriptParser(SessionTool tool)
         }
     }
 
+    /// <summary>
+    /// 排队进出：enqueue / remove 带正文，dequeue 不带（取最早一条）。
+    /// 后台任务通知也走这个队列，占位但不显示，免得 dequeue 时对错号。
+    /// </summary>
+    private void FeedClaudeQueue(JsonElement o)
+    {
+        var text = VisibleText(HookParser.Str(o, "content")) ?? "";
+        switch (HookParser.Str(o, "operation"))
+        {
+            case "enqueue":
+                _queue.Add(new QueuedMessage(text, Time(o, "timestamp")));
+                break;
+            case "dequeue" when _queue.Count > 0:
+                _queue.RemoveAt(0);
+                break;
+            case "remove" when _queue.FindIndex(q => q.Text == text) is var index and >= 0:
+                _queue.RemoveAt(index);
+                break;
+            case "popAll":
+                _queue.Clear();
+                break;
+        }
+    }
+
+    /// <summary>排队消息在一轮中途被 AI 读到：补成用户消息，但不算新的一轮。</summary>
+    private void FeedClaudeQueuedCommand(JsonElement o)
+    {
+        if (IsTrue(o, "isSidechain") || HookParser.Obj(o, "attachment") is not { } a ||
+            HookParser.Str(a, "type") != "queued_command" || HookParser.Str(a, "commandMode") != "prompt" ||
+            (HookParser.Obj(a, "origin") is { } origin && HookParser.Str(origin, "kind") != "human") ||
+            !a.TryGetProperty("prompt", out var prompt) || VisibleText(ContentText(prompt)) is not { } text)
+        {
+            return;
+        }
+        _items.Add(new TranscriptItem { Kind = TranscriptItemKind.User, Text = text, Timestamp = Time(o, "timestamp") });
+    }
+
+    /// <summary>用户实际打的话：去掉粘贴包裹标签；空白或系统标签开头的返回 null。</summary>
+    private static string? VisibleText(string? raw) =>
+        HookParser.NonEmpty(StripPastedContent(raw ?? "")) is { } text && !StartsWithSystemTag(text) ? text : null;
+
+    private static string? ContentText(JsonElement content) => content.ValueKind switch
+    {
+        JsonValueKind.String => content.GetString(),
+        JsonValueKind.Array => string.Join("\n", content.EnumerateArray()
+            .Where(b => HookParser.Str(b, "type") == "text")
+            .Select(b => HookParser.Str(b, "text"))
+            .OfType<string>()),
+        _ => null,
+    };
+
     private void FeedClaudeUser(JsonElement o, JsonElement msg, DateTimeOffset? ts)
     {
         if (!msg.TryGetProperty("content", out var content))
@@ -149,21 +227,10 @@ public sealed partial class TranscriptParser(SessionTool tool)
             return;
         }
 
-        var text = content.ValueKind switch
+        if (VisibleText(ContentText(content)) is { } text)
         {
-            JsonValueKind.String => content.GetString(),
-            JsonValueKind.Array => string.Join("\n", content.EnumerateArray()
-                .Where(b => HookParser.Str(b, "type") == "text")
-                .Select(b => HookParser.Str(b, "text"))
-                .OfType<string>()),
-            _ => null,
-        };
-        text = HookParser.NonEmpty(StripPastedContent(text ?? ""));
-        if (text is null || StartsWithSystemTag(text))
-        {
-            return;
+            AddUser(text, ts);
         }
-        AddUser(text, ts);
     }
 
     // ---------- agy ----------
@@ -266,9 +333,35 @@ public sealed partial class TranscriptParser(SessionTool tool)
 
     private void SetToolStatus(string? callId, ToolCallStatus status, string? resultStatus, string? content, bool isError)
     {
-        if (callId is not null && _toolIndexById.TryGetValue(callId, out var index))
+        if (callId is null)
+        {
+            return;
+        }
+        if (_toolIndexById.TryGetValue(callId, out var index))
         {
             Resolve(index, status, resultStatus, content, isError);
+        }
+        else
+        {
+            _orphanResults[callId] = new OrphanToolResult(status, content is { Length: > 4000 } ? content[..4000] : content, isError);
+        }
+    }
+
+    private readonly Dictionary<string, OrphanToolResult> _orphanResults = new(StringComparer.Ordinal);
+
+    /// <summary>只见到结果、没见到调用的工具（调用在文件更早的位置，还没读到）。</summary>
+    public IReadOnlyDictionary<string, OrphanToolResult> OrphanResults => _orphanResults;
+
+    /// <summary>用后面各页见过的结果回填本页的工具状态：结果可能隔好几页（一张截图就能超过一页）。</summary>
+    public void ResolveFrom(IReadOnlyDictionary<string, OrphanToolResult> results)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        foreach (var (id, index) in _toolIndexById)
+        {
+            if (results.TryGetValue(id, out var r))
+            {
+                Resolve(index, r.Status, null, r.Content, r.IsError);
+            }
         }
     }
 

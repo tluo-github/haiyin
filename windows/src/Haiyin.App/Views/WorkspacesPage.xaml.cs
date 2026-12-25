@@ -28,6 +28,9 @@ public sealed partial class WorkspacesPage : Page
         Reload();
     }
 
+    /// <summary>内容列居中，最宽 1130。</summary>
+    private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e) => PageColumn.Width = Math.Min(1130, e.NewSize.Width);
+
     /// <summary>左栏改了工作区（排序 / 隐藏 / 编辑）时同步过来。</summary>
     internal void Refresh() => Reload();
 
@@ -45,17 +48,19 @@ public sealed partial class WorkspacesPage : Page
         for (var i = 0; i < visible.Count; i++)
         {
             var card = Card(visible[i], sessions, isFirst: i == 0, isLast: i == visible.Count - 1);
-            VisibleList.Children.Add(card);
+            AddRow(VisibleList, card);
             highlighted = visible[i].Id == _highlightId ? card : highlighted;
         }
         foreach (var ws in hidden)
         {
             var card = Card(ws, sessions, isFirst: true, isLast: true);
-            HiddenList.Children.Add(card);
+            AddRow(HiddenList, card);
             highlighted = ws.Id == _highlightId ? card : highlighted;
         }
         VisibleEmpty.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        HiddenHeader.Visibility = hidden.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        VisibleCard.Visibility = visible.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        CountText.Text = string.Format(CultureInfo.CurrentCulture, "工作区 · {0} 个文件夹", all.Count);
+        HiddenCard.Visibility = HiddenHeader.Visibility = hidden.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (highlighted is not null)
         {
             highlighted.Loaded += (_, _) => highlighted.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.3 });
@@ -64,6 +69,16 @@ public sealed partial class WorkspacesPage : Page
         {
             App.MainWindow?.RefreshSidebar();
         }
+    }
+
+    /// <summary>同一张大卡片里逐行排，行间细线。</summary>
+    private static void AddRow(StackPanel list, FrameworkElement row)
+    {
+        if (list.Children.Count > 0)
+        {
+            list.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Margin = new Thickness(66, 0, 0, 0), Style = Ui.Style("PaneDividerStyle") });
+        }
+        list.Children.Add(row);
     }
 
     private Border Card(Workspace ws, IReadOnlyList<Session> sessions, bool isFirst, bool isLast)
@@ -77,13 +92,11 @@ public sealed partial class WorkspacesPage : Page
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var icon = Ui.Icon(WorkspaceLook.GlyphOf(ws.Icon), "WorkspaceIconDefaultStyle", 20);
-        if (WorkspaceBrushes.For(ws.Color) is { } brush)
+        if (WorkspaceBrushes.For(ws) is { } brush)
         {
             icon.Foreground = brush;
         }
-        icon.VerticalAlignment = VerticalAlignment.Top;
-        icon.Margin = new Thickness(0, 2, 0, 0);
-        grid.Children.Add(icon);
+        grid.Children.Add(Ui.IconTile(icon));
 
         var info = new StackPanel { Spacing = 3 };
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -97,9 +110,17 @@ public sealed partial class WorkspacesPage : Page
         info.Children.Add(title);
         if (!string.IsNullOrWhiteSpace(ws.Note))
         {
-            info.Children.Add(new TextBlock { Text = ws.Note, Style = Ui.Style("SecondaryTextStyle"), FontSize = 12.5 });
+            info.Children.Add(new TextBlock { Text = ws.Note, Style = Ui.Style("SecondaryTextStyle"), FontSize = 12.5, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
         }
-        info.Children.Add(new TextBlock { Text = ws.Path, Style = Ui.Style("TertiaryCaptionStyle"), IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+        title.Children.Add(new TextBlock
+        {
+            Text = ws.Path,
+            Style = Ui.Style("TertiaryCaptionStyle"),
+            FontFamily = Ui.Mono,
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
         var meta = string.Format(CultureInfo.CurrentCulture, "共 {0} 个会话", mine.Count);
         if (ws.PreferredTool is { } preferred)
         {
@@ -118,7 +139,9 @@ public sealed partial class WorkspacesPage : Page
         grid.Children.Add(info);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        actions.Children.Add(ActionButton("\uE710", "新建会话", () => App.MainWindow?.OpenNewChat(ws.Id)));
+        var start = new Button { Content = "新会话", Style = Ui.Style("ChipButtonStyle"), Margin = new Thickness(0, 0, 6, 0) };
+        start.Click += (_, _) => App.MainWindow?.OpenNewChat(ws.Id);
+        actions.Children.Add(start);
         actions.Children.Add(ActionButton("\uE838", "在资源管理器打开", () =>
         {
             if (!SessionActions.OpenInExplorer(ws.Path))
@@ -174,7 +197,7 @@ public sealed partial class WorkspacesPage : Page
 
         return new Border
         {
-            Style = Ui.Style(ws.Id == _highlightId ? "WorkspaceCardHighlightStyle" : "WorkspaceCardStyle"),
+            Style = Ui.Style(ws.Id == _highlightId ? "ListRowHighlightStyle" : "ListRowStyle"),
             Child = grid,
             Opacity = ws.Hidden ? 0.75 : 1,
         };

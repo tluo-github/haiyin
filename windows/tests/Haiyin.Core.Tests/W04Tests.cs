@@ -246,7 +246,7 @@ public class TimelineBlocksTests
             [TimelineBlockKind.User, TimelineBlockKind.Tools, TimelineBlockKind.Reply, TimelineBlockKind.Question, TimelineBlockKind.Tools],
             blocks.Select(b => b.Kind));
         Assert.Equal(3, blocks[1].Items.Count);
-        Assert.Equal("读 1 · 改 1 · 命令 1 · 失败 1", TimelineBlocks.Summary(blocks[1].Items));
+        Assert.Equal("读 1 · 改 1 · 运行 1 · 失败 1", TimelineBlocks.Summary(blocks[1].Items));
         Assert.True(blocks[1].SameAs(TimelineBlocks.Build(items)[1]));
         Assert.False(blocks[1].SameAs(blocks[4]));
     }

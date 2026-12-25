@@ -5,15 +5,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="14" Padding="32,24,32,32" MaxWidth="760" HorizontalAlignment="Left">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" SizeChanged="OnScrollerSizeChanged">
+        <StackPanel x:Name="PageColumn" Spacing="14" Padding="32,24,32,32" HorizontalAlignment="Center">
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="4">
-                    <TextBlock Text="权限与工具" Style="{StaticResource TitleTextBlockStyle}" />
+                    <TextBlock Text="权限与工具" FontSize="17" FontWeight="SemiBold" />
                     <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                Text="海印在后台托管你本机的官方 Claude Code / agy，用的是你自己的订阅。这里一键检查、安装、登录，并接入状态 hooks。" />
                 </StackPanel>
@@ -28,8 +28,8 @@
             <InfoBar x:Name="CheckingBar" IsOpen="True" IsClosable="False" Severity="Informational" Title="正在检测本机环境…" />
 
             <!-- Claude Code -->
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,14">
                 <StackPanel Spacing="10">
                     <TextBlock Text="Claude Code" Style="{StaticResource SubtitleTextBlockStyle}" />
@@ -44,8 +44,8 @@
             </Border>
 
             <!-- agy -->
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,14">
                 <StackPanel Spacing="10">
                     <TextBlock Text="agy（Antigravity CLI）" Style="{StaticResource SubtitleTextBlockStyle}" />

@@ -345,7 +345,7 @@ public static class ToolSummary
 {
     private static readonly (string Key, string Label)[] DetailKeys =
     [
-        ("command", "命令"), ("CommandLine", "命令"), ("file_path", "文件"), ("filePath", "文件"), ("path", "路径"),
+        ("command", "命令"), ("CommandLine", "命令"), ("file_path", "文件"), ("filePath", "文件"), ("path", "路径"), ("Path", "文件"),
         ("AbsolutePath", "文件"), ("TargetFile", "文件"), ("DirectoryPath", "目录"), ("pattern", "匹配"), ("Query", "搜索"),
         ("query", "搜索"), ("url", "网址"), ("Url", "网址"), ("description", "说明"),
     ];
@@ -371,7 +371,7 @@ public static class ToolSummary
 
     /// <summary>工具的主要对象：命令、文件路径、搜索词或网址。</summary>
     public static string? Target(JsonElement? input) => First(input,
-        "command", "CommandLine", "pattern", "Query", "query", "file_path", "filePath", "notebook_path", "path", "AbsolutePath",
+        "command", "CommandLine", "pattern", "Query", "query", "file_path", "filePath", "notebook_path", "path", "Path", "AbsolutePath",
         "TargetFile", "DirectoryPath", "url", "Url");
 
     private static string? First(JsonElement? input, params string[] keys) => input is { ValueKind: JsonValueKind.Object } i
@@ -384,7 +384,7 @@ public static class ToolSummary
         string? arg = null;
         if (input is { ValueKind: JsonValueKind.Object } i)
         {
-            foreach (var key in new[] { "command", "file_path", "path", "filePath", "pattern", "url", "query", "description", "prompt", "AbsolutePath", "CommandLine", "Query", "Url" })
+            foreach (var key in new[] { "command", "file_path", "path", "filePath", "pattern", "url", "query", "description", "prompt", "Path", "AbsolutePath", "CommandLine", "Query", "Url" })
             {
                 arg = HookParser.Str(i, key);
                 if (arg is not null)

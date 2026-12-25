@@ -48,6 +48,20 @@ public static class WorkspaceLook
     public static string? HexOf(string? colorKey) =>
         Colors.FirstOrDefault(c => c.Key == colorKey)?.Hex;
 
+    /// <summary>没设色标时按路径自动配色：同一路径每次都一样，不分大小写。</summary>
+    public static string AutoColorKey(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var hash = 2166136261u;
+        foreach (var c in path.ToUpperInvariant())
+        {
+            hash = unchecked((hash ^ c) * 16777619u);
+        }
+        // 不自动配红色，免得看成出错
+        var keys = Colors.Select(c => c.Key).Where(k => k != "red").ToList();
+        return keys[(int)(hash % (uint)keys.Count)];
+    }
+
     /// <summary>显示名：去首尾空白，留空回退文件夹名（再不行用完整路径）。</summary>
     public static string NameOrFolder(string? name, string path)
     {

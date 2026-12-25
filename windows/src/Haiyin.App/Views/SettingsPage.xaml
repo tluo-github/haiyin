@@ -5,13 +5,13 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="14" Padding="32,24,32,32" MaxWidth="720" HorizontalAlignment="Left">
-            <TextBlock Text="设置" Style="{StaticResource TitleTextBlockStyle}" />
+    <ScrollViewer VerticalScrollBarVisibility="Auto" SizeChanged="OnScrollerSizeChanged">
+        <StackPanel x:Name="PageColumn" Spacing="14" Padding="32,24,32,32" HorizontalAlignment="Center">
+            <TextBlock Text="设置" FontSize="17" FontWeight="SemiBold" />
 
             <TextBlock Text="权限与工具" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
                 <Grid ColumnSpacing="16">
                     <Grid.ColumnDefinitions>
@@ -29,8 +29,8 @@
             </Border>
 
             <TextBlock Text="外观" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
                 <StackPanel Spacing="16">
                 <RadioButtons x:Name="AppearanceButtons" Header="主题" SelectionChanged="OnAppearanceChanged">
@@ -48,7 +48,7 @@
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <Border Width="160" Height="90" CornerRadius="6" BorderThickness="1"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderBrush="{ThemeResource HairlineBrush}"
                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                             <Grid>
                                 <Image x:Name="WallpaperPreview" Stretch="UniformToFill" VerticalAlignment="Bottom" />
@@ -72,8 +72,8 @@
             </Border>
 
             <TextBlock Text="新建对话" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
                 <StackPanel Spacing="6">
                     <RadioButtons x:Name="DefaultToolButtons" Header="默认 AI 工具" SelectionChanged="OnDefaultToolChanged">
@@ -86,8 +86,8 @@
             </Border>
 
             <TextBlock Text="通知" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
                 <StackPanel Spacing="4">
                     <ToggleSwitch x:Name="NotificationsSwitch" Header="后台完成或等待确认时发送桌面通知"
@@ -98,8 +98,8 @@
             </Border>
 
             <TextBlock Text="数据" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
                 <StackPanel Spacing="14">
                     <Grid ColumnSpacing="12">
@@ -152,8 +152,8 @@
             </Border>
 
             <TextBlock Text="关于" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
-            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            <Border Background="{ThemeResource SurfaceBrush}"
+                    BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
                 <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>

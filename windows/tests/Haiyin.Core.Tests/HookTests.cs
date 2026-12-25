@@ -256,10 +256,59 @@ public class HookInstallerTests
     private static JsonObject Read(string path) => JsonNode.Parse(File.ReadAllText(path))!.AsObject();
 
     [Fact]
-    public void HookCommandUsesBashQuotedForwardSlashPathAndMarker()
+    public void HookCommandFitsTheShellEachCliUses()
     {
         Assert.Equal("'C:/Users/Test User/.haiyin/bin/haiyin.exe' hook claude   # haiyin-hook", HookInstaller.HookCommand(SessionTool.Claude, Cli));
-        Assert.Equal(@"'C:/O'\''Neil/haiyin.exe' hook agy   # haiyin-hook", HookInstaller.HookCommand(SessionTool.Agy, @"C:\O'Neil\haiyin.exe"));
+        Assert.Equal(@"'C:/O'\''Neil/haiyin.exe' hook claude   # haiyin-hook", HookInstaller.HookCommand(SessionTool.Claude, @"C:\O'Neil\haiyin.exe"));
+        Assert.Equal(@"C:\Users\Test^ User\.haiyin\bin\haiyin.exe hook agy   # haiyin-hook", HookInstaller.HookCommand(SessionTool.Agy, Cli));
+    }
+
+    [Fact]
+    public void AgyCommandRunsUnderCmd()
+    {
+        using var dir = new TempDir();
+        var folder = Path.Combine(dir.Path, "a b (x) & c");
+        Directory.CreateDirectory(folder);
+        var script = Path.Combine(folder, "t.cmd");
+        File.WriteAllText(script, "@echo ran %1 %2");
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe")
+        {
+            ArgumentList = { "/c", HookInstaller.HookCommand(SessionTool.Agy, script) },
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+        var output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        Assert.Equal("ran hook agy", output.Trim());
+    }
+
+    [Fact]
+    public void RepairAgyOnlyReplacesOwnLegacyCommand()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "hooks.json");
+        Assert.False(HookInstaller.RepairAgy(path, Cli));
+        HookInstaller.InstallAgy(path, Cli);
+        Assert.False(HookInstaller.RepairAgy(path, Cli));
+
+        var root = Read(path);
+        var good = root["haiyin"]!.ToJsonString();
+        var current = HookInstaller.HookCommand(SessionTool.Agy, Cli);
+        var legacy = "'" + Cli.Replace('\\', '/') + "' hook agy   # haiyin-hook";
+        foreach (var entries in root["haiyin"]!.AsObject().Select(p => p.Value!.AsArray()))
+        {
+            var handler = entries[0]!["hooks"] is JsonArray hooks ? hooks[0]! : entries[0]!;
+            Assert.Equal(current, handler["command"]!.GetValue<string>());
+            handler["command"] = legacy;
+        }
+        root["other"] = new JsonObject { ["Stop"] = new JsonArray() };
+        File.WriteAllText(path, root.ToJsonString());
+
+        Assert.False(HookInstaller.RepairAgy(path, @"D:\elsewhere\haiyin.exe"));
+        Assert.True(HookInstaller.RepairAgy(path, Cli));
+        Assert.Equal(good, Read(path)["haiyin"]!.ToJsonString());
+        Assert.NotNull(Read(path)["other"]);
     }
 
     [Fact]

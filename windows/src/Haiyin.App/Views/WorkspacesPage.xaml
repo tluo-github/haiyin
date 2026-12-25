@@ -5,8 +5,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="14" Padding="32,24,56,32" MaxWidth="1000" HorizontalAlignment="Stretch">
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" SizeChanged="OnScrollerSizeChanged">
+        <StackPanel x:Name="PageColumn" Spacing="14" Padding="32,24,32,32" HorizontalAlignment="Center">
             <Grid ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -14,7 +14,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="4">
-                    <TextBlock Text="工作区" Style="{StaticResource TitleTextBlockStyle}" />
+                    <TextBlock x:Name="CountText" Text="工作区" FontSize="17" FontWeight="SemiBold" />
                     <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                Text="每个工作区是本机的一个文件夹。可以起中文名、选图标和色标、调整左栏顺序，并设默认用哪个 AI。" />
                 </StackPanel>
@@ -39,10 +39,10 @@
             <TextBlock Text="在左栏显示" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
             <TextBlock x:Name="VisibleEmpty" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
                        Text="还没有工作区。点右上角「添加工作区」选一个文件夹，或新建对话时选文件夹，都会登记到这里。" />
-            <StackPanel x:Name="VisibleList" Spacing="8" />
+            <Border x:Name="VisibleCard" Style="{StaticResource WorkspaceCardStyle}" Padding="0"><StackPanel x:Name="VisibleList" /></Border>
 
             <TextBlock x:Name="HiddenHeader" Text="已隐藏" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,10,0,0" />
-            <StackPanel x:Name="HiddenList" Spacing="8" />
+            <Border x:Name="HiddenCard" Style="{StaticResource WorkspaceCardStyle}" Padding="0"><StackPanel x:Name="HiddenList" /></Border>
         </StackPanel>
     </ScrollViewer>
 </Page>
