@@ -16,7 +16,7 @@ extension Haiyin {
     case let .card(command, directory, deferredAgyPrompt):
       let prompt = deferredAgyPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       Task { @MainActor in
-        guard let sessionId = try? await Terminal.openTab(command, in: directory, activate: false) else {
+        guard let sessionId = try? await Terminal.openHostedPty(command, in: directory) else {
           return
         }
         await Collab.shared.refresh()
