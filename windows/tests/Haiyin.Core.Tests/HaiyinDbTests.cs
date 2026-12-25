@@ -6,7 +6,7 @@ namespace Haiyin.Core.Tests;
 public class HaiyinDbTests
 {
     private static readonly string[] ExpectedTables =
-        ["meta", "session_daily_tokens", "sessions", "settings", "skills", "wechat_memories", "workspaces"];
+        ["meta", "session_daily_tokens", "session_file_offsets", "sessions", "settings", "skills", "wechat_memories", "workspaces"];
 
     [Fact]
     public void OpenCreatesDatabaseInWalModeWithForeignKeys()
@@ -25,7 +25,7 @@ public class HaiyinDbTests
 
         Assert.Equal(ExpectedTables, ListTables(t.Db));
         Assert.Equal(HaiyinDb.LatestSchemaVersion, t.Db.SchemaVersion);
-        Assert.Equal(3, HaiyinDb.LatestSchemaVersion);
+        Assert.Equal(4, HaiyinDb.LatestSchemaVersion);
     }
 
     [Fact]

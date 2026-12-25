@@ -67,3 +67,22 @@
 - **交付**：`Storage/DatabaseBackup`——导出用 SQLite Online Backup 生成单文件（切回 DELETE 日志模式并 VACUUM，会话一律离线，清掉 `zongchi.sync_cursor / last_sync_at` 这类本机绑定设置；DPAPI 凭据本就不在库里）；导入先校验（必须有海印的表、结构版本 ≤ 本程序，否则拒绝且当前库不动），把当前库备份成 `haiyin.sqlite.导入前-时间.bak`，再用 Online Backup 整库覆盖、迁移到最新结构、会话全部离线。设置页新增「新建对话 → 默认 AI 工具」（新建页、技能卡片没指定工具时、微信流收件都用它；工作区默认 / 上次工具优先）、「数据」里显示并可更改 / 恢复默认微信流根目录（改后立即归并工作区）、「导出配置与记录 / 导入备份」（另存为 / 打开对话框，导入前确认并结束运行中的会话，导入后左栏、外观、右栏刷新）。关窗防误杀：`AppWindow.Closing` 时有 working / waiting 的托管会话就拦下确认。
 - **新接口**：`HaiyinDb.MigrateToLatest`、`SettingsStore.Get/SetDefaultTool`（键 `chat.default_tool`）、`HostedSessionManager.BusyCount / RunningCount / StopAll`、`Pickers.PickFileAsync / PickSaveFileAsync`。
 - **实测**：设置默认 agy 后新建页默认选中 agy；起一个真 Claude 会话并伪造 working，点关闭弹「还有 1 个 AI 会话正在处理」，「再等等」不退出，「退出」后海印与子进程都结束；「恢复默认」微信流根目录生效。**导出 / 导入只做了单测**（导出干净、导入覆盖 + .bak + 会话离线、v2 备份自动升级、非海印库 / 更高版本拒绝且不动当前库）：系统「另存为 / 打开」对话框跨进程，UI 自动化填不进路径，没在真机点通，需要站长手动点一次。
+
+### W11 超长会话秒开与阅读增强（2026-12-25，Windows 大脑）
+- **交付**：`Transcripts/TranscriptPager`——首次只读文件末尾 512KB（对齐整行；单行比一页还长时退到该行行首），之后从 `EndOffset` 增量追读、文件变短自动重置；「加载更早记录」先用已解析未渲染的块，用完再从 `StartOffset` 往前读一页（一页没有可显示内容就继续翻），更早那页先喂解析器、再喂紧随其后的已读行回填工具结果状态，只取更早那页的条目。token 统计：v4 迁移建 `session_file_offsets`（偏移、大小、修改时间、最后一条用量 JSON、项目），`TokenUsageIndexer` 大小与修改时间都没变就跳过（重启后也成立），变长了从偏移续读、`TokenUsageParser.ParseIncremental` 用上一批最后一条用量去重（跨批次的同一条流式消息只计差值、不重复计请求数），变短或原地重写才整份重算。`Markdown/MarkdownFold`：消息超 1400 字或 24 行折叠（截断点在代码块里就退到围栏前，围栏前没内容则补收尾围栏，不切代理对），代码块超 18 行只显示前 14 行；对话与右栏的本机 `.md` 出芯片 / 点击，在海印里用 `MarkdownView` 渲染阅读（`Views/MarkdownPreview`，超过 20 万字截断提示）。
+- **实测**（28MB 会话副本 + 临时数据目录）：点开到首屏约 190ms（含 UI 自动化轮询开销，之前 1～2 秒）；连点 6 次「加载更早记录」逐页前翻且位置不跳顶；构造会话验证长消息 / 长回复折叠、展开后代码块「展开全部代码（共 30 行）」、`AGENTS.md` 芯片应用内阅读弹窗；静置 70 秒每 5 秒段最多 141ms CPU，无重扫尖峰。
+- **取舍**：从文件中段开始解析时，工具结果在当前页之前的调用不会显示（极少见）；折叠阈值按总行数算，含 30 行代码的短回复也会整体折叠、预览只到代码块之前。
+
+### W12 桌面通知与新建对话轻弹窗（2026-12-25，Windows 大脑）
+- **交付**：`Hosting/SessionNotificationPolicy`（按会话记上一个状态：`working→done` 已回复、`*→waiting` 等你确认、`*→error` 出错了；开关关、或窗口在前台且正看着该会话时不发；同会话同类 15 秒冷却；摘要压一行去 Markdown 符号 80 字）。`Services/NotificationService` 用 `AppNotificationManager` 注册（显示名「海印」+ 图标）、发通知、点击回调带 `sessionId`，被通知拉起时 `SessionFromLaunch` 取参数；任何失败静默降级。主窗口在 `SessionChanged` 时判定，前台以 `Activated` + 是否最小化为准；摘要取 hook 的 `LastReply / WaitingDetail / ErrorDetail`。设置页新增「通知」开关（`notifications.enabled`，默认开，系统发不了时提示）。新建对话改为 `Views/NewChatDialog` 轻弹窗（工作区入口显示中文名 + 路径并预选 `preferred ?? last ?? 全局默认`；顶部入口给工作区芯片 + 选择文件夹；Ctrl+Enter 开始；失败留在弹窗显示原因；缺环境时可直达「权限与工具」），删除 `NewChatPage`。
+- **实测**：看着会话 A 时从左栏工作区右键「新建会话」弹窗、取消后仍在 A；顶部入口点工作区芯片 → 开始对话直接切进新会话；最小化窗口后伪造 working→done，系统通知库里确认收到「已回复」通知，注册信息显示名为「海印」。**点击通知跳转没在真机点通**（通知中心里的条目 UI 自动化拿不到），需要站长手动点一次。
+
+### W13 应用内检查更新（2026-12-25，Windows 大脑）
+- **交付**：`Updates/AppUpdater`（+ `UpdateModels`）：请求 `releases/latest` 读 302 的 tag（不走 API）→ 下载该 tag 的 `SHA256SUMS.txt` → 找 `*-win-x64-setup.exe` 行，版本取自文件名（最新发布没有 Windows 包 / 没有清单都按「已是最新」并说明原因，所以 Mac 版 v1.x 不会误报）→ 可选 Release API 取更新说明（失败忽略）→ 流式下载并算 SHA-256，不一致 / 清单格式不对 / 下载失败一律删临时文件拒装；跳转由本类手动跟随，注入 `HttpMessageHandler` 单测不联网。`Views/UpdateDialog`：检查中 → 已是最新 / 发现新版（版本 + 说明）→ 进度条下载（可取消）→ 校验通过 → 有运行中会话先提醒 → `StopAll` 后以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` 拉起安装包并退出；`haiyin.iss` 加了静默安装后自动重开海印。入口只有「设置 → 关于 → 检查更新」和「关于海印」弹窗，启动与后台不联网。`windows/AGENTS.md` 联网边界补了这条例外。
+- **发版约定变化**：安装包改名 `haiyin-<版本>-win-x64-setup.exe`（GitHub Release 附件名不支持中文），`build.ps1` 同目录生成 / 合并 `SHA256SUMS.txt`（`<小写sha256>  <文件名>`，LF，同名替换、其他条目保留）。**发 Windows 版时把 exe 和 SHA256SUMS.txt 都传到同一个 Release**；若与 Mac 共用一个 Release，两边的清单要合并成一份。
+- **实测**：`build.ps1` 产出 exe + 清单，清单哈希与本地复算一致；合并逻辑重复跑不产生重复行、保留 Mac 条目；测试实例里点「检查更新」约 6 秒得到「最新发布 v1.5.0 里没有 Windows 安装包。当前版本 0.1.0」。下载安装整条链路只做了单测（目前 GitHub 上没有 Windows 安装包可下）。
+
+### W14 对话区背景图（2026-12-25，Windows 大脑）
+- **交付**：`SettingsStore` 新增 `wallpaper.path`（只记路径）与 `wallpaper.opacity`（钳在 0.15～1.0，默认 0.85，坏值回默认）；`AppServices.SetWallpaper / SetWallpaperOpacity` + `WallpaperChanged`。`Views/WallpaperLayer` 在宿主 Grid 最底层铺 `UniformToFill`、偏下取景的图（解码宽度封顶 2560），上盖按主题的遮罩（浓度越低遮罩越厚；欢迎页遮罩更薄）。只用于 `ChatPage` 与 `WelcomePage`：对话页顶部与输入区垫半透明底板，回复卡片换 `ReplyCardWallpaperStyle`，工具胶囊 / 询问卡片 / 时间与复制各垫底板（主题字典 `WallpaperPlateBrush`，不做模糊），开关变化时按新样式重建时间线；欢迎页有图时只留底部按钮，不堆文字。设置页「外观」加缩略预览、选择图片 / 清除、浓度滑块（拖动实时生效，预览同步浓淡），原图被删提示「原图片已不存在」并回退默认画布。
+- **顺手修**：主窗口中栏顶部的启动提示条关着时仍占 12px 外边距，背景图顶上会留缝；现在关着就折叠。
+- **实测**：浅色 85% 与暗夜 40% 下对话页卡片、时间、输入框都清楚，左栏 / 顶栏 / 右栏不变；欢迎页干净展示原图；清除后完全恢复默认；路径指向已删除文件时欢迎页照常、设置页给提示。

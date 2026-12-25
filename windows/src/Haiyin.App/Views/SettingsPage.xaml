@@ -140,11 +140,43 @@
             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <StackPanel Spacing="16">
                 <RadioButtons x:Name="AppearanceButtons" Header="主题" SelectionChanged="OnAppearanceChanged">
                     <x:String>跟随系统</x:String>
                     <x:String>浅色</x:String>
                     <x:String>暗夜</x:String>
                 </RadioButtons>
+                <StackPanel Spacing="8">
+                    <TextBlock Text="对话区背景图" />
+                    <TextBlock TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                               Text="照片只铺在对话区和欢迎页，左栏、右栏和其他页面保持原样；只记住图片路径，不复制原图。" />
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="160" Height="90" CornerRadius="6" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                            <Grid>
+                                <Image x:Name="WallpaperPreview" Stretch="UniformToFill" VerticalAlignment="Bottom" />
+                                <FontIcon x:Name="WallpaperPlaceholder" Glyph="&#xEB9F;" FontSize="22"
+                                          Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                            </Grid>
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock x:Name="WallpaperNameText" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="选择图片" Click="OnPickWallpaperClick" />
+                                <Button x:Name="ClearWallpaperButton" Content="清除背景图" Click="OnClearWallpaperClick" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                    <Slider x:Name="WallpaperOpacitySlider" Header="背景浓度" Minimum="15" Maximum="100" StepFrequency="1"
+                            MaxWidth="360" HorizontalAlignment="Left" ValueChanged="OnWallpaperOpacityChanged" />
+                </StackPanel>
+                </StackPanel>
             </Border>
 
             <TextBlock Text="新建对话" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
@@ -158,6 +190,18 @@
                     </RadioButtons>
                     <TextBlock TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
                                Text="新建对话、技能卡片和微信流收件默认选它；工作区设了自己的默认工具或用过别的工具时，以工作区为准。" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="通知" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="16,12">
+                <StackPanel Spacing="4">
+                    <ToggleSwitch x:Name="NotificationsSwitch" Header="后台完成或等待确认时发送桌面通知"
+                                  OnContent="开" OffContent="关" Toggled="OnNotificationsToggled" />
+                    <TextBlock x:Name="NotificationsHint" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                               Text="AI 回复完、等你确认或出错时，如果海印不在前台或你正看着别的会话，右下角弹一条通知；点通知直接打开那个会话。" />
                 </StackPanel>
             </Border>
 
@@ -229,7 +273,11 @@
                         <TextBlock x:Name="VersionText" Style="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
-                    <Button Grid.Column="1" Content="关于海印" VerticalAlignment="Center" Click="OnAboutClick" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Content="检查更新" Click="OnCheckUpdateClick"
+                                ToolTipService.ToolTip="只在点这里时连 GitHub 查新版本；下载后校验 SHA-256 再安装" />
+                        <Button Content="关于海印" Click="OnAboutClick" />
+                    </StackPanel>
                 </Grid>
             </Border>
         </StackPanel>

@@ -13,8 +13,9 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- 顶部：标题、状态、操作（右侧留出右栏开关按钮的位置） -->
-        <Grid Grid.Row="0" Padding="24,14,56,10" ColumnSpacing="12">
+        <!-- 顶部：标题、状态、操作（右侧留出右栏开关按钮的位置）；有背景图时垫一块半透明底板 -->
+        <Border x:Name="HeaderPlate" Grid.Row="0">
+        <Grid Padding="24,14,56,10" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -70,6 +71,8 @@
             </StackPanel>
         </Grid>
 
+        </Border>
+
         <InfoBar x:Name="NoticeBar" Grid.Row="1" Margin="24,0,24,8" IsClosable="True" MaxWidth="920" />
 
         <!-- 时间线：居中阅读列 -->
@@ -87,8 +90,9 @@
             </Grid>
         </ScrollViewer>
 
-        <!-- 底部：正在做什么 + 附件 + 输入框 -->
-        <StackPanel Grid.Row="3" Padding="24,6,24,16" Spacing="8" MaxWidth="968">
+        <!-- 底部：正在做什么 + 附件 + 输入框；有背景图时垫一块半透明底板 -->
+        <Border x:Name="InputPlate" Grid.Row="3" MaxWidth="968">
+        <StackPanel Padding="24,6,24,16" Spacing="8">
             <Grid x:Name="ActivityBar" ColumnSpacing="8" Visibility="Collapsed" Padding="4,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -124,5 +128,6 @@
                 </Button>
             </Grid>
         </StackPanel>
+        </Border>
     </Grid>
 </Page>

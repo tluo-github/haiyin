@@ -85,6 +85,18 @@ internal static class HaiyinSchema
             ALTER TABLE workspaces ADD COLUMN preferred_tool TEXT;
             ALTER TABLE workspaces ADD COLUMN last_tool TEXT;
             """),
+        // v4：token 统计按字节偏移增量续读（W11）——记住每个会话文件读到哪、当时的大小与修改时间、最后一条用量。
+        new(4, """
+            CREATE TABLE session_file_offsets (
+              file_path TEXT PRIMARY KEY,
+              offset INTEGER NOT NULL,
+              file_size INTEGER NOT NULL,
+              mtime_ticks INTEGER NOT NULL,
+              tail_json TEXT,
+              project TEXT,
+              updated_at TEXT NOT NULL
+            );
+            """),
     ];
 
     public static int LatestVersion => Migrations[^1].Version;

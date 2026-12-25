@@ -5,20 +5,40 @@ namespace Haiyin.App.Views;
 
 public sealed partial class WelcomePage : Page
 {
+    private readonly WallpaperLayer _wallpaper;
+
     public WelcomePage()
     {
         InitializeComponent();
+        _wallpaper = new WallpaperLayer(RootGrid, welcome: true);
         var ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         void OnEnvironmentChanged(object? s, EventArgs e) => ui.TryEnqueue(UpdateSetupBanner);
+        void OnWallpaperChanged(object? s, EventArgs e) => ApplyWallpaper();
         Loaded += (_, _) =>
         {
             App.Services.EnvironmentChanged += OnEnvironmentChanged;
+            App.Services.WallpaperChanged += OnWallpaperChanged;
             UpdateSetupBanner();
+            ApplyWallpaper();
         };
-        Unloaded += (_, _) => App.Services.EnvironmentChanged -= OnEnvironmentChanged;
+        Unloaded += (_, _) =>
+        {
+            App.Services.EnvironmentChanged -= OnEnvironmentChanged;
+            App.Services.WallpaperChanged -= OnWallpaperChanged;
+        };
     }
 
-    private void OnNewChatClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(NewChatPage));
+    /// <summary>有背景图时干净地展示原图：只留底部的操作按钮（和环境引导），不堆提示文字。</summary>
+    private void ApplyWallpaper()
+    {
+        var on = _wallpaper.Apply();
+        var text = on ? Visibility.Collapsed : Visibility.Visible;
+        LogoImage.Visibility = BrandText.Visibility = TaglineText.Visibility = FooterText.Visibility = text;
+        ContentPanel.VerticalAlignment = on ? VerticalAlignment.Bottom : VerticalAlignment.Center;
+        ContentPanel.Margin = on ? new Thickness(0, 0, 0, 28) : new Thickness(0);
+    }
+
+    private void OnNewChatClick(object sender, RoutedEventArgs e) => App.MainWindow?.OpenNewChat();
 
     private void OnSetupClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(ToolsPage));
 

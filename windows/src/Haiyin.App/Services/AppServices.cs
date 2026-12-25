@@ -35,7 +35,7 @@ internal sealed class AppServices : IDisposable
             DailyTokens = new DailyTokenStore(db);
             Hosting = new HostedSessionManager(paths, Sessions, Workspaces, CurrentHostingEnvironment);
             ConsolidateWeChatWorkspaces();
-            TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile);
+            TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile, offsets: new SessionFileOffsetStore(db));
             _tokenTimer = new Timer(_ => IndexTokensInBackground(), null, TimeSpan.FromSeconds(5), TokenIndexInterval);
         }
         Account = new AccountService(Http, new DpapiTokenStore(paths), MachineIdentity.ForThisMachine(paths), Settings, DailyTokens);
@@ -49,6 +49,36 @@ internal sealed class AppServices : IDisposable
     public SessionStore? Sessions { get; }
     public DailyTokenStore? DailyTokens { get; }
     public AccountService Account { get; }
+
+    /// <summary>桌面通知（W12）；App 启动时注册。</summary>
+    public NotificationService Notifications { get; } = new();
+
+    /// <summary>对话区背景图路径（没设为 null；文件可能已被删）。</summary>
+    public string? WallpaperPath => Settings?.GetWallpaperPath();
+
+    /// <summary>背景图浓度 0.15～1.0。</summary>
+    public double WallpaperOpacity => Settings?.GetWallpaperOpacity() ?? SettingsStore.WallpaperOpacityDefault;
+
+    /// <summary>背景图或浓度变了（对话页、欢迎页实时刷新）。</summary>
+    public event EventHandler? WallpaperChanged;
+
+    public void SetWallpaper(string? path)
+    {
+        Settings?.SetWallpaperPath(path);
+        WallpaperChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetWallpaperOpacity(double opacity)
+    {
+        Settings?.SetWallpaperOpacity(opacity);
+        WallpaperChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public bool NotificationsEnabled
+    {
+        get => Settings?.GetNotificationsEnabled() ?? true;
+        set => Settings?.SetNotificationsEnabled(value);
+    }
     public CliEnvironmentService CliEnvironment { get; }
     public HostedSessionManager? Hosting { get; }
     public TokenUsageIndexer? TokenIndexer { get; }
@@ -224,6 +254,7 @@ internal sealed class AppServices : IDisposable
     public void Dispose()
     {
         _tokenTimer?.Dispose();
+        Notifications.Dispose();
         Hosting?.Dispose();
         Account.Dispose();
         Db?.Dispose();

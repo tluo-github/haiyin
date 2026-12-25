@@ -1,4 +1,4 @@
-﻿# 打海印 Windows 安装包：dotnet publish（x64 自带运行时）→ Inno Setup 编译。
+﻿# 打海印 Windows 安装包：dotnet publish（x64 自带运行时）→ Inno Setup 编译 → 生成 SHA256SUMS.txt（发 Release 时一起上传）。
 # 用法：pwsh windows/installer/build.ps1 [-OutputDir <目录>] [-Version 0.1.0]
 param(
     [string]$OutputDir = (Join-Path $PSScriptRoot 'output'),
@@ -34,4 +34,16 @@ New-Item -ItemType Directory -Force $OutputDir | Out-Null
 & $iscc /Q "/DAppVersion=$Version" "/DSourceDir=$publish" "/DOutputDir=$OutputDir" (Join-Path $PSScriptRoot 'haiyin.iss')
 if ($LASTEXITCODE) { throw "ISCC 失败：$LASTEXITCODE" }
 
-Get-ChildItem $OutputDir -Filter "*$Version*.exe" | Select-Object FullName, @{n='MB'; e={[math]::Round($_.Length / 1MB, 1)}}
+# SHA256SUMS.txt：「<小写 sha256>  <文件名>」，与 Mac 端 Release 附件规范一致；同名条目替换，其他条目保留
+$setup = Get-Item (Join-Path $OutputDir "haiyin-$Version-win-x64-setup.exe")
+$sumsPath = Join-Path $OutputDir 'SHA256SUMS.txt'
+$hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash.ToLowerInvariant()
+$lines = @()
+if (Test-Path $sumsPath) {
+    $lines = @(Get-Content $sumsPath | Where-Object { $_ -match '^[0-9a-fA-F]{64}\s+' -and ($_ -split '\s+', 2)[1].TrimStart('*') -ne $setup.Name })
+}
+$lines += "$hash  $($setup.Name)"
+[IO.File]::WriteAllText($sumsPath, (($lines | Sort-Object { ($_ -split '\s+', 2)[1] }) -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+
+Get-ChildItem $OutputDir -Filter "haiyin-$Version-win-x64-setup.exe" | Select-Object FullName, @{n='MB'; e={[math]::Round($_.Length / 1MB, 1)}}
+Get-Content $sumsPath
