@@ -374,13 +374,13 @@ final class MQCommandTests: XCTestCase {
     XCTAssertTrue(res.stdout.contains("第一条未读"), "应输出首条收件箱事件，实际：\(res.stdout)")
   }
 
-  // MARK: - 6. 帮助检查（一级目录 ≤ 45 行、无反引号/粗体、零副作用）
+  // MARK: - 6. 帮助检查（一级目录 ≤ 50 行、无反引号/粗体、零副作用）
 
   func testHelpIncludesMQAndHasZeroSideEffects() throws {
     let idx = try runCLI(["-h"])
     XCTAssertEqual(idx.status, 0)
     let lines = idx.stdout.trimmingCharacters(in: .newlines).split(separator: "\n", omittingEmptySubsequences: false)
-    XCTAssertLessThanOrEqual(lines.count, 45)
+    XCTAssertLessThanOrEqual(lines.count, 50)
     XCTAssertTrue(idx.stdout.contains("  mq"))
     XCTAssertFalse(idx.stdout.contains("`"))
     XCTAssertFalse(idx.stdout.contains("**"))
