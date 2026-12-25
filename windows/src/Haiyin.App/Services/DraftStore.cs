@@ -27,4 +27,6 @@ internal static class DraftStore
         Drafts.TryGetValue(sessionId, out var d) ? (d.Text, d.Attachments) : null;
 
     public static void Clear(string sessionId) => Drafts.Remove(sessionId);
+
+    public static void ClearAll() => Drafts.Clear();
 }

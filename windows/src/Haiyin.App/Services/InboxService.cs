@@ -95,7 +95,7 @@ internal sealed class InboxService(AppServices services, HaiyinDb db)
         var skills = services.Skills?.List() ?? [];
         var (skill, source) = WeChatInbox.DefaultSkill(request?.Skill, memory, id => skills.Any(s => s.Record.Id == id));
         var candidates = WeChatInbox.SameChatSessions(chat, folder.Directory, memory, services.Sessions?.List() ?? []);
-        var tool = SessionTools.TryParse(request?.Agent, out var t) ? t : (candidates.Count > 0 ? candidates[0].Tool : (SessionTool?)null) ?? SessionTool.Claude;
+        var tool = SessionTools.TryParse(request?.Agent, out var t) ? t : (candidates.Count > 0 ? candidates[0].Tool : (SessionTool?)null) ?? services.DefaultTool;
         return new InboxContext(request?.Source ?? "wechatflow", chat, folder, request?.Meta, memory, SliceOf(folder, memory),
             candidates, skills, skill, source, tool, request?.InboxDir);
     }

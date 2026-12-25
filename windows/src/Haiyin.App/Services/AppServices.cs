@@ -81,6 +81,13 @@ internal sealed class AppServices : IDisposable
         set => Settings?.SetAppearance(value);
     }
 
+    /// <summary>新建对话的全局默认 AI 工具（工作区没设默认、也没用过时用它）。</summary>
+    public SessionTool DefaultTool
+    {
+        get => Settings?.GetDefaultTool() ?? SessionTool.Claude;
+        set => Settings?.SetDefaultTool(value);
+    }
+
     public bool RightPaneOpen
     {
         get => Settings?.GetBool(SettingKeys.RightPaneOpen, fallback: true) ?? true;

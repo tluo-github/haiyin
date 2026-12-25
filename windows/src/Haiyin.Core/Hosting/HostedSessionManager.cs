@@ -275,6 +275,40 @@ public sealed class HostedSessionManager : IDisposable
         return removed;
     }
 
+    /// <summary>正在跑且 AI 在忙（working / waiting）的会话数（关窗前确认用）。</summary>
+    public int BusyCount()
+    {
+        List<string> ids;
+        lock (_gate)
+        {
+            ids = _hosted.Where(p => !p.Value.Pty.HasExited).Select(p => p.Key).ToList();
+        }
+        return ids.Count(id => _sessions.Get(id)?.Status is SessionStatus.Working or SessionStatus.Waiting);
+    }
+
+    /// <summary>正在跑的会话数。</summary>
+    public int RunningCount()
+    {
+        lock (_gate)
+        {
+            return _hosted.Values.Count(h => !h.Pty.HasExited);
+        }
+    }
+
+    /// <summary>结束全部托管会话（导入数据库前用）。</summary>
+    public void StopAll()
+    {
+        List<string> ids;
+        lock (_gate)
+        {
+            ids = _hosted.Keys.ToList();
+        }
+        foreach (var id in ids)
+        {
+            Stop(id);
+        }
+    }
+
     /// <summary>最近一段终端输出（去掉控制序列），仅供排错。</summary>
     public string RecentOutput(string sessionId)
     {

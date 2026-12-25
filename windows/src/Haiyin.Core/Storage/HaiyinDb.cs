@@ -100,6 +100,9 @@ public sealed class HaiyinDb : IDisposable
         }
     }
 
+    /// <summary>把（被整库覆盖后的）当前库迁移到最新结构；结构比本程序新会抛异常。</summary>
+    public void MigrateToLatest() => Migrate();
+
     private void Migrate()
     {
         using var connection = OpenConnection();

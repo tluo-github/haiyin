@@ -65,6 +65,51 @@ public sealed partial class MainWindow : Window
         StartupInfoBar.IsOpen = error is not null;
 
         ContentFrame.Navigate(typeof(WelcomePage));
+        AppWindow.Closing += OnAppWindowClosing;
+    }
+
+    private bool _closeConfirmed;
+
+    /// <summary>关窗防误杀：还有 AI 在处理（working / waiting）时先确认，退出会结束这些会话。</summary>
+    private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        var busy = App.Services.Hosting?.BusyCount() ?? 0;
+        if (_closeConfirmed || busy == 0)
+        {
+            return;
+        }
+        args.Cancel = true;
+        if (Ui.IsDialogOpen)
+        {
+            return;
+        }
+        var confirm = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            RequestedTheme = RootGrid.ActualTheme,
+            Title = "还有 AI 在处理",
+            Content = $"当前还有 {busy} 个 AI 会话正在处理，退出会结束它们（之后发消息能恢复会话，但这一轮不会接着做）。确定退出吗？",
+            PrimaryButtonText = "退出",
+            CloseButtonText = "再等等",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await Ui.ShowDialogAsync(confirm) == ContentDialogResult.Primary)
+        {
+            _closeConfirmed = true;
+            Close();
+        }
+    }
+
+    /// <summary>导入数据库后：外观按导入的设置、左栏与右栏重读（中栏留在设置页显示导入结果）。</summary>
+    internal void AfterDataImported()
+    {
+        _collapsed = SidebarLayout.ParseKeys(App.Services.Settings?.Get(SettingKeys.SidebarCollapsedWorkspaces));
+        _extraOffline.Clear();
+        _filter = SidebarFilter.All;
+        ApplyAppearance(App.Services.Appearance);
+        SetRightPaneOpen(App.Services.RightPaneOpen);
+        RefreshSidebar();
+        ShowSessionPane(null);
     }
 
     /// <summary>切换主题：同时作用于内容区和标题栏按钮，Mica 跟随根元素主题。</summary>

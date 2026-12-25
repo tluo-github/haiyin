@@ -1,3 +1,5 @@
+using Haiyin.Core.Models;
+
 namespace Haiyin.Core.Storage;
 
 /// <summary>主题外观：跟随系统 / 浅色 / 暗夜。</summary>
@@ -17,6 +19,8 @@ public static class SettingKeys
     public const string SidebarCollapsedWorkspaces = "sidebar.collapsed_workspaces";
     /// <summary>总持服务地址（空则用默认线上地址）。</summary>
     public const string ZongchiBaseUrl = "zongchi.base_url";
+    /// <summary>新建对话的全局默认 AI 工具（claude / agy，没设为 Claude Code）。</summary>
+    public const string DefaultTool = "chat.default_tool";
     /// <summary>微信流根目录（默认「文档\微信流」）。</summary>
     public const string WeChatRoot = "wechat.root";
     /// <summary>每日 Token 同步游标：已上报行的最大 updated_at。</summary>
@@ -74,6 +78,11 @@ public sealed class SettingsStore(HaiyinDb db)
     }
 
     public void SetBool(string key, bool value) => Set(key, value ? "true" : "false");
+
+    /// <summary>全局默认 AI 工具；没设或不认识时为 Claude Code。</summary>
+    public SessionTool GetDefaultTool() => SessionTools.TryParse(Get(SettingKeys.DefaultTool), out var tool) ? tool : SessionTool.Claude;
+
+    public void SetDefaultTool(SessionTool tool) => Set(SettingKeys.DefaultTool, tool.ToWire());
 
     /// <summary>读外观设置；没设或值不认识时为跟随系统。</summary>
     public AppAppearance GetAppearance() => Get(SettingKeys.Appearance)?.Trim().ToLowerInvariant() switch

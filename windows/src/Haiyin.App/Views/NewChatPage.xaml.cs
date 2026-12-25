@@ -14,7 +14,7 @@ public sealed partial class NewChatPage : Page
     public NewChatPage()
     {
         InitializeComponent();
-        ToolButtons.SelectedIndex = 0;
+        ToolButtons.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
         ErrorBar.IsOpen = false;
 
         foreach (var ws in Haiyin.Core.Sidebar.WorkspaceGroups.Sort(App.Services.Workspaces?.List() ?? []))
@@ -50,10 +50,8 @@ public sealed partial class NewChatPage : Page
     private void Preset(Workspace ws)
     {
         FolderBox.Text = ws.Path;
-        if (ws.SuggestedTool is { } tool)
-        {
-            ToolButtons.SelectedIndex = tool == SessionTool.Agy ? 1 : 0;
-        }
+        var tool = ws.SuggestedTool ?? App.Services.DefaultTool;
+        ToolButtons.SelectedIndex = tool == SessionTool.Agy ? 1 : 0;
     }
 
     private SessionTool SelectedTool => ToolButtons.SelectedIndex == 1 ? SessionTool.Agy : SessionTool.Claude;
