@@ -35,12 +35,17 @@ public sealed class HostedSessionManager : IDisposable
         public volatile bool InputMayHoldPrompt;
         /// <summary>CLI 还在启动、尚未送达的首条消息；界面先显示出来。</summary>
         public volatile string? OpeningMessage;
+        /// <summary>agy 工作中在内存里记下的排队消息（会话停掉或重置时自动清掉，不留幽灵气泡）。</summary>
+        public List<QueuedMessage> PendingInputs { get; } = [];
+        /// <summary>刚发出的普通消息等待投递回执确认（确认送达或停掉会话即清）。</summary>
+        public volatile PendingSend? ActiveSend;
     }
 
     private readonly HaiyinPaths _paths;
     private readonly SessionStore _sessions;
     private readonly WorkspaceStore _workspaces;
     private readonly TimeProvider _clock;
+    private readonly AgyAccounts? _agyAccounts;
     private readonly Dictionary<string, Hosted> _hosted = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
     private readonly FileSystemWatcher? _watcher;
@@ -48,13 +53,15 @@ public sealed class HostedSessionManager : IDisposable
     private readonly PtyAttachServer _attach;
     private int _disposed;
 
-    public HostedSessionManager(HaiyinPaths paths, SessionStore sessions, WorkspaceStore workspaces, Func<HostingEnvironment> environment, TimeProvider? clock = null)
+    public HostedSessionManager(HaiyinPaths paths, SessionStore sessions, WorkspaceStore workspaces, Func<HostingEnvironment> environment,
+        TimeProvider? clock = null, AgyAccounts? agyAccounts = null)
     {
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
         _workspaces = workspaces ?? throw new ArgumentNullException(nameof(workspaces));
         Environment = environment ?? throw new ArgumentNullException(nameof(environment));
         _clock = clock ?? TimeProvider.System;
+        _agyAccounts = agyAccounts;
 
         MarkOrphansOffline();
         Directory.CreateDirectory(_paths.HooksState);
@@ -89,13 +96,35 @@ public sealed class HostedSessionManager : IDisposable
         }
     }
 
+    /// <summary>该会话当前是否已有外部终端附着（用于「在终端打开」去重）。</summary>
+    public bool HasActiveAttachClient(string sessionId) => _attach.HasActiveClient(sessionId);
+
+    /// <summary>agy 工作中在内存里记下的排队消息快照；离线会话一律返回空。</summary>
+    public IReadOnlyList<QueuedMessage> PendingInputs(string sessionId)
+    {
+        lock (_gate)
+        {
+            return _hosted.TryGetValue(sessionId, out var h) && !h.Pty.HasExited ? h.PendingInputs.ToList() : [];
+        }
+    }
+
+    /// <summary>当前正在等待投递回执确认的消息；已确认或离线为 null。</summary>
+    public PendingSend? ActivePendingSend(string sessionId)
+    {
+        lock (_gate)
+        {
+            return _hosted.TryGetValue(sessionId, out var h) && !h.Pty.HasExited ? h.ActiveSend : null;
+        }
+    }
+
     /// <summary>新建会话：确保工作区、（Claude）写目录信任、后台启动 CLI；有开场消息则就绪后投递。</summary>
     /// <param name="title">会话标题；不传则取开场消息开头。</param>
     /// <param name="wechatChat">微信流聊天名（收件开的会话记下来，续聊时排前）。</param>
     /// <param name="role">角色：Claude 作为附加系统提示词，agy 拼进开场消息。</param>
-    /// <param name="account">Claude 副账号名，null 为主账号。</param>
+    /// <param name="account">账号名（Claude 副账号或 agy 账号；null 为默认 / 当前登录）。</param>
+    /// <param name="model">可选模型名；null 或空白沿用官方 CLI 默认模型。</param>
     public Session StartNew(SessionTool tool, string cwd, string? firstMessage, string? title = null, string? wechatChat = null,
-        Role? role = null, string? account = null)
+        Role? role = null, string? account = null, string? model = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cwd);
         if (!Directory.Exists(cwd))
@@ -107,6 +136,8 @@ public sealed class HostedSessionManager : IDisposable
         {
             throw new InvalidOperationException($"角色「{role.Name}」的守则文件找不到：{string.Join("、", missing)}。请到「设置 → 角色」里重新添加。");
         }
+        // 先校验模型名，免得写入了无用的会话记录再报错
+        _ = LaunchPlanner.ValidateModel(model);
         var workspace = EnsureWorkspaceFor(fullCwd);
 
         var session = _sessions.Upsert(new Session
@@ -120,7 +151,7 @@ public sealed class HostedSessionManager : IDisposable
             Status = SessionStatus.Idle,
             WechatChatName = wechatChat,
             RoleId = role?.Id,
-            Account = tool == SessionTool.Claude ? account : null,
+            Account = string.IsNullOrWhiteSpace(account) ? null : account,
         });
         try
         {
@@ -128,7 +159,7 @@ public sealed class HostedSessionManager : IDisposable
             {
                 firstMessage = RolePrompt.OpeningMessage(role, firstMessage, fullCwd, _paths.Rules, Environment().UserProfile);
             }
-            Launch(session, resume: false, firstMessage, role);
+            Launch(session, resume: false, firstMessage, role, model);
         }
         catch
         {
@@ -165,8 +196,50 @@ public sealed class HostedSessionManager : IDisposable
         if (hosted is not null && !hosted.Pty.HasExited)
         {
             ClearRestoredPrompt(hosted);
+            var isAgyReset = hosted.Session.Tool == SessionTool.Agy && PromptInput.IsResetSlashCommand(text);
+            string? agyLogDir = null;
+            string? agyLogFile = null;
+            string? beforeConvId = null;
+            var isSlash = PromptInput.IsSlashCommand(text);
+            var isWorking = _sessions.Get(sessionId)?.Status == SessionStatus.Working;
+            PendingSend? pendingSend = null;
+            double sentEpoch = 0;
+            if (isAgyReset)
+            {
+                agyLogDir = AgyStartupLog.DirectoryFor(Environment().UserProfile);
+                var startedUtc = DateTimeOffset.FromUnixTimeMilliseconds((long)(hosted.StartedEpoch * 1000)).UtcDateTime;
+                agyLogFile = AgyStartupLog.FindLogFile(agyLogDir, hosted.Pty.ProcessId, startedUtc);
+                beforeConvId = (agyLogFile is not null ? AgyStartupLog.LatestConversationId(AgyStartupLog.ReadTail(agyLogFile)) : null)
+                    ?? _sessions.Get(sessionId)?.CliSessionId
+                    ?? hosted.Session.CliSessionId;
+            }
+            else if (hosted.Session.Tool == SessionTool.Agy && !isSlash && isWorking)
+            {
+                // agy 工作中续发不会立刻写 transcript_full.jsonl，先记在内存排队列表里给界面即时展示
+                lock (_gate)
+                {
+                    hosted.PendingInputs.Add(new QueuedMessage(text, _clock.GetUtcNow()));
+                }
+                Raise(sessionId);
+            }
+            else if (!isSlash && !isWorking)
+            {
+                sentEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
+                pendingSend = new PendingSend(Guid.NewGuid().ToString("N"), text, _clock.GetUtcNow(), DeliveryStatus.Sending);
+                hosted.ActiveSend = pendingSend;
+                Raise(sessionId);
+            }
+
             PromptInput.Send(text, hosted.Pty.Write, Thread.Sleep);
-            if (string.IsNullOrWhiteSpace(hosted.Session.Title))
+            if (isAgyReset && agyLogDir is not null)
+            {
+                _ = WatchAgyResetAsync(hosted, agyLogDir, agyLogFile, beforeConvId);
+            }
+            else if (pendingSend is not null)
+            {
+                _ = VerifyDeliveryAsync(hosted, pendingSend, sentEpoch);
+            }
+            if (string.IsNullOrWhiteSpace(hosted.Session.Title) && !isSlash)
             {
                 hosted.Session = _sessions.Upsert(hosted.Session with { Title = TitleFrom(text) });
                 Raise(sessionId);
@@ -411,6 +484,15 @@ public sealed class HostedSessionManager : IDisposable
         }
     }
 
+    /// <summary>正在跑的指定工具的会话数。</summary>
+    public int RunningCount(SessionTool tool)
+    {
+        lock (_gate)
+        {
+            return _hosted.Values.Count(h => !h.Pty.HasExited && h.Session.Tool == tool);
+        }
+    }
+
     /// <summary>结束全部托管会话（导入数据库前用）。</summary>
     public void StopAll()
     {
@@ -459,10 +541,11 @@ public sealed class HostedSessionManager : IDisposable
                 continue;
             }
             h.LastHookEpoch = latest.UpdatedAtEpoch;
-            if (latest.Event == "UserPromptSubmit")
+            if (latest.Event is "UserPromptSubmit" or "PreInvocation")
             {
-                // 又提交了新的一轮（比如在附着的终端里），输入框已经空了
+                // 又提交了新的一轮（比如在附着的终端里），输入框已经空了，同时清掉正在确认中的发送态
                 h.InputMayHoldPrompt = false;
+                h.ActiveSend = null;
             }
             var current = _sessions.Get(h.Session.Id);
             if (current is null)
@@ -476,6 +559,13 @@ public sealed class HostedSessionManager : IDisposable
                 TranscriptPath = latest.TranscriptPath ?? current.TranscriptPath,
                 Title = string.IsNullOrWhiteSpace(current.Title) ? TitleFrom(latest.LastPrompt) : current.Title,
             };
+            if (updated.Status is SessionStatus.Idle or SessionStatus.Done or SessionStatus.Error)
+            {
+                lock (_gate)
+                {
+                    h.PendingInputs.Clear();
+                }
+            }
             if (updated != current)
             {
                 h.Session = _sessions.Upsert(updated);
@@ -484,7 +574,7 @@ public sealed class HostedSessionManager : IDisposable
         }
     }
 
-    /// <summary>换 Claude 账号（null = 主账号）：正在跑的先结束，下次发消息用新账号接着聊。</summary>
+    /// <summary>换会话账号（Claude 副账号或 agy 账号；null = 主账号 / 当前登录）：正在跑的先结束，下次发消息用新账号接着聊。</summary>
     public void ChangeAccount(string sessionId, string? account)
     {
         Stop(sessionId);
@@ -522,10 +612,12 @@ public sealed class HostedSessionManager : IDisposable
         return path;
     }
 
-    private void Launch(Session session, bool resume, string? firstMessage, Role? role = null)
+    private void Launch(Session session, bool resume, string? firstMessage, Role? role = null, string? model = null)
     {
         var env = Environment();
         LaunchPlan plan;
+        AgyAccounts? agyAccounts = null;
+        AgyAccounts.SwitchLock? agyLock = null;
         if (session.Tool == SessionTool.Claude)
         {
             var claude = env.ClaudePath ?? throw new InvalidOperationException("没有找到 Claude Code，请先在「设置 → 权限与工具」里安装。");
@@ -537,22 +629,48 @@ public sealed class HostedSessionManager : IDisposable
             }
             ClaudeWorkspaceTrust.EnsureTrusted(accounts.ConfigPath(session.Account), session.Cwd);
             plan = LaunchPlanner.Claude(claude, session.Id, session.CliSessionId ?? Guid.NewGuid().ToString(), resume, env.GitBashPath,
-                session.Account is null ? null : accounts.DirectoryOf(session.Account), SystemPromptFile(session, resume, role));
+                session.Account is null ? null : accounts.DirectoryOf(session.Account), SystemPromptFile(session, resume, role), model);
         }
         else
         {
             var agy = env.AgyPath ?? throw new InvalidOperationException("没有找到 agy，请先在「设置 → 权限与工具」里安装。");
-            plan = LaunchPlanner.Agy(agy, session.Id, resume ? session.CliSessionId : null, AgySettingsFile(session, env.UserProfile));
+            var hasAccount = !string.IsNullOrWhiteSpace(session.Account);
+            plan = LaunchPlanner.Agy(agy, session.Id, resume ? session.CliSessionId : null,
+                AgySettingsFile(session, env.UserProfile), noServer: hasAccount, model: model);
+            if (hasAccount)
+            {
+                agyAccounts = _agyAccounts ?? new AgyAccounts(_paths, env.UserProfile, new WindowsCredentialStore(), _clock);
+                agyLock = agyAccounts.AcquireLock(forOwner: session.Account);
+                try
+                {
+                    agyAccounts.Activate(session.Account!);
+                }
+                catch
+                {
+                    agyLock.Dispose();
+                    throw;
+                }
+            }
         }
 
         var startedEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
-        var pty = ConPtySession.Start(new ConPtyStartInfo
+        ConPtySession pty;
+        try
         {
-            FileName = plan.FileName,
-            Arguments = plan.Arguments,
-            WorkingDirectory = session.Cwd,
-            Environment = plan.Environment,
-        });
+            pty = ConPtySession.Start(new ConPtyStartInfo
+            {
+                FileName = plan.FileName,
+                Arguments = plan.Arguments,
+                WorkingDirectory = session.Cwd,
+                Environment = plan.Environment,
+            });
+            // agy 进程拉起后再写 6 秒租约并放锁，避免后一个不同账号提前覆写本机登录
+            agyAccounts?.SetLease(owner: session.Account);
+        }
+        finally
+        {
+            agyLock?.Dispose();
+        }
         var hosted = new Hosted(session, pty, startedEpoch)
         {
             OpeningMessage = string.IsNullOrWhiteSpace(firstMessage) ? null : firstMessage,
@@ -607,6 +725,134 @@ public sealed class HostedSessionManager : IDisposable
         finally
         {
             hosted.OpeningMessage = null;
+            Raise(hosted.Session.Id);
+        }
+    }
+
+    /// <summary>
+    /// agy 执行 /clear / /new / /reset 后立即在后台切到新会话但不发 SessionStart hook；
+    /// 在 3 秒内按 100ms 轮询该进程日志尾部，一捕到新会话 ID 就立刻换绑并通知界面清屏。
+    /// </summary>
+    private async Task WatchAgyResetAsync(Hosted hosted, string logDirectory, string? logFile, string? beforeConvId)
+    {
+        var startedUtc = DateTimeOffset.FromUnixTimeMilliseconds((long)(hosted.StartedEpoch * 1000)).UtcDateTime;
+        var deadline = _clock.GetUtcNow() + TimeSpan.FromSeconds(3);
+        while (_clock.GetUtcNow() < deadline && !hosted.Pty.HasExited && Volatile.Read(ref _disposed) == 0)
+        {
+            logFile ??= AgyStartupLog.FindLogFile(logDirectory, hosted.Pty.ProcessId, startedUtc);
+            if (logFile is not null
+                && AgyStartupLog.LatestConversationId(AgyStartupLog.ReadTail(logFile)) is { } nextId
+                && !string.Equals(nextId, beforeConvId, StringComparison.Ordinal))
+            {
+                RebindAgyConversation(hosted, nextId);
+                return;
+            }
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), _clock).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+        }
+    }
+
+    internal bool RebindAgyConversation(string sessionId, string newConversationId)
+    {
+        Hosted? hosted;
+        lock (_gate)
+        {
+            _hosted.TryGetValue(sessionId, out hosted);
+        }
+        if (hosted is null || hosted.Pty.HasExited)
+        {
+            return false;
+        }
+        RebindAgyConversation(hosted, newConversationId);
+        return true;
+    }
+
+    private void RebindAgyConversation(Hosted hosted, string newConversationId)
+    {
+        var current = _sessions.Get(hosted.Session.Id) ?? hosted.Session;
+        var updated = current with
+        {
+            CliSessionId = newConversationId,
+            TranscriptPath = TranscriptLocator.AgyTranscriptPath(Environment().UserProfile, newConversationId),
+            Status = SessionStatus.Idle,
+        };
+        hosted.LastHookEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
+        hosted.ActiveSend = null;
+        lock (_gate)
+        {
+            hosted.PendingInputs.Clear();
+        }
+        hosted.Session = _sessions.Upsert(updated);
+        Raise(hosted.Session.Id);
+    }
+
+    /// <summary>
+    /// 投递回执确认：轮询 hooks 与 agy 日志确认消息已送达；2.5 秒仍无动静时补按一次回车（斜杠命令不补）；
+    /// 6 秒仍未确认则标为 Unconfirmed 提示用户，避免静默吞消息。
+    /// </summary>
+    private async Task VerifyDeliveryAsync(Hosted hosted, PendingSend send, double sentEpoch)
+    {
+        var fingerprint = DeliveryVerifier.Fingerprint(send.Text);
+        var agyLogDir = hosted.Session.Tool == SessionTool.Agy ? AgyStartupLog.DirectoryFor(Environment().UserProfile) : null;
+        var startedUtc = DateTimeOffset.FromUnixTimeMilliseconds((long)(hosted.StartedEpoch * 1000)).UtcDateTime;
+        string? agyLogFile = null;
+        var retriedEnter = false;
+        var retryAt = _clock.GetUtcNow() + TimeSpan.FromMilliseconds(2500);
+        var deadline = _clock.GetUtcNow() + TimeSpan.FromSeconds(6);
+
+        while (_clock.GetUtcNow() < deadline && !hosted.Pty.HasExited && Volatile.Read(ref _disposed) == 0)
+        {
+            if (hosted.ActiveSend?.Id != send.Id)
+            {
+                return;
+            }
+            var outcome = DeliveryVerifier.CheckHooks(HookStore.LoadStates(_paths), hosted.Session.Tool, hosted.Session.Id, sentEpoch, fingerprint);
+            if (outcome != DeliveryProbeOutcome.Pending)
+            {
+                hosted.ActiveSend = null;
+                Raise(hosted.Session.Id);
+                return;
+            }
+            if (agyLogDir is not null)
+            {
+                agyLogFile ??= AgyStartupLog.FindLogFile(agyLogDir, hosted.Pty.ProcessId, startedUtc);
+                if (agyLogFile is not null && DeliveryVerifier.CheckAgyLog(AgyStartupLog.ReadTail(agyLogFile), send.Text))
+                {
+                    hosted.ActiveSend = null;
+                    Raise(hosted.Session.Id);
+                    return;
+                }
+            }
+            if (!retriedEnter && _clock.GetUtcNow() >= retryAt && PromptInput.ShouldConfirmSubmit(send.Text))
+            {
+                retriedEnter = true;
+                try
+                {
+                    hosted.Pty.Write("\r");
+                }
+                catch (InvalidOperationException)
+                {
+                    return;
+                }
+            }
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200), _clock).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+        }
+        if (hosted.ActiveSend?.Id == send.Id && !hosted.Pty.HasExited && Volatile.Read(ref _disposed) == 0)
+        {
+            hosted.ActiveSend = send with { Status = DeliveryStatus.Unconfirmed };
             Raise(hosted.Session.Id);
         }
     }

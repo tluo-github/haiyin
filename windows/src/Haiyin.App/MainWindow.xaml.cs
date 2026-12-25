@@ -24,10 +24,11 @@ public sealed partial class MainWindow : Window
     private const int DefaultHeight = 820;
     private const double RightPaneWidth = 280;
 
-    // 左栏局部状态：筛选与「加载更多」只在本次运行有效；折叠集合持久化到 settings。
+    // 左栏局部状态：筛选与「加载更多」只在本次运行有效；折叠与未读集合持久化到 settings。
     private SidebarFilter _filter = SidebarFilter.All;
     private readonly Dictionary<string, int> _extraOffline = new(StringComparer.Ordinal);
     private HashSet<string> _collapsed = new(StringComparer.Ordinal);
+    private UnreadTracker _unread = new();
     private string? _selectedSessionId;
     private IReadOnlyList<WorkspaceGroup> _groups = [];
 
@@ -45,21 +46,39 @@ public sealed partial class MainWindow : Window
         ApplyAppearance(App.Services.Appearance);
         SetRightPaneOpen(App.Services.RightPaneOpen);
         _collapsed = SidebarLayout.ParseKeys(App.Services.Settings?.Get(SettingKeys.SidebarCollapsedWorkspaces));
+        _unread = new UnreadTracker(UnreadTracker.ParseIds(App.Services.Settings?.Get(SettingKeys.UnreadSessions)));
         ContentFrame.Navigated += OnContentNavigated;
         RootGrid.ActualThemeChanged += (_, _) => UpdateThemeIcon();
         RootGrid.Loaded += (_, _) => UpdateThemeIcon();
+        RootGrid.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Escape)
+            {
+                if (ImageLightbox.Visibility == Visibility.Visible)
+                {
+                    CloseImageLightbox();
+                    e.Handled = true;
+                }
+                else if (MarkdownReaderOverlay.Visibility == Visibility.Visible)
+                {
+                    CloseMarkdownReader();
+                    e.Handled = true;
+                }
+            }
+        };
         RefreshSidebar();
+        _unread.Seed(_groups.SelectMany(g => g.Sessions));
         ShowSessionPane(null);
         App.Services.EnvironmentChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateSettingsDot);
         UpdateSettingsDot();
         if (App.Services.Hosting is { } hosting)
         {
-            // 托管会话状态在后台线程变化，切回 UI 线程刷新左栏；会话刚回复完顺手更新 token 统计。
+            // 托管会话状态在后台线程变化，切回 UI 线程刷新左栏并更新未读红点。
             hosting.SessionChanged += (_, id) => DispatcherQueue.TryEnqueue(() =>
             {
+                ObserveUnread(id);
                 RefreshSidebar();
                 NotifyIfNeeded(id);
-                App.Services.IndexTokensInBackground();
             });
         }
 
@@ -80,7 +99,15 @@ public sealed partial class MainWindow : Window
             exit: () => DispatcherQueue.TryEnqueue(() => _ = ExitAsync()),
             endSession: () => _exiting = true);
         Closed += (_, _) => _tray.Dispose();
-        Activated += (_, e) => _windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
+        Activated += (_, e) =>
+        {
+            _windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (_windowActive && _selectedSessionId is { } id && _unread.MarkRead(id))
+            {
+                SaveUnread();
+                RenderSidebar();
+            }
+        };
     }
 
     private readonly TrayIcon _tray;
@@ -172,6 +199,18 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
+    /// <summary>开机带 --minimized 启动时直接藏进托盘，不弹提示气泡、不抢前台焦点；托盘没挂上时返回 false 回退正常显示。</summary>
+    internal bool StartHiddenInTray()
+    {
+        if (!_tray.IsVisible)
+        {
+            return false;
+        }
+        _windowActive = false;
+        AppWindow.Hide();
+        return true;
+    }
+
     /// <summary>更新前直接结束进程时先摘掉图标，免得托盘里留个空壳。</summary>
     internal void RemoveTrayIcon() => _tray.Dispose();
 
@@ -179,11 +218,13 @@ public sealed partial class MainWindow : Window
     internal void AfterDataImported()
     {
         _collapsed = SidebarLayout.ParseKeys(App.Services.Settings?.Get(SettingKeys.SidebarCollapsedWorkspaces));
+        _unread = new UnreadTracker(UnreadTracker.ParseIds(App.Services.Settings?.Get(SettingKeys.UnreadSessions)));
         _extraOffline.Clear();
         _filter = SidebarFilter.All;
         ApplyAppearance(App.Services.Appearance);
         SetRightPaneOpen(App.Services.RightPaneOpen);
         RefreshSidebar();
+        _unread.Seed(_groups.SelectMany(g => g.Sessions));
         ShowSessionPane(null);
     }
 
@@ -224,7 +265,12 @@ public sealed partial class MainWindow : Window
         }
 
         var views = SidebarLayout.Arrange(_groups, _filter, _collapsed, _extraOffline, _selectedSessionId);
-        GroupsList.ItemsSource = views.Select(v => new SidebarGroupItem(v, _selectedSessionId)).ToList();
+        if (_unread.Prune(_groups.SelectMany(g => g.Sessions).Select(s => s.Id)))
+        {
+            SaveUnread();
+        }
+        var unreadIds = _unread.Snapshot();
+        GroupsList.ItemsSource = views.Select(v => new SidebarGroupItem(v, _selectedSessionId, unreadIds)).ToList();
         EmptyWorkspacesText.Visibility = _groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         FilterEmptyPanel.Visibility = _groups.Count > 0 && views.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         FilterEmptyText.Text = _filter switch
@@ -235,7 +281,8 @@ public sealed partial class MainWindow : Window
         };
 
         SummaryPanel.Visibility = summary.Online + summary.Waiting + summary.Error > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var attention = summary.Waiting + summary.Error;
+        MarkAllReadButton.Visibility = unreadIds.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var attention = Math.Max(summary.Waiting + summary.Error, unreadIds.Count);
         RailBadge.Visibility = attention > 0 ? Visibility.Visible : Visibility.Collapsed;
         RailBadgeText.Text = attention.ToString(CultureInfo.CurrentCulture);
         SetPill(OnlineFilterButton, OnlineSummaryText, summary.Online, "在线", SidebarFilter.Online);
@@ -273,6 +320,7 @@ public sealed partial class MainWindow : Window
     /// <summary>中栏切页时同步左栏选中（含新建会话、收件打开、技能卡片启动等外部入口）。</summary>
     private void OnContentNavigated(object sender, NavigationEventArgs e)
     {
+        CloseMarkdownReader();
         var selected = e.SourcePageType == typeof(ChatPage) ? e.Parameter as string : null;
         _lastSessionId = selected ?? _lastSessionId;
         UpdateShell(e.SourcePageType);
@@ -283,29 +331,61 @@ public sealed partial class MainWindow : Window
         if (selected != _selectedSessionId)
         {
             _selectedSessionId = selected;
+            if (selected is not null && _unread.MarkRead(selected))
+            {
+                SaveUnread();
+            }
             RefreshSidebar();
+        }
+    }
+
+    private void ObserveUnread(string sessionId)
+    {
+        if (App.Services.Sessions?.Get(sessionId) is not { } session)
+        {
+            return;
+        }
+        var minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+        var active = _windowActive && !minimized && AppWindow.IsVisible;
+        if (_unread.Observe(session, sessionId == _selectedSessionId, active))
+        {
+            SaveUnread();
+        }
+    }
+
+    private void SaveUnread() =>
+        App.Services.Settings?.Set(SettingKeys.UnreadSessions, UnreadTracker.FormatIds(_unread.Snapshot()));
+
+    private void OnMarkAllReadClick(object sender, RoutedEventArgs e)
+    {
+        if (_unread.MarkAllRead())
+        {
+            SaveUnread();
+            RenderSidebar();
         }
     }
 
     private string? _lastSessionId;
 
-    /// <summary>图标栏高亮、标题栏页名；会话列表与右栏只在会话页（含欢迎页）出现，其余页面占满。</summary>
+    /// <summary>图标栏高亮、标题栏页名；会话列表在会话页（含欢迎页与微信流目录）出现，其余页面占满。</summary>
     private void UpdateShell(Type page)
     {
-        var chats = page == typeof(ChatPage) || page == typeof(WelcomePage);
-        foreach (var (button, on) in new[]
+        var chats = page == typeof(ChatPage) || page == typeof(WelcomePage) || page == typeof(WeChatPage);
+        var settings = page == typeof(SettingsPage) || page == typeof(ToolsPage) || page == typeof(RolesPage) || page == typeof(WorkspacesPage);
+        foreach (var (button, bar, on) in new[]
         {
-            (RailChats, chats), (RailSkills, page == typeof(SkillsPage)), (RailWorkspaces, page == typeof(WorkspacesPage)),
-            (RailWechat, page == typeof(WeChatPage)), (RailSettings, page == typeof(SettingsPage) || page == typeof(ToolsPage) || page == typeof(RolesPage)),
-            (RailAccounts, page == typeof(AccountsPage)),
+            (RailChats, RailChatsBar, chats),
+            (RailSkills, RailSkillsBar, page == typeof(SkillsPage)),
+            (RailAccounts, RailAccountsBar, page == typeof(AccountsPage)),
+            (RailSettings, RailSettingsBar, settings),
         })
         {
             button.Style = Ui.Style(on ? "RailButtonSelectedStyle" : "RailButtonStyle");
+            bar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         }
-        PageTitleText.Text = chats ? "会话"
+        PageTitleText.Text = page == typeof(WeChatPage) ? "微信流"
+            : chats ? "会话"
             : page == typeof(SkillsPage) ? "技能与卡片"
-            : page == typeof(WorkspacesPage) ? "工作区"
-            : page == typeof(WeChatPage) ? "微信流"
             : page == typeof(AccountsPage) ? "账号与额度" : "设置";
         ListPane.Visibility = chats ? Visibility.Visible : Visibility.Collapsed;
         ListColumn.Width = new GridLength(chats ? ListPaneWidth : 0);
@@ -415,6 +495,10 @@ public sealed partial class MainWindow : Window
         var visible = WorkspaceActions.VisibleOrdered();
         var index = visible.ToList().FindIndex(w => w.Id == ws.Id);
         var menu = new MenuFlyout();
+        if (string.Equals(Path.TrimEndingDirectorySeparator(ws.Path), Path.TrimEndingDirectorySeparator(App.Services.WeChatRoot), StringComparison.OrdinalIgnoreCase))
+        {
+            menu.Items.Add(MenuItem("\uE8F2", "查看微信流聊天记录", () => Navigate(typeof(WeChatPage))));
+        }
         menu.Items.Add(MenuItem("\uE710", "新建会话", () => OpenNewChat(ws.Id)));
         menu.Items.Add(MenuItem("\uE838", "在资源管理器打开", () => SessionActions.OpenInExplorer(ws.Path)));
         menu.Items.Add(MenuItem("\uE70F", "编辑…", () => _ = EditWorkspaceAsync(ws)));
@@ -493,6 +577,17 @@ public sealed partial class MainWindow : Window
         }
         var running = App.Services.Hosting?.IsRunning(session.Id) == true;
         var menu = new MenuFlyout();
+        if (_unread.IsUnread(session.Id))
+        {
+            menu.Items.Add(MenuItem("\uE73E", "标为已读", () =>
+            {
+                if (_unread.MarkRead(session.Id))
+                {
+                    SaveUnread();
+                    RenderSidebar();
+                }
+            }));
+        }
         menu.Items.Add(MenuItem("\uE8AC", "重命名标题", () => _ = RenameSessionAsync(session)));
         if (running)
         {
@@ -500,7 +595,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            menu.Items.Add(MenuItem("\uE768", "恢复并进入会话", () => ResumeSession(session)));
+            menu.Items.Add(MenuItem("\uE8A5", "打开会话", () => OpenSession(session.Id)));
         }
         menu.Items.Add(MenuItem("\uE838", "在资源管理器打开目录", () => SessionActions.OpenInExplorer(session.Cwd)));
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -513,20 +608,6 @@ public sealed partial class MainWindow : Window
             menu.Items.Add(MenuItem("\uE74D", "从列表移除", () => RemoveSession(session)));
         }
         ShowFlyout(menu, sender, args);
-    }
-
-    private void ResumeSession(Session session)
-    {
-        try
-        {
-            App.Services.Hosting?.Resume(session.Id);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception or ArgumentException)
-        {
-            ShowSidebarError("没能恢复会话", ex.Message);
-        }
-        OpenSession(session.Id);
-        RefreshSidebar();
     }
 
     private void ShowSidebarError(string title, string message)
@@ -548,9 +629,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void OpenSessionInTerminal(Session session)
+    private async void OpenSessionInTerminal(Session session)
     {
-        if (SessionActions.OpenInTerminal(session) is { } error)
+        if (await SessionActions.OpenInTerminalAsync(session) is { } error)
         {
             ShowSidebarError(error.Title, error.Message);
         }
@@ -640,8 +721,9 @@ public sealed partial class MainWindow : Window
     // ---------------- 右栏：当前会话 ----------------
 
     private const int PaneFileLimit = 30;
+    private bool _paneDetailsExpanded;
 
-    /// <summary>右栏显示当前会话的工作目录、概览与关联文件；null 显示空态。</summary>
+    /// <summary>右栏按小白常用度排布：顶部项目快捷行 → 项目文档 → 关联文件 → 步骤 → 默认折叠的会话详情（Token/目录/终端）。</summary>
     internal void ShowSessionPane(SessionPaneInfo? info)
     {
         RightPaneContent.Children.Clear();
@@ -649,7 +731,7 @@ public sealed partial class MainWindow : Window
         {
             RightPaneContent.Children.Add(PaneSection("当前会话", PaneCard(new TextBlock
             {
-                Text = "选中一个会话后，这里显示它的工作目录、运行概览和对话里用到的文件。",
+                Text = "选中一个会话后，这里显示项目文档、对话里用到的文件和会话详情。",
                 Style = Ui.Style("TertiaryCaptionStyle"),
                 TextWrapping = TextWrapping.Wrap,
             })));
@@ -657,89 +739,63 @@ public sealed partial class MainWindow : Window
         }
         var s = info.Session;
 
-        // 工作目录
-        var dir = new StackPanel { Spacing = 6 };
-        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var icon = Ui.Icon(WorkspaceLook.GlyphOf(info.Workspace?.Icon), "WorkspaceIconDefaultStyle", 16);
+        // 顶部一行轻量化项目条：项目图标 + 名称 + 一键打开文件夹
+        var projRow = new Grid { ColumnSpacing = 8 };
+        projRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        projRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        projRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var icon = Ui.Icon(WorkspaceLook.GlyphOf(info.Workspace?.Icon), "WorkspaceIconDefaultStyle", 15);
         if (WorkspaceBrushes.For(info.Workspace) is { } brush)
         {
             icon.Foreground = brush;
         }
-        head.Children.Add(icon);
-        head.Children.Add(new TextBlock
+        projRow.Children.Add(icon);
+        var projName = new TextBlock
         {
             Text = info.Workspace?.Name ?? WorkspaceLook.NameOrFolder(null, s.Cwd),
             Style = Ui.Style("BodyStrongTextBlockStyle"),
             TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-        dir.Children.Add(head);
-        dir.Children.Add(new TextBlock { Text = s.Cwd, Style = Ui.Style("TertiaryCaptionStyle"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-        var dirActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        dirActions.Children.Add(Ui.SubtleButton("\uE838", "资源管理器", "在资源管理器打开工作目录", (_, _) => SessionActions.OpenInExplorer(s.Cwd)));
-        dirActions.Children.Add(Ui.SubtleButton("\uE756", "终端", "在 Windows Terminal 里打开这个目录（不影响后台会话）", (_, _) =>
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(projName, 1);
+        projRow.Children.Add(projName);
+        var openFolderBtn = new Button
         {
-            if (WorkspaceActions.OpenTerminal(s.Cwd) is { } error)
-            {
-                ShowSidebarError("没能打开终端", error);
-            }
-        }));
-        dir.Children.Add(dirActions);
-        RightPaneContent.Children.Add(PaneSection("工作目录", PaneCard(dir)));
+            Style = Ui.Style("IconButtonStyle"),
+            Width = 28,
+            Height = 28,
+            Content = Ui.Icon("\uE838", "WorkspaceIconDefaultStyle", 13),
+        };
+        ToolTipService.SetToolTip(openFolderBtn, $"打开文件夹：{s.Cwd}");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openFolderBtn, "在资源管理器打开文件夹");
+        openFolderBtn.Click += (_, _) => SessionActions.OpenInExplorer(s.Cwd);
+        Grid.SetColumn(openFolderBtn, 2);
+        projRow.Children.Add(openFolderBtn);
+        RightPaneContent.Children.Add(PaneCard(projRow, padding: 10));
 
-        // 会话概览
-        var overview = new StackPanel { Spacing = 6 };
-        var (statusText, _) = ChatPage.StatusText(s.Status, info.Running);
-        overview.Children.Add(PaneRow("工具", s.Tool == SessionTool.Claude ? "Claude Code" : "agy"));
-        if (s.Tool == SessionTool.Claude && App.Services.ClaudeAccounts.List().Count > 0)
+        // 项目文档放最前面，打开会话即可直接阅读 README / 文档
+        var projectDocs = ProjectDocs.Scan(s.Cwd);
+        if (!projectDocs.IsEmpty)
         {
-            overview.Children.Add(PaneRow("账号", App.Services.ClaudeAccountLabel(s.Account)));
-        }
-        if (App.Services.Roles?.Get(s.RoleId) is { } role)
-        {
-            overview.Children.Add(PaneRow("角色", role.Name));
-        }
-        overview.Children.Add(PaneRow("状态", statusText));
-        if (info.Stats?.Model is { } model)
-        {
-            overview.Children.Add(PaneRow("模型", model));
-        }
-        var working = info.Running && s.Status == SessionStatus.Working;
-        if (info.Stats?.Duration(working, DateTimeOffset.Now) is { } duration)
-        {
-            overview.Children.Add(PaneRow("时长", SessionStatsSnapshot.FormatDuration(duration)));
-        }
-        overview.Children.Add(PaneRow("消息", string.Format(CultureInfo.CurrentCulture, "{0} 条", info.Messages)));
-        if (info.TurnOutputTokens > 0)
-        {
-            overview.Children.Add(PaneRow("本轮输出", Tokens(info.TurnOutputTokens)));
-        }
-        if (info.Stats is { } stats)
-        {
-            if (stats.ContextTokens > 0)
+            var docsPanel = new StackPanel { Spacing = 2 };
+            const int docLimit = 8;
+            foreach (var docPath in projectDocs.All.Take(docLimit))
             {
-                overview.Children.Add(PaneRow("上下文", Tokens(stats.ContextTokens)));
+                docsPanel.Children.Add(ProjectDocRow(docPath, s.Cwd));
             }
-            if (stats.TotalTokens > 0)
+            if (projectDocs.TotalCount > docLimit)
             {
-                overview.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Style = Ui.Style("PaneDividerStyle") });
-                overview.Children.Add(PaneRow("Token", Tokens(stats.TotalTokens)));
-                foreach (var (label, value) in new[]
+                docsPanel.Children.Add(new TextBlock
                 {
-                    ("输入", stats.InputTokens), ("输出", stats.OutputTokens), ("缓存读", stats.CacheReadTokens), ("缓存写", stats.CacheWriteTokens),
-                })
-                {
-                    if (value > 0)
-                    {
-                        overview.Children.Add(PaneRow(label, string.Format(CultureInfo.CurrentCulture, "{0} · {1:0}%", Tokens(value), 100.0 * value / stats.TotalTokens)));
-                    }
-                }
-                if (stats.ReasoningTokens > 0)
-                {
-                    overview.Children.Add(PaneRow("推理", Tokens(stats.ReasoningTokens) + "（已含在输出里）"));
-                }
+                    Text = string.Format(CultureInfo.CurrentCulture, "共 {0} 篇文档（仅展示前 {1} 篇）", projectDocs.TotalCount, docLimit),
+                    Style = Ui.Style("TertiaryCaptionStyle"),
+                    Margin = new Thickness(8, 4, 0, 0),
+                });
             }
+            RightPaneContent.Children.Add(PaneSection(
+                string.Format(CultureInfo.CurrentCulture, "项目文档 · {0}", projectDocs.TotalCount),
+                PaneCard(docsPanel, padding: 4)));
         }
-        RightPaneContent.Children.Add(PaneSection("会话概览", PaneCard(overview)));
 
         // 关联文件
         var files = new StackPanel { Spacing = 2 };
@@ -769,6 +825,7 @@ public sealed partial class MainWindow : Window
         RightPaneContent.Children.Add(PaneSection(title, PaneCard(files, padding: info.Files.Count == 0 ? 12 : 4)));
 
         // 步骤清单（与对话区同一份数据、同样的显隐规则）
+        var working = info.Running && s.Status == SessionStatus.Working;
         if (info.Stats?.Steps is { } plan && SessionStepPlan.ShouldShow(plan, working))
         {
             var steps = new StackPanel { Spacing = 6 };
@@ -778,6 +835,116 @@ public sealed partial class MainWindow : Window
             }
             RightPaneContent.Children.Add(PaneSection($"步骤 · {plan.CompletedCount}/{plan.Steps.Count}", PaneCard(steps)));
         }
+
+        // 会话详情（默认折叠，点开看路径、模型、Token 明细与终端入口）
+        var detailsBody = new StackPanel
+        {
+            Spacing = 6,
+            Margin = new Thickness(12, 0, 12, 12),
+            Visibility = _paneDetailsExpanded ? Visibility.Visible : Visibility.Collapsed,
+        };
+        var (statusText, _) = ChatPage.StatusText(s.Status, info.Running);
+        detailsBody.Children.Add(PaneRow("工具", s.Tool == SessionTool.Claude ? "Claude Code" : "agy"));
+        var showAccount = s.Tool == SessionTool.Claude
+            ? App.Services.ClaudeAccounts.List().Count > 0
+            : App.Services.AgyAccounts.List().Count > 1;
+        if (showAccount)
+        {
+            detailsBody.Children.Add(PaneRow("账号", App.Services.AccountLabel(s.Tool, s.Account)));
+        }
+        if (App.Services.Roles?.Get(s.RoleId) is { } role)
+        {
+            detailsBody.Children.Add(PaneRow("角色", role.Name));
+        }
+        if (info.Running)
+        {
+            detailsBody.Children.Add(PaneRow("状态", statusText));
+        }
+        if (info.Stats?.Model is { } model)
+        {
+            detailsBody.Children.Add(PaneRow("模型", model));
+        }
+        if (info.Stats?.Duration(working, DateTimeOffset.Now) is { } duration)
+        {
+            detailsBody.Children.Add(PaneRow("时长", SessionStatsSnapshot.FormatDuration(duration)));
+        }
+        detailsBody.Children.Add(PaneRow("消息", string.Format(CultureInfo.CurrentCulture, "{0} 条", info.Messages)));
+        if (info.TurnOutputTokens > 0)
+        {
+            detailsBody.Children.Add(PaneRow("本轮输出", Tokens(info.TurnOutputTokens)));
+        }
+        if (info.Stats is { } stats)
+        {
+            if (stats.ContextTokens > 0)
+            {
+                detailsBody.Children.Add(PaneRow("上下文", Tokens(stats.ContextTokens)));
+            }
+            if (stats.TotalTokens > 0)
+            {
+                detailsBody.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Style = Ui.Style("PaneDividerStyle") });
+                detailsBody.Children.Add(PaneRow("Token", Tokens(stats.TotalTokens)));
+                foreach (var (label, value) in new[]
+                {
+                    ("输入", stats.InputTokens), ("输出", stats.OutputTokens), ("缓存读", stats.CacheReadTokens), ("缓存写", stats.CacheWriteTokens),
+                })
+                {
+                    if (value > 0)
+                    {
+                        detailsBody.Children.Add(PaneRow(label, string.Format(CultureInfo.CurrentCulture, "{0} · {1:0}%", Tokens(value), 100.0 * value / stats.TotalTokens)));
+                    }
+                }
+                if (stats.ReasoningTokens > 0)
+                {
+                    detailsBody.Children.Add(PaneRow("推理", Tokens(stats.ReasoningTokens) + "（已含在输出里）"));
+                }
+            }
+        }
+        detailsBody.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Style = Ui.Style("PaneDividerStyle"), Margin = new Thickness(0, 4, 0, 2) });
+        detailsBody.Children.Add(new TextBlock { Text = s.Cwd, Style = Ui.Style("TertiaryCaptionStyle"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        var dirActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(0, 2, 0, 0) };
+        dirActions.Children.Add(Ui.SubtleButton("\uE838", "打开目录", "在资源管理器打开工作目录", (_, _) => SessionActions.OpenInExplorer(s.Cwd)));
+        dirActions.Children.Add(Ui.SubtleButton("\uE756", "打开终端", "在 Windows Terminal 里打开这个目录", (_, _) =>
+        {
+            if (WorkspaceActions.OpenTerminal(s.Cwd) is { } error)
+            {
+                ShowSidebarError("没能打开终端", error);
+            }
+        }));
+        detailsBody.Children.Add(dirActions);
+
+        var detailsChevron = Ui.Icon(_paneDetailsExpanded ? "\uE70E" : "\uE70D", "WorkspaceIconDefaultStyle", 10);
+        var detailsHeaderGrid = new Grid { ColumnSpacing = 8 };
+        detailsHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        detailsHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var summaryHint = info.Stats?.Model is { } m ? $"会话详情 · {m}" : "会话详情";
+        detailsHeaderGrid.Children.Add(new TextBlock
+        {
+            Text = summaryHint,
+            Style = Ui.Style("SecondaryTextStyle"),
+            FontSize = 12.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        Grid.SetColumn(detailsChevron, 1);
+        detailsHeaderGrid.Children.Add(detailsChevron);
+        var detailsToggle = new Button
+        {
+            Style = Ui.Style("SubtleButtonStyle"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(12, 9, 12, 9),
+            Content = detailsHeaderGrid,
+        };
+        detailsToggle.Click += (_, _) =>
+        {
+            _paneDetailsExpanded = !_paneDetailsExpanded;
+            detailsBody.Visibility = _paneDetailsExpanded ? Visibility.Visible : Visibility.Collapsed;
+            detailsChevron.Glyph = _paneDetailsExpanded ? "\uE70E" : "\uE70D";
+        };
+        var detailsContainer = new StackPanel();
+        detailsContainer.Children.Add(detailsToggle);
+        detailsContainer.Children.Add(detailsBody);
+        RightPaneContent.Children.Add(PaneCard(detailsContainer, padding: 0));
     }
 
     private static string Tokens(long n) => WorkingActivityExtractor.FormatTokens(n);
@@ -864,10 +1031,331 @@ public sealed partial class MainWindow : Window
             }
         };
         var menu = new MenuFlyout();
+        if (file.Kind == Haiyin.Core.Transcripts.SessionFileKind.File && MarkdownPreview.IsMarkdown(file.Path))
+        {
+            menu.Items.Add(MenuItem("\uE8A5", "在海印内阅读", () => _ = OpenMarkdownReaderAsync(file.Path)));
+            if (Haiyin.Core.Setup.ZhiyueApp.IsInstalled())
+            {
+                menu.Items.Add(MenuItem("\uE8A7", "在指月打开", () => _ = MarkdownPreview.OpenInZhiyue(file.Path)));
+            }
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
         menu.Items.Add(MenuItem("\uE838", "在资源管理器中定位", () => SessionActions.RevealInExplorer(file.Path)));
         menu.Items.Add(MenuItem("\uE8C8", "复制路径", () => Ui.CopyText(file.Path)));
         button.ContextFlyout = menu;
         return button;
+    }
+
+    /// <summary>项目文档一行：按设置直接在海印宽屏阅读或交给指月，右键可两选一 / 定位 / 复制路径。</summary>
+    private Button ProjectDocRow(string path, string rootDir)
+    {
+        var rel = ProjectDocs.RelativePath(path, rootDir);
+        var content = new Grid { ColumnSpacing = 8 };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        content.Children.Add(Ui.Icon("\uE8A5", "WorkspaceIconDefaultStyle", 14));
+        var name = new TextBlock { Text = rel, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(name, 1);
+        content.Children.Add(name);
+        var button = new Button
+        {
+            Style = Ui.Style("NavButtonStyle"),
+            Padding = new Thickness(8, 5, 8, 5),
+            Content = content,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        ToolTipService.SetToolTip(button, path);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, rel);
+        button.Click += async (_, _) => await MarkdownPreview.ShowAsync(RootGrid.XamlRoot, RootGrid.ActualTheme, path);
+        var menu = new MenuFlyout();
+        menu.Items.Add(MenuItem("\uE8A5", "在海印内阅读", () => _ = OpenMarkdownReaderAsync(path)));
+        if (Haiyin.Core.Setup.ZhiyueApp.IsInstalled())
+        {
+            menu.Items.Add(MenuItem("\uE8A7", "在指月打开", () => _ = MarkdownPreview.OpenInZhiyue(path)));
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(MenuItem("\uE838", "在资源管理器中定位", () => SessionActions.RevealInExplorer(path)));
+        menu.Items.Add(MenuItem("\uE8C8", "复制路径", () => Ui.CopyText(path)));
+        button.ContextFlyout = menu;
+        return button;
+    }
+
+    // ---------------- 右侧内嵌 Markdown 预览栏（对齐 Mac 端 FilePreviewPane，左边缘可自由拖拽调宽） ----------------
+
+    private string? _mdCurrentPath;
+    private readonly Stack<string> _mdHistory = new();
+    private double? _mdPaneWidth;
+    private bool _mdResizing;
+    private double _mdResizeStartX;
+    private double _mdResizeStartWidth;
+
+    internal async Task OpenMarkdownReaderAsync(string path, bool pushHistory = true)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+        if (pushHistory && _mdCurrentPath is { } prev && !string.Equals(prev, path, StringComparison.OrdinalIgnoreCase))
+        {
+            _mdHistory.Push(prev);
+        }
+        _mdCurrentPath = path;
+        var hasZhiyue = Haiyin.Core.Setup.ZhiyueApp.IsInstalled();
+        MdTitleText.Text = Path.GetFileName(path);
+        MdPathText.Text = path;
+        MdBackButton.Visibility = _mdHistory.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        MdOpenZhiyueButton.Visibility = hasZhiyue ? Visibility.Visible : Visibility.Collapsed;
+        MdOpenDefaultButton.Visibility = hasZhiyue ? Visibility.Collapsed : Visibility.Visible;
+
+        RightPane.Visibility = Visibility.Collapsed;
+        MarkdownReaderOverlay.Visibility = Visibility.Visible;
+        var maxWidth = MarkdownMaxWidth();
+        var paneWidth = Math.Clamp(_mdPaneWidth ?? Math.Clamp(RootGrid.ActualWidth * 0.42, 460, 680), 320, maxWidth);
+        RightColumn.Width = new GridLength(paneWidth);
+        RightPaneToggleIcon.Glyph = "\uE89F";
+        ToolTipService.SetToolTip(RightPaneToggle, "关闭文档预览");
+
+        string text;
+        try
+        {
+            text = await File.ReadAllTextAsync(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            text = $"> 读不了这个文件：{ex.Message}";
+        }
+        var truncated = text.Length > MarkdownPreview.MaxChars;
+        if (truncated)
+        {
+            text = text[..MarkdownPreview.MaxChars];
+        }
+        MdReaderContent.Children.Clear();
+        MdReaderContent.Children.Add(MarkdownView.Render(text,
+            baseDirectory: Path.GetDirectoryName(path),
+            onOpenMarkdown: next => OpenMarkdownReaderAsync(next, pushHistory: true)));
+        if (truncated)
+        {
+            MdReaderContent.Children.Add(new TextBlock
+            {
+                Text = "文档太长，只显示了前 20 万字；完整内容请点右上角在指月或默认程序查看。",
+                Style = Ui.Style("TertiaryCaptionStyle"),
+            });
+        }
+        MdReaderScroller.ChangeView(0, 0, null, disableAnimation: true);
+    }
+
+    private void CloseMarkdownReader()
+    {
+        if (MarkdownReaderOverlay.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+        MarkdownReaderOverlay.Visibility = Visibility.Collapsed;
+        _mdCurrentPath = null;
+        _mdHistory.Clear();
+        var hasPane = ContentFrame.CurrentSourcePageType == typeof(ChatPage);
+        SetRightPaneOpen(hasPane && App.Services.RightPaneOpen);
+    }
+
+    private void OnMdCloseClick(object sender, RoutedEventArgs e) => CloseMarkdownReader();
+
+    private void OnMdBackClick(object sender, RoutedEventArgs e)
+    {
+        if (_mdHistory.Count > 0)
+        {
+            _ = OpenMarkdownReaderAsync(_mdHistory.Pop(), pushHistory: false);
+        }
+    }
+
+    private void OnMdOpenZhiyueClick(object sender, RoutedEventArgs e)
+    {
+        if (_mdCurrentPath is { } path && !MarkdownPreview.OpenInZhiyue(path))
+        {
+            ShowSidebarError("没能打开指月", path);
+        }
+    }
+
+    private void OnMdOpenDefaultClick(object sender, RoutedEventArgs e)
+    {
+        if (_mdCurrentPath is { } path && !ImagePreview.OpenWithDefault(path))
+        {
+            ShowSidebarError("没能打开文件", path);
+        }
+    }
+
+    private void OnMdRevealClick(object sender, RoutedEventArgs e)
+    {
+        if (_mdCurrentPath is { } path)
+        {
+            SessionActions.RevealInExplorer(path);
+        }
+    }
+
+    private double MarkdownMaxWidth()
+    {
+        var leftFixed = 60 + ListColumn.ActualWidth;
+        return Math.Max(380, RootGrid.ActualWidth - leftFixed - 260);
+    }
+
+    private void OnMdResizeEntered(object sender, PointerRoutedEventArgs e)
+    {
+        MdResizeIndicator.Opacity = 0.65;
+    }
+
+    private void OnMdResizeExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_mdResizing)
+        {
+            MdResizeIndicator.Opacity = 0;
+        }
+    }
+
+    private void OnMdResizePressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(RootGrid).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+        _mdResizing = true;
+        _mdResizeStartX = e.GetCurrentPoint(RootGrid).Position.X;
+        _mdResizeStartWidth = RightColumn.Width.Value;
+        MdResizeIndicator.Opacity = 0.9;
+        MdResizeGrip.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnMdResizeMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_mdResizing)
+        {
+            return;
+        }
+        var currentX = e.GetCurrentPoint(RootGrid).Position.X;
+        // 往左拖（currentX 变小）→ 右侧 Markdown 预览变宽
+        var delta = _mdResizeStartX - currentX;
+        var next = Math.Clamp(_mdResizeStartWidth + delta, 320, MarkdownMaxWidth());
+        _mdPaneWidth = next;
+        RightColumn.Width = new GridLength(next);
+        e.Handled = true;
+    }
+
+    private void OnMdResizeReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_mdResizing)
+        {
+            _mdResizing = false;
+            MdResizeGrip.ReleasePointerCapture(e.Pointer);
+            MdResizeIndicator.Opacity = 0;
+            e.Handled = true;
+        }
+    }
+
+    // ---------------- 极简大图灯箱（无底部按钮，仅右上角单个 ×，留足留白不压标题栏） ----------------
+
+    private string? _lightboxPath;
+    private bool _lightboxDragging;
+    private Windows.Foundation.Point _lightboxDragStart;
+    private double _lightboxStartH;
+    private double _lightboxStartV;
+
+    internal async Task OpenImageLightboxAsync(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return;
+        }
+        _lightboxPath = path;
+        LightboxImage.Source = null;
+        var areaWidth = Math.Max(360, RootGrid.ActualWidth);
+        var areaHeight = Math.Max(280, RootGrid.ActualHeight - 48);
+        LightboxImage.MaxWidth = Math.Min(areaWidth * 0.76, Math.Max(320, areaWidth - 160));
+        LightboxImage.MaxHeight = Math.Min(areaHeight * 0.78, Math.Max(240, areaHeight - 120));
+        LightboxScroller.ChangeView(0, 0, 1.0f, disableAnimation: true);
+        ImageLightbox.Visibility = Visibility.Visible;
+        await ImagePreview.LoadAsync(LightboxImage, path, 0);
+    }
+
+    private void CloseImageLightbox()
+    {
+        ImageLightbox.Visibility = Visibility.Collapsed;
+        LightboxImage.Source = null;
+        _lightboxPath = null;
+        _lightboxDragging = false;
+    }
+
+    private void OnLightboxCloseClick(object sender, RoutedEventArgs e) => CloseImageLightbox();
+
+    private void OnLightboxBackdropPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (ReferenceEquals(e.OriginalSource, ImageLightbox))
+        {
+            CloseImageLightbox();
+            e.Handled = true;
+        }
+    }
+
+    private void OnLightboxWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        var delta = e.GetCurrentPoint(LightboxScroller).Properties.MouseWheelDelta;
+        if (delta != 0)
+        {
+            var next = Math.Clamp(LightboxScroller.ZoomFactor * (delta > 0 ? 1.15f : 1 / 1.15f), 0.5f, 5.0f);
+            LightboxScroller.ChangeView(null, null, next);
+            e.Handled = true;
+        }
+    }
+
+    private void OnLightboxDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        LightboxScroller.ChangeView(0, 0, 1.0f);
+        e.Handled = true;
+    }
+
+    private void OnLightboxImagePressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (LightboxScroller.ZoomFactor > 1.01f && e.GetCurrentPoint(LightboxScroller).Properties.IsLeftButtonPressed)
+        {
+            _lightboxDragging = true;
+            _lightboxDragStart = e.GetCurrentPoint(LightboxScroller).Position;
+            _lightboxStartH = LightboxScroller.HorizontalOffset;
+            _lightboxStartV = LightboxScroller.VerticalOffset;
+            LightboxScroller.CapturePointer(e.Pointer);
+            e.Handled = true;
+        }
+    }
+
+    private void OnLightboxImageMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_lightboxDragging)
+        {
+            return;
+        }
+        var pos = e.GetCurrentPoint(LightboxScroller).Position;
+        LightboxScroller.ChangeView(_lightboxStartH - (pos.X - _lightboxDragStart.X), _lightboxStartV - (pos.Y - _lightboxDragStart.Y), null, disableAnimation: true);
+        e.Handled = true;
+    }
+
+    private void OnLightboxImageReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_lightboxDragging)
+        {
+            _lightboxDragging = false;
+            LightboxScroller.ReleasePointerCapture(e.Pointer);
+        }
+    }
+
+    private void OnLightboxContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        args.Handled = true;
+        if (_lightboxPath is not { } path)
+        {
+            return;
+        }
+        var menu = new MenuFlyout();
+        menu.Items.Add(MenuItem("\uE745", "还原缩放 (100%)", () => LightboxScroller.ChangeView(0, 0, 1.0f)));
+        menu.Items.Add(MenuItem("\uE8A7", "用默认程序打开", () => _ = ImagePreview.OpenWithDefault(path)));
+        menu.Items.Add(MenuItem("\uE838", "在资源管理器中定位", () => SessionActions.RevealInExplorer(path)));
+        ShowFlyout(menu, sender, args);
     }
 
     private void SizeAndCenter()
@@ -947,20 +1435,17 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    internal void OpenSession(string id) =>
+    internal void OpenSession(string id)
+    {
+        CloseMarkdownReader();
         ContentFrame.Navigate(typeof(ChatPage), id, new SuppressNavigationTransitionInfo());
-
-    private void OnWorkspacesClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(WorkspacesPage));
+    }
 
     private void OnAccountsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(AccountsPage));
 
     private void OnSkillsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(SkillsPage));
-
-    private void OnWechatClick(object sender, RoutedEventArgs e) =>
-        Navigate(typeof(WeChatPage));
 
     /// <summary>
     /// 外部（haiyin.exe inbox）交来一单：把窗口提到前台、切到微信流页、弹收件窗。
@@ -1021,6 +1506,11 @@ public sealed partial class MainWindow : Window
 
     private void OnToggleRightPaneClick(object sender, RoutedEventArgs e)
     {
+        if (MarkdownReaderOverlay.Visibility == Visibility.Visible)
+        {
+            CloseMarkdownReader();
+            return;
+        }
         var open = RightPane.Visibility != Visibility.Visible;
         SetRightPaneOpen(open);
         App.Services.RightPaneOpen = open;

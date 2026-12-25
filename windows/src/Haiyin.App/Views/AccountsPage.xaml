@@ -15,7 +15,7 @@
                 <StackPanel Spacing="4">
                     <TextBlock Text="账号与额度" FontSize="17" FontWeight="SemiBold" />
                     <TextBlock x:Name="UpdatedText" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
-                               Text="登录和额度都由官方命令行自己处理，海印不读取登录凭据。" />
+                               Text="额度由官方命令行查询；Claude 不读凭据，agy 切号仅在本机 Windows 凭据管理器里切换条目。" />
                 </StackPanel>
                 <Button x:Name="RefreshButton" Grid.Column="1" VerticalAlignment="Top" Style="{StaticResource ChipButtonStyle}" Click="OnRefreshClick"
                         AutomationProperties.Name="刷新额度">

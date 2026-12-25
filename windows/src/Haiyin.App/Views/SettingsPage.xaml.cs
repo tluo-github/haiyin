@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Security;
 using Haiyin.App.Services;
 using Haiyin.Core.Models;
+using Haiyin.Core.Setup;
 using Haiyin.Core.WeChat;
 using Haiyin.Core.Storage;
 using Microsoft.UI.Xaml;
@@ -10,6 +12,7 @@ namespace Haiyin.App.Views;
 
 public sealed partial class SettingsPage : Page
 {
+    private readonly StartupRegistration _startup = new();
     private bool _loading = true;
 
     public SettingsPage()
@@ -23,7 +26,25 @@ public sealed partial class SettingsPage : Page
         };
         DataDirText.Text = App.Services.Paths.Root;
         DefaultToolButtons.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
+        var zhiyuePath = ZhiyueApp.FindExecutable();
+        MarkdownModeButtons.SelectedIndex = App.Services.PreferZhiyueForMarkdown ? 1 : 0;
+        MarkdownModeButtons.IsEnabled = zhiyuePath is not null;
+        MarkdownModeHint.Text = zhiyuePath is not null
+            ? $"已检测到本机指月（{zhiyuePath}）。在海印内阅读器顶部也可随时一键切换到指月。"
+            : "未检测到本机指月，默认在海印内宽屏阅读（支持代码高亮与相对链接跳转）。";
         DataNotice.IsOpen = false;
+        AutoStartNotice.IsOpen = false;
+        try
+        {
+            AutoStartSwitch.IsOn = _startup.IsEnabled();
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
+        {
+            AutoStartNotice.Severity = InfoBarSeverity.Warning;
+            AutoStartNotice.Title = "无法读取开机自启动状态";
+            AutoStartNotice.Message = ex.Message;
+            AutoStartNotice.IsOpen = true;
+        }
         NotificationsSwitch.IsOn = App.Services.NotificationsEnabled;
         WallpaperOpacitySlider.Value = Math.Round(App.Services.WallpaperOpacity * 100);
         RefreshWallpaper();
@@ -137,6 +158,35 @@ public sealed partial class SettingsPage : Page
         WallpaperPreview.Opacity = e.NewValue / 100.0;
     }
 
+    private void OnAutoStartToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading)
+        {
+            return;
+        }
+        AutoStartNotice.IsOpen = false;
+        var target = AutoStartSwitch.IsOn;
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (target && string.IsNullOrWhiteSpace(exe))
+            {
+                throw new InvalidOperationException("找不到当前程序路径，无法写入开机启动项。");
+            }
+            _startup.SetEnabled(target, exe ?? "");
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException)
+        {
+            AutoStartNotice.Severity = InfoBarSeverity.Error;
+            AutoStartNotice.Title = "没能修改开机自动启动";
+            AutoStartNotice.Message = ex.Message;
+            AutoStartNotice.IsOpen = true;
+            _loading = true;
+            AutoStartSwitch.IsOn = !target;
+            _loading = false;
+        }
+    }
+
     private void OnNotificationsToggled(object sender, RoutedEventArgs e)
     {
         if (!_loading)
@@ -152,6 +202,14 @@ public sealed partial class SettingsPage : Page
         if (!_loading && DefaultToolButtons.SelectedIndex >= 0)
         {
             App.Services.DefaultTool = DefaultToolButtons.SelectedIndex == 1 ? SessionTool.Agy : SessionTool.Claude;
+        }
+    }
+
+    private void OnMarkdownModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loading && MarkdownModeButtons.SelectedIndex >= 0)
+        {
+            App.Services.PreferZhiyueForMarkdown = MarkdownModeButtons.SelectedIndex == 1;
         }
     }
 

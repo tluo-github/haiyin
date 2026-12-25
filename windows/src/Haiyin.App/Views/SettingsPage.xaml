@@ -63,13 +63,22 @@
             <Border Background="{ThemeResource SurfaceBrush}"
                     BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
-                <StackPanel Spacing="6">
-                    <RadioButtons x:Name="DefaultToolButtons" Header="默认 AI 工具" SelectionChanged="OnDefaultToolChanged">
-                        <x:String>Claude Code</x:String>
-                        <x:String>agy</x:String>
-                    </RadioButtons>
-                    <TextBlock TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
-                               Text="新建对话、技能卡片和微信流收件默认选它；工作区设了自己的默认工具或用过别的工具时，以工作区为准。" />
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="6">
+                        <RadioButtons x:Name="DefaultToolButtons" Header="默认 AI 工具" SelectionChanged="OnDefaultToolChanged">
+                            <x:String>Claude Code</x:String>
+                            <x:String>agy</x:String>
+                        </RadioButtons>
+                        <TextBlock TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                                   Text="新建对话、技能卡片和微信流收件默认选它；工作区设了自己的默认工具或用过别的工具时，以工作区为准。" />
+                    </StackPanel>
+                    <StackPanel Spacing="6">
+                        <RadioButtons x:Name="MarkdownModeButtons" Header="Markdown 文档打开方式" SelectionChanged="OnMarkdownModeChanged">
+                            <x:String>海印内宽屏阅读（默认）</x:String>
+                            <x:String>优先用指月（Zhiyue）打开</x:String>
+                        </RadioButtons>
+                        <TextBlock x:Name="MarkdownModeHint" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
@@ -77,11 +86,20 @@
             <Border Background="{ThemeResource SurfaceBrush}"
                     BorderBrush="{ThemeResource HairlineBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="16,12">
-                <StackPanel Spacing="4">
-                    <ToggleSwitch x:Name="NotificationsSwitch" Header="后台完成或等待确认时发送桌面通知"
-                                  OnContent="开" OffContent="关" Toggled="OnNotificationsToggled" />
-                    <TextBlock x:Name="NotificationsHint" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
-                               Text="AI 回复完、等你确认或出错时，如果海印不在前台或你正看着别的会话，右下角弹一条通知；点通知直接打开那个会话。" />
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="4">
+                        <ToggleSwitch x:Name="AutoStartSwitch" Header="开机自动启动（最小化到托盘）"
+                                      OnContent="开" OffContent="关" Toggled="OnAutoStartToggled" />
+                        <TextBlock x:Name="AutoStartHint" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                                   Text="开机后静默常驻右下角托盘，不弹窗口不抢焦点；写当前用户注册表启动项，不需要管理员权限。" />
+                        <InfoBar x:Name="AutoStartNotice" IsClosable="True" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                        <ToggleSwitch x:Name="NotificationsSwitch" Header="后台完成或等待确认时发送桌面通知"
+                                      OnContent="开" OffContent="关" Toggled="OnNotificationsToggled" />
+                        <TextBlock x:Name="NotificationsHint" TextWrapping="Wrap" Style="{StaticResource TertiaryCaptionStyle}"
+                                   Text="AI 回复完、等你确认或出错时，如果海印不在前台或你正看着别的会话，右下角弹一条通知；点通知直接打开那个会话。" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

@@ -5,14 +5,15 @@ using Microsoft.UI.Xaml.Media.Animation;
 
 namespace Haiyin.App.Views;
 
-/// <summary>设置各页共用的左侧导航（角色 / 权限与工具 / 通用）。</summary>
+/// <summary>设置各页共用的左侧导航（通用 / 工作区 / 角色 / 权限与工具）。</summary>
 public sealed partial class SettingsNav : UserControl
 {
     private static readonly (Type Page, string Glyph, string Label)[] Items =
     [
+        (typeof(SettingsPage), "\uE9E9", "通用"),
+        (typeof(WorkspacesPage), "\uE8B7", "工作区"),
         (typeof(RolesPage), "\uE81E", "角色"),
         (typeof(ToolsPage), "\uEA18", "权限与工具"),
-        (typeof(SettingsPage), "\uE9E9", "通用"),
     ];
 
     public SettingsNav()

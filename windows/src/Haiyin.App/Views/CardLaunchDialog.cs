@@ -64,14 +64,26 @@ internal sealed class CardLaunchDialog
         };
         dialog.Resources["ContentDialogMaxWidth"] = 640.0;
         string? sessionId = null;
-        dialog.PrimaryButtonClick += (_, e) =>
+        dialog.PrimaryButtonClick += async (_, e) =>
         {
-            sessionId = TryStart(out var error);
-            if (sessionId is null)
+            var deferral = e.GetDeferral();
+            dialog.IsPrimaryButtonEnabled = false;
+            _error.Visibility = Visibility.Collapsed;
+            try
             {
-                e.Cancel = true;
-                _error.Text = error;
-                _error.Visibility = Visibility.Visible;
+                var (id, error) = await TryStartAsync();
+                sessionId = id;
+                if (sessionId is null)
+                {
+                    e.Cancel = true;
+                    _error.Text = error;
+                    _error.Visibility = Visibility.Visible;
+                }
+            }
+            finally
+            {
+                dialog.IsPrimaryButtonEnabled = true;
+                deferral.Complete();
             }
         };
         RefreshFolder();
@@ -246,40 +258,38 @@ internal sealed class CardLaunchDialog
 
     private void RefreshFolder() => _folderText.Text = "工作目录：" + WorkingDirectory;
 
-    private string? TryStart(out string error)
+    private async Task<(string? SessionId, string Error)> TryStartAsync()
     {
-        error = "";
         if (App.Services.Hosting is not { } hosting)
         {
-            error = "本地数据库不可用，无法启动会话。";
-            return null;
+            return (null, "本地数据库不可用，无法启动会话。");
         }
         if (_card.NeedsFiles && _files.Count == 0)
         {
-            error = "这张卡片需要先放入文件。";
-            return null;
+            return (null, "这张卡片需要先放入文件。");
         }
         if (_files.Count > 0 && _card.Accept is { Count: > 0 } && !_card.Accepts(_files))
         {
-            error = $"有文件不在这张卡片支持的类型里（{AcceptText()}）。";
-            return null;
+            return (null, $"有文件不在这张卡片支持的类型里（{AcceptText()}）。");
         }
-        if (App.Services.MissingFor(SelectedTool, App.Services.DefaultClaudeAccount) is { } missing)
+        var tool = SelectedTool;
+        var account = App.Services.DefaultAccountFor(tool);
+        if (App.Services.MissingFor(tool, account) is { } missing)
         {
-            error = $"{(SelectedTool == SessionTool.Claude ? "Claude Code" : "agy")} {missing}（在「设置 → 权限与工具」里处理）。";
-            return null;
+            return (null, $"{(tool == SessionTool.Claude ? "Claude Code" : "agy")} {missing}（在「设置 → 权限与工具」里处理）。");
         }
         var message = CardPrompt.Render(_card, _input.Text, _files);
+        var input = _input.Text.Trim();
+        var title = input.Length == 0 ? _card.Name : $"{_card.Name}：{input}";
+        var cwd = WorkingDirectory;
         try
         {
-            var input = _input.Text.Trim();
-            var title = input.Length == 0 ? _card.Name : $"{_card.Name}：{input}";
-            return hosting.StartNew(SelectedTool, WorkingDirectory, message.Length == 0 ? null : message, title, account: App.Services.DefaultClaudeAccount).Id;
+            var session = await Task.Run(() => hosting.StartNew(tool, cwd, message.Length == 0 ? null : message, title, account: account));
+            return (session.Id, "");
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException or InvalidDataException)
         {
-            error = ex.Message;
-            return null;
+            return (null, ex.Message);
         }
     }
 }

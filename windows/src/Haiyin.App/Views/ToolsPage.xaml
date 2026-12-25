@@ -47,6 +47,13 @@
                         <Button x:Name="LoginClaudeButton" Content="打开官方登录" Click="OnLoginClaudeClick" />
                         <Button x:Name="ClaudeHooksButton" Content="接入 hooks" Click="OnClaudeHooksClick" />
                     </StackPanel>
+                    <StackPanel Spacing="2" Margin="0,4,0,0">
+                        <ToggleSwitch x:Name="StepChecklistSwitch" Header="步骤清单提醒"
+                                      OnContent="已开启" OffContent="未开启" Toggled="OnStepChecklistToggled" />
+                        <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                   Text="开启后仅向 ~/.claude/CLAUDE.md 合并写入带 &lt;!-- haiyin:steps --&gt; 标记的提醒，让 Claude 做多步骤任务时主动列进度条；关闭时只删这一段。" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

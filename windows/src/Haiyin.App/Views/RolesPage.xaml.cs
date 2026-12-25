@@ -295,9 +295,21 @@ public sealed partial class RolesPage : Page
         var rules = new StackPanel { Spacing = 8 };
         var rulesHead = new Grid();
         rulesHead.Children.Add(new TextBlock { Text = "附带守则文件（可选）", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        var addRule = new HyperlinkButton { Content = "+ 添加守则 .md", Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Right };
+        var rulesActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
+        var templateMenu = new MenuFlyout();
+        foreach (var tpl in RuleTemplates.All)
+        {
+            var item = new MenuFlyoutItem { Text = $"{tpl.Title}（{tpl.FileName}）" };
+            ToolTipService.SetToolTip(item, tpl.Summary);
+            item.Click += (_, _) => ApplyRuleTemplate(tpl);
+            templateMenu.Items.Add(item);
+        }
+        var useTemplate = new Button { Content = "套用内置模板", Style = Ui.Style("ChipButtonStyle"), Flyout = templateMenu };
+        rulesActions.Children.Add(useTemplate);
+        var addRule = new HyperlinkButton { Content = "+ 添加守则 .md", Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
         addRule.Click += async (_, _) => await AddRuleAsync();
-        rulesHead.Children.Add(addRule);
+        rulesActions.Children.Add(addRule);
+        rulesHead.Children.Add(rulesActions);
         rules.Children.Add(rulesHead);
         _rules = new StackPanel { Spacing = 6 };
         rules.Children.Add(_rules);
@@ -387,6 +399,22 @@ public sealed partial class RolesPage : Page
             Grid.SetColumn(actions, 1);
             grid.Children.Add(actions);
             _rules.Children.Add(new Border { Style = Ui.Style("IconTileStyle"), Padding = new Thickness(14, 10, 12, 10), Child = grid });
+        }
+    }
+
+    private void ApplyRuleTemplate(RuleTemplate template)
+    {
+        try
+        {
+            var path = RuleTemplates.EnsureFile(App.Services.Paths.Rules, template);
+            // 存文件名即可：RolePrompt 会自动到 ~/.haiyin/rules/ 里找到它
+            Edit(r => r with { RuleFiles = r.RuleFiles.Append(template.FileName).Distinct(StringComparer.OrdinalIgnoreCase).ToList() });
+            RenderRules();
+            Notice(InfoBarSeverity.Success, $"已套用「{template.Title}」", path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Notice(InfoBarSeverity.Error, "没能创建守则模板", ex.Message);
         }
     }
 

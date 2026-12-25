@@ -17,6 +17,12 @@ internal static class Ui
     /// <summary>一行字里强调的蓝（Run 不能套样式）。</summary>
     public static SolidColorBrush LinkBrush { get; } = new();
 
+    /// <summary>代码块语法高亮画刷（浅色 / 暗夜双主题同步更新）。</summary>
+    public static SolidColorBrush CodeKeywordBrush { get; } = new();
+    public static SolidColorBrush CodeStringBrush { get; } = new();
+    public static SolidColorBrush CodeCommentBrush { get; } = new();
+    public static SolidColorBrush CodeNumberBrush { get; } = new();
+
     /// <summary>角色色底白字的小标签，浅色暗夜都清楚。</summary>
     public static Border RolePill(string text, string colorKey) => new()
     {
@@ -29,9 +35,14 @@ internal static class Ui
 
     public static void UpdateThemeBrushes(bool dark)
     {
-        LinkBrush.Color = dark ? Windows.UI.Color.FromArgb(255, 68, 158, 255) : Windows.UI.Color.FromArgb(255, 10, 104, 220);
-        InlineCodeText.Color = dark ? Windows.UI.Color.FromArgb(255, 132, 209, 242) : Windows.UI.Color.FromArgb(255, 11, 97, 142);
-        InlineCodeBackground.Color = dark ? Windows.UI.Color.FromArgb(255, 32, 53, 67) : Windows.UI.Color.FromArgb(255, 231, 244, 251);
+        LinkBrush.Color = dark ? Windows.UI.Color.FromArgb(255, 88, 166, 255) : Windows.UI.Color.FromArgb(255, 16, 102, 204);
+        // 柔和的灰蓝行内代码配色，浅色暗夜都不抢正文视线
+        InlineCodeText.Color = dark ? Windows.UI.Color.FromArgb(255, 156, 207, 248) : Windows.UI.Color.FromArgb(255, 30, 78, 121);
+        InlineCodeBackground.Color = dark ? Windows.UI.Color.FromArgb(255, 36, 45, 56) : Windows.UI.Color.FromArgb(255, 238, 242, 247);
+        CodeKeywordBrush.Color = dark ? Windows.UI.Color.FromArgb(255, 198, 134, 255) : Windows.UI.Color.FromArgb(255, 137, 38, 168);
+        CodeStringBrush.Color = dark ? Windows.UI.Color.FromArgb(255, 152, 195, 121) : Windows.UI.Color.FromArgb(255, 28, 125, 58);
+        CodeCommentBrush.Color = dark ? Windows.UI.Color.FromArgb(255, 130, 140, 152) : Windows.UI.Color.FromArgb(255, 110, 119, 129);
+        CodeNumberBrush.Color = dark ? Windows.UI.Color.FromArgb(255, 229, 172, 102) : Windows.UI.Color.FromArgb(255, 179, 89, 0);
     }
 
     public static FontFamily Mono => (FontFamily)Application.Current.Resources["MonoFontFamily"];
@@ -119,5 +130,32 @@ internal static class Ui
         var package = new DataPackage();
         package.SetText(text);
         Clipboard.SetContent(package);
+    }
+
+    /// <summary>带 1.5 秒「已复制」反馈的复制按钮（代码块与整条消息共用）。</summary>
+    public static Button CopyButton(string label, string tooltip, Func<string> getText)
+    {
+        var icon = Icon("\uE8C8", size: 12);
+        var text = new TextBlock { Text = label, FontSize = 12 };
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        content.Children.Add(icon);
+        content.Children.Add(text);
+        var button = new Button { Content = content, Style = Style("SubtleButtonStyle") };
+        ToolTipService.SetToolTip(button, tooltip);
+        var generation = 0;
+        button.Click += async (_, _) =>
+        {
+            CopyText(getText());
+            var token = ++generation;
+            icon.Glyph = "\uE73E";
+            text.Text = "已复制";
+            await Task.Delay(1500);
+            if (token == generation)
+            {
+                icon.Glyph = "\uE8C8";
+                text.Text = label;
+            }
+        };
+        return button;
     }
 }

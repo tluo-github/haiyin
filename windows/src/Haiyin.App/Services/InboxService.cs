@@ -139,7 +139,8 @@ internal sealed class InboxService(AppServices services, HaiyinDb db)
         }
         else
         {
-            if (services.MissingFor(choice.Tool, services.DefaultClaudeAccount) is { } missing)
+            var account = services.DefaultAccountFor(choice.Tool);
+            if (services.MissingFor(choice.Tool, account) is { } missing)
             {
                 throw new InvalidOperationException(missing);
             }
@@ -147,7 +148,7 @@ internal sealed class InboxService(AppServices services, HaiyinDb db)
             workspace = entry?.Workspace is { } ws && Directory.Exists(ws) ? ws : context.Folder.Directory;
             var full = WeChatInbox.Slice(File.ReadAllBytes(context.Folder.MarkdownPath), null, null, [], context.Folder.Attachments);
             var prompt = WeChatInbox.FirstPrompt(context.Chat, context.Folder, full, context.Meta, choice.SkillId, workspace);
-            sessionId = hosting.StartNew(choice.Tool, workspace, prompt, title: $"微信流：{context.Chat}", wechatChat: context.Chat, account: services.DefaultClaudeAccount).Id;
+            sessionId = hosting.StartNew(choice.Tool, workspace, prompt, title: $"微信流：{context.Chat}", wechatChat: context.Chat, account: account).Id;
             mode = "new";
             skill = choice.SkillId;
         }

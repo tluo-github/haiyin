@@ -40,7 +40,11 @@ public static class MarkdownFold
             }
             if (line.Length + 1 > room)
             {
-                kept.Add(SafeCut(line, room));
+                // 已有至少一行内容时直接停在整行边界，避免把 Markdown 链接 [xxx](file:///...) 从中间截断露源码
+                if (kept.Count == 0)
+                {
+                    kept.Add(SafeCut(line, room));
+                }
                 break;
             }
             kept.Add(line);

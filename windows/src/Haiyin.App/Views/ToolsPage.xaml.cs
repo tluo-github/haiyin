@@ -15,6 +15,7 @@ public sealed partial class ToolsPage : Page
 {
     private readonly DispatcherQueue _ui = DispatcherQueue.GetForCurrentThread();
     private bool _busy;
+    private bool _syncingChecklist;
 
     public ToolsPage()
     {
@@ -79,6 +80,44 @@ public sealed partial class ToolsPage : Page
         AgyHooksButton.Visibility = r.Agy.Installed || r.AgyHooks.Installed ? Visibility.Visible : Visibility.Collapsed;
         AgyHooksButton.Content = r.AgyHooks.Installed ? "移除 hooks" : "接入 hooks";
         AgyHooksButton.Tag = r.AgyHooks.Installed;
+        SyncStepChecklistSwitch();
+    }
+
+    private void SyncStepChecklistSwitch()
+    {
+        _syncingChecklist = true;
+        try
+        {
+            StepChecklistSwitch.IsOn = StepChecklist.IsEnabled(StepChecklist.ClaudeMdPath(Services.UserProfile));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"读取 CLAUDE.md 失败：{ex.Message}");
+        }
+        finally
+        {
+            _syncingChecklist = false;
+        }
+    }
+
+    private void OnStepChecklistToggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingChecklist)
+        {
+            return;
+        }
+        var target = StepChecklistSwitch.IsOn;
+        var path = StepChecklist.ClaudeMdPath(Services.UserProfile);
+        try
+        {
+            StepChecklist.SetEnabled(path, target);
+            Log($"Claude 步骤清单提醒：{(target ? "已开启" : "已关闭")} · {path}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"切换步骤清单提醒失败：{ex.Message}");
+            SyncStepChecklistSwitch();
+        }
     }
 
     private static string AuthMethodText(string? method) => method switch

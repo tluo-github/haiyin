@@ -10,6 +10,7 @@ internal sealed class TrayIcon : IDisposable
 {
     private const uint IconId = 1;
     private const uint CallbackMessage = 0x8000 + 1; // WM_APP + 1
+    private const uint WmQueryEndSession = 0x0011;
     private const uint WmEndSession = 0x0016;
     private const uint WmLButtonUp = 0x0202;
     private const uint WmRButtonUp = 0x0205;
@@ -91,9 +92,9 @@ internal sealed class TrayIcon : IDisposable
         {
             Add();
         }
-        else if (message == WmEndSession && wParam != IntPtr.Zero)
+        else if (message == WmQueryEndSession || (message == WmEndSession && wParam != IntPtr.Zero))
         {
-            // 关机、注销或安装程序要求关闭：随后的关窗不能再收进托盘
+            // 关机、注销或安装程序（Restart Manager）要求关闭：随后的关窗直接退出，不能再收进托盘
             _endSession();
         }
         return DefSubclassProc(hwnd, message, wParam, lParam);

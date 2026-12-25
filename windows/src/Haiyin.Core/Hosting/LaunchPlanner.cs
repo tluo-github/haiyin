@@ -13,7 +13,7 @@ public sealed record LaunchPlan(string FileName, IReadOnlyList<string> Arguments
 public static class LaunchPlanner
 {
     public static LaunchPlan Claude(string claudePath, string paneId, string cliSessionId, bool resume, string? gitBashPath,
-        string? configDir = null, string? systemPromptFile = null)
+        string? configDir = null, string? systemPromptFile = null, string? model = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(claudePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(paneId);
@@ -22,6 +22,7 @@ public static class LaunchPlanner
         {
             throw new ArgumentException("Claude 会话 id 必须是 UUID", nameof(cliSessionId));
         }
+        var validatedModel = ValidateModel(model);
         var env = new Dictionary<string, string?>
         {
             [HookStore.PaneIdEnvironmentVariable] = paneId,
@@ -39,6 +40,10 @@ public static class LaunchPlanner
             env[Accounts.ClaudeAccounts.ConfigDirVariable] = configDir;
         }
         var args = new List<string> { "--permission-mode", "auto", resume ? "--resume" : "--session-id", cliSessionId };
+        if (validatedModel is not null)
+        {
+            args.AddRange(["--model", validatedModel]);
+        }
         if (systemPromptFile is not null)
         {
             args.AddRange(["--append-system-prompt-file", systemPromptFile]);
@@ -46,11 +51,21 @@ public static class LaunchPlanner
         return new LaunchPlan(claudePath, args, env);
     }
 
-    public static LaunchPlan Agy(string agyPath, string paneId, string? conversationId, string? settingsFile = null)
+    public static LaunchPlan Agy(string agyPath, string paneId, string? conversationId, string? settingsFile = null, bool noServer = false, string? model = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agyPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(paneId);
+        var validatedModel = ValidateModel(model);
         var args = new List<string> { "--dangerously-skip-permissions" };
+        if (noServer)
+        {
+            // 带账号启动时不连共享 server，免得连上用别的账号跑着的实例
+            args.Add("--no-server");
+        }
+        if (validatedModel is not null)
+        {
+            args.AddRange(["--model", validatedModel]);
+        }
         if (!string.IsNullOrWhiteSpace(conversationId))
         {
             if (conversationId.IndexOfAny(Pty.CommandLine.CmdSpecial) >= 0 || conversationId.Contains(' ', StringComparison.Ordinal))
@@ -64,6 +79,21 @@ public static class LaunchPlanner
             args.AddRange(["--settings", settingsFile]);
         }
         return new LaunchPlan(agyPath, args, new Dictionary<string, string?> { [HookStore.PaneIdEnvironmentVariable] = paneId });
+    }
+
+    /// <summary>校验可选模型名：留空返回 null（沿用 CLI 默认）；非空不允许空白、控制字符或 cmd 特殊符号。</summary>
+    internal static string? ValidateModel(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model))
+        {
+            return null;
+        }
+        var trimmed = model.Trim();
+        if (trimmed.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || trimmed.IndexOfAny(Pty.CommandLine.CmdSpecial) >= 0)
+        {
+            throw new ArgumentException("模型名含非法空格或特殊字符。", nameof(model));
+        }
+        return trimmed;
     }
 
     /// <summary>「在终端打开」：<c>wt.exe new-tab --title &lt;会话名&gt; -d &lt;目录&gt; haiyin.exe attach &lt;会话 id&gt;</c>，附着到后台正在跑的会话。</summary>

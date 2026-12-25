@@ -33,6 +33,9 @@ public static class PromptInput
 
     public static bool IsSlashCommand(string? text) => SlashCommandName(text) is not null;
 
+    /// <summary>是否会新建空白会话的重置斜杠命令（/clear、/new、/reset）。</summary>
+    public static bool IsResetSlashCommand(string? text) => SlashCommandName(text) is "clear" or "new" or "reset";
+
     /// <summary>
     /// 发出后没见到提交 hook 时能否补一次回车。斜杠命令在 CLI 本地执行、不触发提交 hook，
     /// 补回车只会误选命令弹出的菜单，所以不补。

@@ -20,6 +20,14 @@ public static class TranscriptLocator
         return Path.Combine(userProfile, ".claude", "projects", sb.ToString(), sessionId + ".jsonl");
     }
 
+    /// <summary>agy：<c>~/.gemini/antigravity-cli/brain/&lt;会话 id&gt;/.system_generated/logs/transcript_full.jsonl</c>。</summary>
+    public static string AgyTranscriptPath(string userProfile, string conversationId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userProfile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
+        return Path.Combine(userProfile, ".gemini", "antigravity-cli", "brain", conversationId, ".system_generated", "logs", "transcript_full.jsonl");
+    }
+
     public static string? Resolve(Session session, string userProfile)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -27,8 +35,12 @@ public static class TranscriptLocator
         {
             return session.TranscriptPath;
         }
-        return session.Tool == SessionTool.Claude && !string.IsNullOrWhiteSpace(session.CliSessionId)
+        if (string.IsNullOrWhiteSpace(session.CliSessionId))
+        {
+            return null;
+        }
+        return session.Tool == SessionTool.Claude
             ? ClaudeTranscriptPath(userProfile, session.Cwd, session.CliSessionId)
-            : null;
+            : AgyTranscriptPath(userProfile, session.CliSessionId);
     }
 }

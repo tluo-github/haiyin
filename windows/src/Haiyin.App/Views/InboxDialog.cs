@@ -46,13 +46,17 @@ internal sealed class InboxDialog
         };
         dialog.Resources["ContentDialogMaxWidth"] = 640.0;
         string? sessionId = null;
-        dialog.PrimaryButtonClick += (_, e) =>
+        dialog.PrimaryButtonClick += async (_, e) =>
         {
+            var deferral = e.GetDeferral();
+            var choice = Choice();
+            dialog.IsPrimaryButtonEnabled = false;
+            _error.Visibility = Visibility.Collapsed;
             try
             {
-                sessionId = _service.Execute(_context, Choice());
+                sessionId = await Task.Run(() => _service.Execute(_context, choice));
             }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException or DirectoryNotFoundException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or DirectoryNotFoundException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException)
             {
                 e.Cancel = true;
                 _error.Text = ex.Message;
@@ -62,6 +66,11 @@ internal sealed class InboxDialog
                     // 续聊失败：切回「开新会话」方便直接重试。
                     _targets.SelectedIndex = _context.Candidates.Count;
                 }
+            }
+            finally
+            {
+                dialog.IsPrimaryButtonEnabled = true;
+                deferral.Complete();
             }
         };
         await Ui.ShowDialogAsync(dialog);
@@ -128,7 +137,7 @@ internal sealed class InboxDialog
         var title = new TextBlock { Text = string.IsNullOrWhiteSpace(session.Title) ? "（无标题）" : session.Title, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 480 };
         box.Children.Add(title);
         var tool = session.Tool == SessionTool.Agy ? "agy" : "Claude Code";
-        var state = online ? "在线：直接投递" : "已下线：恢复原会话后投递";
+        var state = online ? "进行中" : "接着上次继续";
         var when = session.UpdatedAt.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
         box.Children.Add(Ui.Text($"{tool} · {state} · 最后活跃 {when}", "TertiaryCaptionStyle"));
         return box;

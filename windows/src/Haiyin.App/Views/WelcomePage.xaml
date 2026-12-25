@@ -10,7 +10,7 @@
         <Image x:Name="LogoImage" Source="ms-appx:///Assets/haiyin-256.png" Width="72" Height="72" />
         <TextBlock x:Name="BrandText" Text="海印" FontFamily="{StaticResource KaiFontFamily}" FontSize="34"
                    HorizontalAlignment="Center" Margin="0,8,0,0" />
-        <TextBlock x:Name="TaglineText" Text="在本机托管你自己订阅的 Claude Code / agy，全程图形界面，不弹黑框。"
+        <TextBlock x:Name="TaglineText" Text="你的本地 AI 桌面助手，点开就能聊，文件和截图直接拖进来。"
                    HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         <StackPanel x:Name="ActionsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,22,0,0">
@@ -28,9 +28,9 @@
             </Button>
         </StackPanel>
         <InfoBar x:Name="SetupBar" Margin="0,18,0,0" Severity="Informational" IsClosable="False" IsOpen="False"
-                 Title="还差几步就能开始对话" Message="一键安装并登录 Claude Code 或 agy、接入状态 hooks，全程不用敲命令。">
+                 Title="还差几步就能开始对话" Message="只需检查并登录 AI 工具，全程点按钮即可完成。">
             <InfoBar.ActionButton>
-                <Button Content="去设置" Click="OnSetupClick" />
+                <Button Content="打开引导向导" Click="OnOnboardingClick" />
             </InfoBar.ActionButton>
         </InfoBar>
         <TextBlock x:Name="FooterText" Text="数据只存在这台电脑上 · 不用注册，不用登录"
