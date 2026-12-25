@@ -44,6 +44,8 @@ public sealed partial class MainWindow : Window
         SetRightPaneOpen(App.Services.RightPaneOpen);
         _collapsed = SidebarLayout.ParseKeys(App.Services.Settings?.Get(SettingKeys.SidebarCollapsedWorkspaces));
         ContentFrame.Navigated += OnContentNavigated;
+        RootGrid.ActualThemeChanged += (_, _) => UpdateThemeIcon();
+        RootGrid.Loaded += (_, _) => UpdateThemeIcon();
         RefreshSidebar();
         ShowSessionPane(null);
         App.Services.EnvironmentChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateSettingsDot);
@@ -199,6 +201,9 @@ public sealed partial class MainWindow : Window
         };
 
         SummaryPanel.Visibility = summary.Online + summary.Waiting + summary.Error > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var attention = summary.Waiting + summary.Error;
+        RailBadge.Visibility = attention > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RailBadgeText.Text = attention.ToString(CultureInfo.CurrentCulture);
         SetPill(OnlineFilterButton, OnlineSummaryText, summary.Online, "在线", SidebarFilter.Online);
         SetPill(WaitingFilterButton, WaitingSummaryText, summary.Waiting, "等回复", SidebarFilter.Waiting);
         SetPill(ErrorFilterButton, ErrorSummaryText, summary.Error, "出错", SidebarFilter.Error);
@@ -235,6 +240,8 @@ public sealed partial class MainWindow : Window
     private void OnContentNavigated(object sender, NavigationEventArgs e)
     {
         var selected = e.SourcePageType == typeof(ChatPage) ? e.Parameter as string : null;
+        _lastSessionId = selected ?? _lastSessionId;
+        UpdateShell(e.SourcePageType);
         if (selected is null)
         {
             ShowSessionPane(null);
@@ -243,6 +250,82 @@ public sealed partial class MainWindow : Window
         {
             _selectedSessionId = selected;
             RefreshSidebar();
+        }
+    }
+
+    private string? _lastSessionId;
+
+    /// <summary>图标栏高亮、标题栏页名；会话列表与右栏只在会话页（含欢迎页）出现，其余页面占满。</summary>
+    private void UpdateShell(Type page)
+    {
+        var chats = page == typeof(ChatPage) || page == typeof(WelcomePage);
+        foreach (var (button, on) in new[]
+        {
+            (RailChats, chats), (RailSkills, page == typeof(SkillsPage)), (RailWorkspaces, page == typeof(WorkspacesPage)),
+            (RailWechat, page == typeof(WeChatPage)), (RailSettings, page == typeof(SettingsPage) || page == typeof(ToolsPage)),
+        })
+        {
+            button.Style = Ui.Style(on ? "RailButtonSelectedStyle" : "RailButtonStyle");
+        }
+        PageTitleText.Text = chats ? "会话"
+            : page == typeof(SkillsPage) ? "技能与卡片"
+            : page == typeof(WorkspacesPage) ? "工作区"
+            : page == typeof(WeChatPage) ? "微信流"
+            : page == typeof(ToolsPage) ? "权限与工具" : "设置";
+        ListPane.Visibility = chats ? Visibility.Visible : Visibility.Collapsed;
+        ListColumn.Width = new GridLength(chats ? ListPaneWidth : 0);
+        var hasPane = page == typeof(ChatPage);
+        RightPaneToggle.Visibility = hasPane ? Visibility.Visible : Visibility.Collapsed;
+        SetRightPaneOpen(hasPane && App.Services.RightPaneOpen);
+    }
+
+    private const double ListPaneWidth = 290;
+
+    /// <summary>回到会话页：优先打开上次看的会话。</summary>
+    private void OnChatsClick(object sender, RoutedEventArgs e)
+    {
+        if (ContentFrame.CurrentSourcePageType == typeof(ChatPage))
+        {
+            return;
+        }
+        if (_lastSessionId is { } id && App.Services.Sessions?.Get(id) is not null)
+        {
+            OpenSession(id);
+        }
+        else
+        {
+            Navigate(typeof(WelcomePage));
+        }
+    }
+
+    private void OnThemeClick(object sender, RoutedEventArgs e)
+    {
+        var next = RootGrid.ActualTheme == ElementTheme.Dark ? AppAppearance.Light : AppAppearance.Dark;
+        App.Services.Appearance = next;
+        ApplyAppearance(next);
+        (ContentFrame.Content as SettingsPage)?.SyncAppearance(next);
+    }
+
+    private void UpdateThemeIcon()
+    {
+        var dark = RootGrid.ActualTheme == ElementTheme.Dark;
+        Ui.UpdateThemeBrushes(dark);
+        RailThemeIcon.Glyph = dark ? "\uE706" : "\uE708";
+        ToolTipService.SetToolTip(RailTheme, dark ? "切到浅色" : "切到暗夜");
+    }
+
+    private async void OnAddWorkspaceClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (await Pickers.PickFolderAsync() is { } folder && WorkspaceActions.Add(folder, out _) is not null)
+            {
+                RefreshSidebar();
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            ShowSidebarError("没打开选择框", ex.Message);
         }
     }
 
@@ -596,7 +679,7 @@ public sealed partial class MainWindow : Window
             if (stats.TotalTokens > 0)
             {
                 overview.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Style = Ui.Style("PaneDividerStyle") });
-                overview.Children.Add(PaneRow("Token", "共 " + Tokens(stats.TotalTokens)));
+                overview.Children.Add(PaneRow("Token", Tokens(stats.TotalTokens)));
                 foreach (var (label, value) in new[]
                 {
                     ("输入", stats.InputTokens), ("输出", stats.OutputTokens), ("缓存读", stats.CacheReadTokens), ("缓存写", stats.CacheWriteTokens),
@@ -604,7 +687,7 @@ public sealed partial class MainWindow : Window
                 {
                     if (value > 0)
                     {
-                        overview.Children.Add(PaneRow(label, Tokens(value)));
+                        overview.Children.Add(PaneRow(label, string.Format(CultureInfo.CurrentCulture, "{0} · {1:0}%", Tokens(value), 100.0 * value / stats.TotalTokens)));
                     }
                 }
                 if (stats.ReasoningTokens > 0)
@@ -676,8 +759,8 @@ public sealed partial class MainWindow : Window
         var row = new Grid { ColumnSpacing = 10 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.Children.Add(new TextBlock { Text = label, Style = Ui.Style("TertiaryCaptionStyle"), VerticalAlignment = VerticalAlignment.Center });
-        var text = new TextBlock { Text = value, FontSize = 13, TextWrapping = TextWrapping.Wrap };
+        row.Children.Add(new TextBlock { Text = label, Style = Ui.Style("SecondaryTextStyle"), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Top });
+        var text = new TextBlock { Text = value, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right };
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
         return row;

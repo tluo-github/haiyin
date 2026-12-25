@@ -10,6 +10,16 @@ internal static class Ui
 {
     public static Style Style(string key) => (Style)Application.Current.Resources[key];
 
+    /// <summary>行内代码的字色与底色：Run 不能套样式，用两支共享画刷，切主题时改颜色。</summary>
+    public static SolidColorBrush InlineCodeText { get; } = new();
+    public static SolidColorBrush InlineCodeBackground { get; } = new();
+
+    public static void UpdateThemeBrushes(bool dark)
+    {
+        InlineCodeText.Color = dark ? Windows.UI.Color.FromArgb(255, 132, 209, 242) : Windows.UI.Color.FromArgb(255, 11, 97, 142);
+        InlineCodeBackground.Color = dark ? Windows.UI.Color.FromArgb(255, 32, 53, 67) : Windows.UI.Color.FromArgb(255, 231, 244, 251);
+    }
+
     public static FontFamily Mono => (FontFamily)Application.Current.Resources["MonoFontFamily"];
 
     public static TextBlock Text(string text, string? style = null, double? size = null)
@@ -34,6 +44,14 @@ internal static class Ui
             icon.Style = Style(style);
         }
         return icon;
+    }
+
+    /// <summary>圆角方形图标块：淡底，图标自带颜色。</summary>
+    public static Border IconTile(FontIcon icon, double size = 36)
+    {
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        return new Border { Style = Style("IconTileStyle"), Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center, Child = icon };
     }
 
     public static Button SubtleButton(string glyph, string? label, string tooltip, RoutedEventHandler onClick)

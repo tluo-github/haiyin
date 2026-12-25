@@ -31,6 +31,8 @@ public sealed class HostedSessionManager : IDisposable
         public double LastHookEpoch { get; set; }
         /// <summary>刚打断过：Claude 可能把原消息放回了自己的输入框，下次投递前要先清掉。</summary>
         public volatile bool InputMayHoldPrompt;
+        /// <summary>CLI 还在启动、尚未送达的首条消息；界面先显示出来。</summary>
+        public volatile string? OpeningMessage;
     }
 
     private readonly HaiyinPaths _paths;
@@ -126,6 +128,15 @@ public sealed class HostedSessionManager : IDisposable
     /// <summary>工作目录归属的工作区（没有就建）；微信流根目录下的聊天目录统一归到「微信流」工作区。</summary>
     public Workspace EnsureWorkspaceFor(string cwd) =>
         WeChatWorkspace.EnsureFor(_workspaces, cwd, Environment().WeChatRoot);
+
+    /// <summary>CLI 还在启动、尚未送达的首条消息；没有则为 null。</summary>
+    public string? OpeningMessage(string sessionId)
+    {
+        lock (_gate)
+        {
+            return _hosted.TryGetValue(sessionId, out var hosted) && !hosted.Pty.HasExited ? hosted.OpeningMessage : null;
+        }
+    }
 
     /// <summary>发消息；会话没在跑就先恢复（Claude --resume / agy --conversation）再投递。</summary>
     public void Send(string sessionId, string text)
@@ -483,7 +494,10 @@ public sealed class HostedSessionManager : IDisposable
             WorkingDirectory = session.Cwd,
             Environment = plan.Environment,
         });
-        var hosted = new Hosted(session, pty, startedEpoch);
+        var hosted = new Hosted(session, pty, startedEpoch)
+        {
+            OpeningMessage = string.IsNullOrWhiteSpace(firstMessage) ? null : firstMessage,
+        };
         lock (_gate)
         {
             if (_hosted.Remove(session.Id, out var old))
@@ -502,17 +516,17 @@ public sealed class HostedSessionManager : IDisposable
         }
     }
 
-    /// <summary>等会话就绪（SessionStart hook）再投递；投递后没见到提交就补一次回车。</summary>
+    /// <summary>等会话就绪（Claude 看 SessionStart hook，agy 看启动日志）再投递；投递后没见到提交就补一次回车。</summary>
     private async Task DeliverWhenReadyAsync(Hosted hosted, string text)
     {
         try
         {
-            var ready = await WaitForHookAsync(hosted, hosted.StartedEpoch - 1, r => true, TimeSpan.FromSeconds(45)).ConfigureAwait(false);
+            var ready = await WaitForHookAsync(hosted, hosted.StartedEpoch - 1, r => true, TimeSpan.FromSeconds(45), AgyReady(hosted)).ConfigureAwait(false);
             if (hosted.Pty.HasExited)
             {
                 return;
             }
-            // 就绪事件到达后输入框还要一点时间渲染。agy 没收到 hook 时多等一会儿。
+            // 就绪后输入框还要一点时间渲染；一直没等到就绪信号时多等一会儿。
             await Task.Delay(ready ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             var sentEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
             hosted.Pty.SendPaste(text);
@@ -527,9 +541,25 @@ public sealed class HostedSessionManager : IDisposable
         {
             // 会话已结束。
         }
+        finally
+        {
+            hosted.OpeningMessage = null;
+            Raise(hosted.Session.Id);
+        }
     }
 
-    private async Task<bool> WaitForHookAsync(Hosted hosted, double afterEpoch, Func<HookStateRecord, bool> match, TimeSpan timeout)
+    private Func<bool>? AgyReady(Hosted hosted)
+    {
+        if (hosted.Session.Tool != SessionTool.Agy)
+        {
+            return null;
+        }
+        var directory = AgyStartupLog.DirectoryFor(Environment().UserProfile);
+        var started = DateTimeOffset.FromUnixTimeMilliseconds((long)(hosted.StartedEpoch * 1000)).UtcDateTime;
+        return () => AgyStartupLog.IsReady(directory, hosted.Pty.ProcessId, started);
+    }
+
+    private async Task<bool> WaitForHookAsync(Hosted hosted, double afterEpoch, Func<HookStateRecord, bool> match, TimeSpan timeout, Func<bool>? orReady = null)
     {
         var deadline = _clock.GetUtcNow() + timeout;
         while (_clock.GetUtcNow() < deadline && !hosted.Pty.HasExited && Volatile.Read(ref _disposed) == 0)
@@ -537,7 +567,7 @@ public sealed class HostedSessionManager : IDisposable
             var hit = HookStore.LoadStates(_paths)
                 .Where(r => r.PaneId == hosted.Session.Id && r.UpdatedAtEpoch >= afterEpoch)
                 .Any(match);
-            if (hit)
+            if (hit || orReady?.Invoke() == true)
             {
                 return true;
             }

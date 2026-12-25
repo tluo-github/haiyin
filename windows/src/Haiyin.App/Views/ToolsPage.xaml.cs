@@ -31,6 +31,9 @@ public sealed partial class ToolsPage : Page
         };
     }
 
+    /// <summary>内容列居中，最宽 800。</summary>
+    private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e) => PageColumn.Width = Math.Min(800, e.NewSize.Width);
+
     private static Services.AppServices Services => App.Services;
 
     private async Task RefreshAsync()

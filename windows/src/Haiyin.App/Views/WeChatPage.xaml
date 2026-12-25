@@ -8,15 +8,15 @@
     DragOver="OnDragOver"
     Drop="OnDrop">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="14" Padding="32,24,56,32" MaxWidth="1000" HorizontalAlignment="Left">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" SizeChanged="OnScrollerSizeChanged">
+        <StackPanel x:Name="PageColumn" Spacing="14" Padding="32,24,32,32" HorizontalAlignment="Center">
             <Grid ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="4">
-                    <TextBlock Text="微信流" Style="{StaticResource TitleTextBlockStyle}" />
+                    <TextBlock Text="微信流" FontSize="17" FontWeight="SemiBold" />
                     <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                Text="微信流导出的聊天会出现在这里。点一个聊天交给 AI 整理；同一聊天再导出时只告诉 AI 新增的消息和附件，材料留在原处不复制。也可以把聊天文件夹直接拖进来。" />
                 </StackPanel>

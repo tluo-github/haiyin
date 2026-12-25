@@ -96,13 +96,13 @@ public static class TimelineBlocks
         ToolKind.Read => "读",
         ToolKind.Write => "写",
         ToolKind.Edit => "改",
-        ToolKind.Command => "命令",
+        ToolKind.Command => "运行",
         ToolKind.Search => "搜索",
         _ => "其他",
     };
 
-    /// <summary>胶囊摘要，如「读 2 · 改 1 · 命令 3 · 失败 1」。</summary>
-    public static string Summary(IReadOnlyList<TranscriptItem> tools)
+    /// <summary>胶囊摘要，如「读 2 · 改 1 · 运行 3 · 失败 1」；界面要把失败单独标红时不含失败数。</summary>
+    public static string Summary(IReadOnlyList<TranscriptItem> tools, bool withFailed = true)
     {
         ArgumentNullException.ThrowIfNull(tools);
         var parts = tools
@@ -111,7 +111,7 @@ public static class TimelineBlocks
             .Select(g => $"{KindLabel(g.Key)} {g.Count()}")
             .ToList();
         var failed = tools.Count(t => t.ToolStatus == ToolCallStatus.Failed);
-        if (failed > 0)
+        if (withFailed && failed > 0)
         {
             parts.Add($"失败 {failed}");
         }

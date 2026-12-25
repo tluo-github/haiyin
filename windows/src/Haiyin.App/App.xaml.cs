@@ -89,12 +89,15 @@ public partial class App : Application
             try
             {
                 Services.DeployCli();
+                // 旧版给 agy 写的 hook 命令在 cmd 里跑不起来，已接入的自动换成新写法
+                Haiyin.Core.Hooks.HookInstaller.RepairAgy(
+                    Haiyin.Core.Hooks.HookInstaller.AgyHooksPath(Services.UserProfile), Services.Paths.CliExe);
             }
 #pragma warning disable CA1031 // 部署失败不影响启动，下次再试
             catch (Exception ex)
 #pragma warning restore CA1031
             {
-                System.Diagnostics.Debug.WriteLine($"haiyin.exe 部署失败：{ex.GetType().Name}");
+                System.Diagnostics.Debug.WriteLine($"haiyin.exe 部署或 agy hook 修正失败：{ex.GetType().Name}");
             }
             return Services.RefreshEnvironmentAsync();
         });

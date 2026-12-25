@@ -151,13 +151,14 @@ public sealed partial class ChatPage : Page
             return;
         }
         _wallpaperOn = on;
-        HeaderPlate.Style = on ? Ui.Style("WallpaperPlateStyle") : null;
-        HeaderPlate.Margin = on ? new Thickness(12, 8, 52, 4) : new Thickness(0);
+        HeaderPlate.Style = Ui.Style(on ? "WallpaperPlateStyle" : "HeaderBarStyle");
+        HeaderPlate.Margin = on ? new Thickness(12, 8, 12, 4) : new Thickness(0);
         // 输入卡片自己不透明，只给它上方的状态行垫底板
         ActivityPlate.Style = on ? Ui.Style("WallpaperPlateStyle") : null;
+        StatusPlate.Style = on ? Ui.Style("WallpaperPlateStyle") : null;
         if (!on)
         {
-            HeaderPlate.ClearValue(Border.BackgroundProperty);
+            StatusPlate.ClearValue(Border.BackgroundProperty);
             ActivityPlate.ClearValue(Border.BackgroundProperty);
         }
         // 已渲染的块按新样式重建（保留窗口起点与已解析内容）
@@ -235,8 +236,14 @@ public sealed partial class ChatPage : Page
     /// <summary>排队中的消息：压淡显示在时间线末尾，AI 读到后由时间线里的正式消息接替。</summary>
     private void RenderQueued(Session s)
     {
-        var queued = IsRunning && s.Status == SessionStatus.Working ? _parser?.Queued ?? [] : [];
-        var key = string.Join('\u001f', queued.Select(q => $"{q.Timestamp:O}{q.Text}"));
+        // CLI 还在启动时，首条消息也先显示出来，免得看着像没发出去
+        var opening = Hosting?.OpeningMessage(_sessionId);
+        var queued = opening is not null ? [(Text: opening, Note: "正在启动 AI · 就绪后马上送达")]
+            : IsRunning && s.Status == SessionStatus.Working
+                ? (_parser?.Queued ?? []).Select(q => (q.Text, Note: "排队中 · AI 做完手上这一步就会读到")).ToList()
+                : [];
+        var key = string.Join('\u001f', queued.Select(q => q.Note + q.Text));
+        EmptyText.Visibility = _views.Count == 0 && queued.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (key == _queuedKey)
         {
             return;
@@ -259,7 +266,7 @@ public sealed partial class ChatPage : Page
             QueuedStack.Children.Add(item);
             QueuedStack.Children.Add(new TextBlock
             {
-                Text = "排队中 · AI 做完手上这一步就会读到",
+                Text = q.Note,
                 Style = Ui.Style("TertiaryCaptionStyle"),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 0, 4, 0),
@@ -335,7 +342,13 @@ public sealed partial class ChatPage : Page
 
     private void RenderHeader(Session s)
     {
-        TitleText.Text = string.IsNullOrWhiteSpace(s.Title) ? "新对话" : s.Title;
+        var name = string.IsNullOrWhiteSpace(s.Title) ? "新对话" : s.Title;
+        var workspace = s.WorkspaceId is { } wsId ? App.Services.Workspaces?.Get(wsId)?.Name : null;
+        TitleText.Text = workspace is null ? name : $"{workspace} · {name}";
+        var toolName = s.Tool == SessionTool.Claude ? "Claude Code" : "agy";
+        ToolTipService.SetToolTip(TitleText, $"{name}\n{toolName} · {s.Cwd}");
+        ClaudeTile.Visibility = s.Tool == SessionTool.Claude ? Visibility.Visible : Visibility.Collapsed;
+        AgyTile.Visibility = s.Tool == SessionTool.Claude ? Visibility.Collapsed : Visibility.Visible;
         var running = IsRunning;
         var (text, kind) = StatusText(s.Status, running);
         WorkingDot.Visibility = kind == "working" ? Visibility.Visible : Visibility.Collapsed;
@@ -343,7 +356,7 @@ public sealed partial class ChatPage : Page
         OnlineDot.Visibility = kind == "online" ? Visibility.Visible : Visibility.Collapsed;
         ErrorDot.Visibility = kind == "error" ? Visibility.Visible : Visibility.Collapsed;
         OfflineDot.Visibility = kind == "offline" ? Visibility.Visible : Visibility.Collapsed;
-        StatusLineText.Text = running ? text : "未运行";
+        StatusLineText.Text = Hosting?.OpeningMessage(_sessionId) is not null ? "正在启动" : running ? text : "未运行";
         // 工作中 / 等确认的详情已经显示在输入框上方，这里不重复
         StatusLineDetail.Text = kind switch
         {
@@ -353,18 +366,21 @@ public sealed partial class ChatPage : Page
         };
         ResumeButton.Visibility = !running && Hosting is not null ? Visibility.Visible : Visibility.Collapsed;
         ModelText.Text = _stats?.Model ?? "";
-        MetaText.Text = $"{(s.Tool == SessionTool.Claude ? "Claude Code" : "agy")} · {s.Cwd}";
 
         var working = running && s.Status == SessionStatus.Working;
         var interruptSent = working && DateTimeOffset.Now < _interruptNoticeUntil;
-        WorkingInterrupt.IsEnabled = !interruptSent;
+        HeaderRing.IsActive = working;
+        HeaderRing.Visibility = HeaderInterrupt.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+        HeaderInterrupt.IsEnabled = WorkingInterrupt.IsEnabled = !interruptSent;
         WorkingInterruptText.Text = interruptSent ? "已发送打断…" : "Esc 打断";
         StopButton.IsEnabled = running;
         OutputButton.IsEnabled = running;
         UpdateSendButton();
         InputBox.PlaceholderText = running && s.Status == SessionStatus.Waiting && PendingQuestion() is not null
             ? "AI 正在等你回答上方询问：可直接点选提交，或在这里写下你的回答"
-            : "随时提问，可粘贴截图、拖入文件";
+            : working
+                ? $"发消息给 {toolName}（对方正忙，会排队，停下后送达）"
+                : $"发消息给 {toolName}，可粘贴截图、拖入文件";
     }
 
     internal static (string Text, string Kind) StatusText(string status, bool running) => running ? status switch
@@ -616,6 +632,15 @@ public sealed partial class ChatPage : Page
             _blocks = TimelineBlocks.Build(AllItems());
             _newMessage = LastMessageBlock(_blocks) is { } last && !last.SameAs(previous);
         }
+        if (fresh)
+        {
+            // 末尾有超大输出时 512KB 里可能只有一两块：自动往前补几页，免得打开就是空荡荡一屏
+            for (var i = 0; i < FirstScreenExtraPages && _blocks.Count < FirstScreenBlocks && LoadEarlierFromFile(); i++)
+            {
+            }
+            _windowStart = -1;
+            _lastInteractive = interactive;
+        }
         SyncTimeline(lines.Count > 0);
     }
 
@@ -654,6 +679,9 @@ public sealed partial class ChatPage : Page
         }
         Tick();
     }
+
+    private const int FirstScreenBlocks = 12;
+    private const int FirstScreenExtraPages = 6;
 
     // 本次读到的内容里有没有新消息（工具步骤不算）
     private bool _newMessage;
@@ -894,7 +922,7 @@ public sealed partial class ChatPage : Page
                 return new BlockView(block, Plate(card), null, interactive);
             }
             default:
-                return new BlockView(block, Plate(ToolCapsule(block)), null, false);
+                return new BlockView(block, ToolCapsule(block), null, false);
         }
     }
 
@@ -910,7 +938,10 @@ public sealed partial class ChatPage : Page
         var key = $"{block.Kind}|{item.Timestamp:O}|{item.Text.Length}|{item.Text.GetHashCode(StringComparison.Ordinal)}";
         var container = user
             ? UserBubble()
-            : new Border { Style = Ui.Style(_wallpaperOn ? "ReplyCardWallpaperStyle" : "ReplyPlainStyle") };
+            : new Border { Style = Ui.Style(_wallpaperOn ? "ReplyCardWallpaperStyle" : "ReplyCardStyle") };
+        // 回复里提到的文档芯片放在卡片内、正文下方
+        var inner = new StackPanel { Spacing = 10 };
+        container.Child = inner;
         if (body.Length == 0)
         {
             container.Visibility = Visibility.Collapsed;
@@ -924,7 +955,15 @@ public sealed partial class ChatPage : Page
         void Render()
         {
             var expanded = !fold.Folded || _expandedMessages.Contains(key);
-            container.Child = MarkdownView.Render(expanded ? body : fold.Preview, onAccent: user);
+            var text = MarkdownView.Render(expanded ? body : fold.Preview, onAccent: user);
+            if (inner.Children.Count == 0)
+            {
+                inner.Children.Add(text);
+            }
+            else
+            {
+                inner.Children[0] = text;
+            }
             if (toggle is not null)
             {
                 toggle.Content = expanded
@@ -963,7 +1002,14 @@ public sealed partial class ChatPage : Page
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chip, "阅读 " + Path.GetFileName(doc));
                 chips.Children.Add(chip);
             }
-            extras.Add(chips);
+            if (user)
+            {
+                extras.Add(chips);
+            }
+            else
+            {
+                inner.Children.Add(chips);
+            }
         }
         return Message(block, container, item, user ? HorizontalAlignment.Right : HorizontalAlignment.Left, extras);
     }
@@ -1028,73 +1074,40 @@ public sealed partial class ChatPage : Page
         // 中途失败又继续做下去的不标红（摘要里仍写「失败 N」），最后一步失败才标
         var endedFailed = block.Items[^1].ToolStatus == ToolCallStatus.Failed;
 
+        var failed = block.Items.Count(t => t.ToolStatus == ToolCallStatus.Failed);
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        header.Children.Add(StatusGlyph(anyPending ? ToolCallStatus.Pending : endedFailed ? ToolCallStatus.Failed : ToolCallStatus.Ok));
-        header.Children.Add(new TextBlock
+        header.Children.Add(anyPending ? StatusGlyph(ToolCallStatus.Pending)
+            : endedFailed ? Ui.Icon("\uE7BA", "ErrorIconStyle", 13) : Ui.Icon("\uE90F", "KindOtherIconStyle", 13));
+        header.Children.Add(new TextBlock { Text = TimelineBlocks.Summary(block.Items, withFailed: false), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
+        if (failed > 0)
         {
-            Text = $"{block.Items.Count} 个步骤 · {TimelineBlocks.Summary(block.Items)}",
-            Style = Ui.Style("SecondaryTextStyle"),
-            FontSize = 12.5,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        header.Children.Add(new TextBlock
-        {
-            Text = ToolStepText.For(block.Items[^1]).Title,
-            Style = Ui.Style("TertiaryCaptionStyle"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            TextWrapping = TextWrapping.NoWrap,
-            MaxWidth = 420,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
+            header.Children.Add(new TextBlock { Text = $"· 失败 {failed}", Style = Ui.Style("ErrorTextStyle"), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
+        }
 
-        var list = new StackPanel { Spacing = 10 };
-        foreach (var tool in block.Items)
+        var list = new StackPanel();
+        foreach (var step in ToolRow.Build(block.Items))
         {
-            var row = new Grid { ColumnSpacing = 8 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var glyph = StatusGlyph(tool.ToolStatus);
-            glyph.VerticalAlignment = VerticalAlignment.Top;
-            glyph.Margin = new Thickness(0, 3, 0, 0);
-            row.Children.Add(glyph);
-            var step = ToolStepText.For(tool);
-            var text = new StackPanel { Spacing = 2 };
-            text.Children.Add(new TextBlock { Text = step.Title, FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, IsTextSelectionEnabled = true });
-            if (step.Detail is { } detail)
+            if (list.Children.Count > 0)
             {
-                text.Children.Add(new TextBlock
-                {
-                    Text = detail,
-                    FontFamily = Ui.Mono,
-                    FontSize = 12,
-                    Style = Ui.Style("SecondaryTextStyle"),
-                    MaxLines = 2,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    IsTextSelectionEnabled = true,
-                });
+                list.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Margin = new Thickness(38, 0, 0, 0), Style = Ui.Style("PaneDividerStyle") });
             }
-            // 列表里只留两行，完整命令 / 路径悬停可看
-            ToolTipService.SetToolTip(row, new ToolTip { Content = new TextBlock { Text = tool.Detail ?? tool.Text, TextWrapping = TextWrapping.Wrap, MaxLines = 30 } });
-            Grid.SetColumn(text, 1);
-            row.Children.Add(text);
-            list.Children.Add(row);
+            list.Children.Add(StepRow(step));
         }
 
         var chevron = new FontIcon { FontSize = 10, VerticalAlignment = VerticalAlignment.Center };
         header.Children.Add(chevron);
-        var details = new Border { Style = Ui.Style("ToolCapsuleStyle"), Padding = new Thickness(14, 10, 14, 10), Child = list };
+        var details = new Border { Style = Ui.Style("ToolCapsuleStyle"), Padding = new Thickness(0, 4, 0, 4), Child = list };
         var toggle = new Button
         {
             Content = header,
-            Style = Ui.Style("SubtleButtonStyle"),
-            Padding = new Thickness(4, 4, 8, 4),
+            Style = Ui.Style("ToolPillButtonStyle"),
             HorizontalAlignment = HorizontalAlignment.Left,
         };
         void Update()
         {
             var expanded = _expandedTools.Contains(key);
             details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            chevron.Glyph = expanded ? "\uE70E" : "\uE70D";
+            chevron.Glyph = expanded ? "\uE70D" : "\uE76C";
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, $"{(expanded ? "收起" : "展开")}{block.Items.Count} 个步骤");
         }
         toggle.Click += (_, _) =>
@@ -1106,10 +1119,69 @@ public sealed partial class ChatPage : Page
             Update();
         };
         Update();
-        var panel = new StackPanel { Spacing = 4 };
+        var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(toggle);
         panel.Children.Add(details);
         return panel;
+    }
+
+    /// <summary>步骤一行：彩色图标、动词、命令或文件名（单行，悬停看全文）、右侧结果。</summary>
+    private static Grid StepRow(ToolRow step)
+    {
+        var (glyph, style) = step.Kind switch
+        {
+            ToolKind.Read => ("\uE8A5", "KindReadIconStyle"),
+            ToolKind.Command => ("\uE756", "KindCommandIconStyle"),
+            ToolKind.Write or ToolKind.Edit => ("\uE70F", "KindEditIconStyle"),
+            ToolKind.Search => ("\uE721", "KindSearchIconStyle"),
+            _ => ("\uE90F", "KindOtherIconStyle"),
+        };
+        var row = new Grid
+        {
+            ColumnSpacing = 8,
+            Padding = new Thickness(14, 7, 14, 7),
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+        };
+        foreach (var width in new[] { new GridLength(16), GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
+        {
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+        }
+        void Add(FrameworkElement element, int column)
+        {
+            element.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(element, column);
+            row.Children.Add(element);
+        }
+        Add(Ui.Icon(glyph, style, 14), 0);
+        if (step.Verb.Length > 0)
+        {
+            Add(new TextBlock { Text = step.Verb, FontSize = 12.5, Style = Ui.Style("SecondaryTextStyle") }, 1);
+        }
+        var text = new TextBlock { Text = step.Text, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        if (step.Kind == ToolKind.Command)
+        {
+            text.FontFamily = Ui.Mono;
+            text.FontSize = 12;
+        }
+        if (step.Folder is { } folder)
+        {
+            text.MaxWidth = 360;
+            Add(text, 2);
+            Add(new TextBlock { Text = folder, Style = Ui.Style("TertiaryCaptionStyle"), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap }, 3);
+        }
+        else
+        {
+            Add(text, 2);
+            Grid.SetColumnSpan(text, 2);
+        }
+        Add(step.Status switch
+        {
+            ToolCallStatus.Failed => Ui.Icon("\uE711", "ErrorIconStyle", 12),
+            ToolCallStatus.Pending => StatusGlyph(ToolCallStatus.Pending),
+            _ => Ui.Icon("\uE73E", "DoneIconStyle", 12),
+        }, 4);
+        ToolTipService.SetToolTip(row, new ToolTip { Content = new TextBlock { Text = step.Tip, TextWrapping = TextWrapping.Wrap, MaxLines = 30 } });
+        return row;
     }
 
     private static FrameworkElement StatusGlyph(ToolCallStatus status) => status switch
@@ -1430,6 +1502,7 @@ public sealed partial class ChatPage : Page
             DraftStore.Clear(_sessionId);
             NoticeBar.IsOpen = false;
             JumpToBottom();
+            InputBox.Focus(FocusState.Programmatic);
             App.MainWindow?.RefreshSidebar();
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException or InvalidDataException)

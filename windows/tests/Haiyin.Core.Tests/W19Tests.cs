@@ -106,14 +106,44 @@ public class W19Tests
     }
 
     [Theory]
-    [InlineData("Read", @"D:\a\b.cs", null, "读取 b.cs", null)]
-    [InlineData("Bash", "ls -la", "列出文件", "列出文件", "ls -la")]
-    [InlineData("Bash", "ls -la", null, "执行命令", "ls -la")]
-    [InlineData("Grep", "foo", null, "搜索 foo", null)]
-    [InlineData("Custom", null, null, "Custom：x", null)]
-    public void StepTextDoesNotRepeatItself(string tool, string? target, string? note, string title, string? detail)
+    [InlineData("Read", @"D:\a\b.cs", null, "读取", "b.cs", @"D:\a\")]
+    [InlineData("Bash", "ls -la\nls", "列出文件", "运行", "$ ls -la ls", null)]
+    [InlineData("Grep", "foo", null, "搜索", "foo", null)]
+    [InlineData("Custom", null, null, "", "Custom：x", null)]
+    public void StepRowShowsVerbAndTarget(string tool, string? target, string? note, string verb, string text, string? folder)
     {
-        var item = new TranscriptItem { Kind = TranscriptItemKind.Tool, Text = tool + "：x", ToolName = tool, Target = target, Note = note };
-        Assert.Equal(new ToolStepText(title, detail), ToolStepText.For(item));
+        var row = ToolRow.For(new TranscriptItem { Kind = TranscriptItemKind.Tool, Text = tool + "：x", ToolName = tool, Target = target, Note = note });
+        Assert.Equal((verb, text, folder), (row.Verb, row.Text, row.Folder));
+        Assert.Contains(note ?? "", row.Tip, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AgyReadFilePathIsShown()
+    {
+        using var args = System.Text.Json.JsonDocument.Parse("""{"EndLine":30,"Path":"D:\\a\\TODO.md","StartLine":1}""");
+        Assert.Equal(@"D:\a\TODO.md", Haiyin.Core.Hooks.ToolSummary.Target(args.RootElement));
+        Assert.Equal(@"read_file：D:\a\TODO.md", Haiyin.Core.Hooks.ToolSummary.Summarize("read_file", args.RootElement));
+    }
+
+    [Fact]
+    public void ConsecutiveFinishedReadsMergeIntoOneRow()
+    {
+        static TranscriptItem Read(string path, ToolCallStatus status = ToolCallStatus.Ok) =>
+            new() { Kind = TranscriptItemKind.Tool, Text = "x", ToolName = "Read", Target = path, ToolStatus = status };
+        var rows = ToolRow.Build([Read("/a/1.cs"), Read("/a/2.cs"), Read("/a/3.cs", ToolCallStatus.Failed), Read("/a/4.cs")]);
+        Assert.Equal(["读取 2 个文件", "读取", "读取"], rows.Select(r => r.Verb));
+        Assert.Equal("1.cs、2.cs", rows[0].Text);
+        Assert.Equal(ToolCallStatus.Failed, rows[1].Status);
+    }
+
+    [Theory]
+    [InlineData("Starting language server process with pid 123\nExperiments refreshed after login", true)]
+    [InlineData("Starting language server process with pid 1234\nExperiments refreshed after login", false)]
+    [InlineData("Starting language server process with pid 123\nSigning in", false)]
+    public void AgyIsReadyOnlyAfterLoginInItsOwnLog(string log, bool ready)
+    {
+        using var dir = new TempDir();
+        File.WriteAllText(Path.Combine(dir.Path, "cli-1.log"), log);
+        Assert.Equal(ready, Haiyin.Core.Hosting.AgyStartupLog.IsReady(dir.Path, 123, DateTime.UtcNow));
     }
 }

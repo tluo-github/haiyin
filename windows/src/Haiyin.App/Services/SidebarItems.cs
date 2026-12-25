@@ -14,6 +14,7 @@ public sealed class SidebarGroupItem
         Key = view.Key;
         Title = group.Title;
         Path = group.Workspace?.Path;
+        Note = group.Workspace?.Note?.ReplaceLineEndings(" ").Trim() ?? "";
         HasWorkspace = group.Workspace is not null;
         // 状态胶囊：出错 > 等回复 > 在线，只显一个
         (ErrorPill, WaitingPill, OnlinePill) = group switch
@@ -42,6 +43,7 @@ public sealed class SidebarGroupItem
     public string Key { get; }
     public string Title { get; }
     public string? Path { get; }
+    public string Note { get; }
     public bool HasWorkspace { get; }
     public string ToolTip { get; }
     public Visibility OnlinePill { get; }
@@ -90,7 +92,12 @@ public sealed class SidebarSessionItem
         WaitingDot = Show(session.Status == SessionStatus.Waiting);
         ErrorDot = Show(session.Status == SessionStatus.Error);
         ReadyDot = Show(session.Status is SessionStatus.Done or SessionStatus.Idle);
-        IsWorking = session.Status == SessionStatus.Working;
+        // 选中的行只用中性灰底，状态看右侧圆点
+        WorkingRow = Show(session.Status == SessionStatus.Working && !selected);
+        WaitingRow = Show(session.Status == SessionStatus.Waiting && !selected);
+        ClaudeTile = Show(session.Tool == SessionTool.Claude);
+        AgyTile = Show(session.Tool != SessionTool.Claude);
+        TitleWeight = session.IsOnline ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
         SelectedVisibility = Show(selected);
     }
 
@@ -100,7 +107,11 @@ public sealed class SidebarSessionItem
     public string ToolLabel { get; }
     public string ToolTip { get; }
     public bool IsOnline { get; }
-    public bool IsWorking { get; }
+    public Visibility WorkingRow { get; }
+    public Visibility WaitingRow { get; }
+    public Visibility ClaudeTile { get; }
+    public Visibility AgyTile { get; }
+    public Windows.UI.Text.FontWeight TitleWeight { get; }
     public Visibility WorkingDot { get; }
     public Visibility WaitingDot { get; }
     public Visibility ErrorDot { get; }

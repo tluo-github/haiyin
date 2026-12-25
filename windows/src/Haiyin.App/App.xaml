@@ -12,30 +12,76 @@
             <!-- 对话区背景图（W14）：遮罩与卡片底板按浅色 / 暗夜各一套，不做模糊以免拖慢滚动 -->
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#EBFFFFFF" />
-                    <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#FFF3F7FE" />
-                    <SolidColorBrush x:Key="SidebarSelectedBrush" Color="#FFDBE8FD" />
+                    <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FFF6F6F8" />
+                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#FFF7F7F9" />
+                    <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="SidebarSelectedBrush" Color="#13000000" />
+                    <SolidColorBrush x:Key="SubtleFillBrush" Color="#0C000000" />
+                    <SolidColorBrush x:Key="HairlineBrush" Color="#13000000" />
                     <SolidColorBrush x:Key="ComposerBackgroundBrush" Color="#FFFFFFFF" />
                     <SolidColorBrush x:Key="ComposerStrokeBrush" Color="#24000000" />
                     <SolidColorBrush x:Key="ComposerFocusStrokeBrush" Color="#52000000" />
-                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FFEAF1FD" />
+                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FFE8EDF5" />
                     <SolidColorBrush x:Key="ComposerActionBrush" Color="#FF1B1B1B" />
                     <SolidColorBrush x:Key="ComposerOnActionBrush" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="InlineCodeTextBrush" Color="#FF0B618E" />
+                    <SolidColorBrush x:Key="InlineCodeBackgroundBrush" Color="#FFE7F4FB" />
+                    <SolidColorBrush x:Key="StateWorkingBrush" Color="#FFF08A24" />
+                    <SolidColorBrush x:Key="StateWorkingTintBrush" Color="#16F08A24" />
+                    <SolidColorBrush x:Key="StateWaitingBrush" Color="#FF0A76F5" />
+                    <SolidColorBrush x:Key="StateWaitingTintBrush" Color="#160A76F5" />
+                    <SolidColorBrush x:Key="StateDoneBrush" Color="#FF1D9A5B" />
+                    <SolidColorBrush x:Key="StateDoneTintBrush" Color="#1A30B050" />
+                    <SolidColorBrush x:Key="StateDoneStrokeBrush" Color="#3830B050" />
+                    <SolidColorBrush x:Key="StateErrorBrush" Color="#FFDC2626" />
+                    <SolidColorBrush x:Key="StateIdleBrush" Color="#FFB4B4BC" />
+                    <SolidColorBrush x:Key="ToolClaudeBrush" Color="#FFB26242" />
+                    <SolidColorBrush x:Key="ToolClaudeTintBrush" Color="#22B26242" />
+                    <SolidColorBrush x:Key="ToolAgyBrush" Color="#FF6062D6" />
+                    <SolidColorBrush x:Key="ToolAgyTintBrush" Color="#226062D6" />
+                    <SolidColorBrush x:Key="KindReadBrush" Color="#FF2F6FB5" />
+                    <SolidColorBrush x:Key="KindCommandBrush" Color="#FFC2571A" />
+                    <SolidColorBrush x:Key="KindEditBrush" Color="#FF1D9A5B" />
+                    <SolidColorBrush x:Key="KindSearchBrush" Color="#FF7E22CE" />
+                    <SolidColorBrush x:Key="KindOtherBrush" Color="#FF767680" />
+                    <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#EBFFFFFF" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FF0F0F0F" />
-                    <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#E6262626" />
-                    <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FF1B1E25" />
-                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#FF14171D" />
-                    <SolidColorBrush x:Key="SidebarSelectedBrush" Color="#FF25354D" />
-                    <SolidColorBrush x:Key="ComposerBackgroundBrush" Color="#FF262A33" />
-                    <SolidColorBrush x:Key="ComposerStrokeBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FF161619" />
+                    <SolidColorBrush x:Key="WindowChromeBrush" Color="#FF18181B" />
+                    <SolidColorBrush x:Key="SurfaceBrush" Color="#FF1F1F23" />
+                    <SolidColorBrush x:Key="SidebarSelectedBrush" Color="#1CFFFFFF" />
+                    <SolidColorBrush x:Key="SubtleFillBrush" Color="#12FFFFFF" />
+                    <SolidColorBrush x:Key="HairlineBrush" Color="#17FFFFFF" />
+                    <SolidColorBrush x:Key="ComposerBackgroundBrush" Color="#FF26262B" />
+                    <SolidColorBrush x:Key="ComposerStrokeBrush" Color="#29FFFFFF" />
                     <SolidColorBrush x:Key="ComposerFocusStrokeBrush" Color="#52FFFFFF" />
-                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FF2B3547" />
+                    <SolidColorBrush x:Key="UserBubbleBrush" Color="#FF2C3340" />
                     <SolidColorBrush x:Key="ComposerActionBrush" Color="#FFF3F3F3" />
                     <SolidColorBrush x:Key="ComposerOnActionBrush" Color="#FF1B1B1B" />
+                    <SolidColorBrush x:Key="InlineCodeTextBrush" Color="#FF84D1F2" />
+                    <SolidColorBrush x:Key="InlineCodeBackgroundBrush" Color="#FF203543" />
+                    <SolidColorBrush x:Key="StateWorkingBrush" Color="#FFFFA047" />
+                    <SolidColorBrush x:Key="StateWorkingTintBrush" Color="#24FFA047" />
+                    <SolidColorBrush x:Key="StateWaitingBrush" Color="#FF449EFF" />
+                    <SolidColorBrush x:Key="StateWaitingTintBrush" Color="#24449EFF" />
+                    <SolidColorBrush x:Key="StateDoneBrush" Color="#FF42C982" />
+                    <SolidColorBrush x:Key="StateDoneTintBrush" Color="#2442C982" />
+                    <SolidColorBrush x:Key="StateDoneStrokeBrush" Color="#3842C982" />
+                    <SolidColorBrush x:Key="StateErrorBrush" Color="#FFF87171" />
+                    <SolidColorBrush x:Key="StateIdleBrush" Color="#FF6A6A74" />
+                    <SolidColorBrush x:Key="ToolClaudeBrush" Color="#FFE29676" />
+                    <SolidColorBrush x:Key="ToolClaudeTintBrush" Color="#30E29676" />
+                    <SolidColorBrush x:Key="ToolAgyBrush" Color="#FF9EA2FA" />
+                    <SolidColorBrush x:Key="ToolAgyTintBrush" Color="#309EA2FA" />
+                    <SolidColorBrush x:Key="KindReadBrush" Color="#FF79B8FF" />
+                    <SolidColorBrush x:Key="KindCommandBrush" Color="#FFF0A36B" />
+                    <SolidColorBrush x:Key="KindEditBrush" Color="#FF42C982" />
+                    <SolidColorBrush x:Key="KindSearchBrush" Color="#FFC084FC" />
+                    <SolidColorBrush x:Key="KindOtherBrush" Color="#FF9898A2" />
+                    <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FF0F0F0F" />
+                    <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#E6262626" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
@@ -54,25 +100,25 @@
 
             <!-- 「X 在线」胶囊：统一绿色（与 Mac 端 T215 一致），颜色全部走主题资源 -->
             <Style x:Key="OnlinePillBorderStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource SystemFillColorSuccessBackgroundBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorSuccessBrush}" />
-                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Background" Value="{ThemeResource StateDoneTintBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource StateDoneStrokeBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="CornerRadius" Value="9" />
-                <Setter Property="Padding" Value="7,0,7,1" />
+                <Setter Property="Padding" Value="8,1,8,2" />
                 <Setter Property="VerticalAlignment" Value="Center" />
             </Style>
             <Style x:Key="OnlinePillTextStyle" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="11" />
-                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource StateDoneBrush}" />
             </Style>
 
             <!-- 「等回复」琥珀胶囊、「出错」红色胶囊（W07 左栏状态汇总与工作区标题） -->
             <Style x:Key="WaitingPillBorderStyle" TargetType="Border" BasedOn="{StaticResource OnlinePillBorderStyle}">
-                <Setter Property="Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource SystemFillColorCautionBrush}" />
+                <Setter Property="Background" Value="{ThemeResource StateWaitingTintBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource StateWaitingTintBrush}" />
             </Style>
             <Style x:Key="WaitingPillTextStyle" TargetType="TextBlock" BasedOn="{StaticResource OnlinePillTextStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource StateWaitingBrush}" />
             </Style>
             <Style x:Key="ErrorPillBorderStyle" TargetType="Border" BasedOn="{StaticResource OnlinePillBorderStyle}">
                 <Setter Property="Background" Value="{ThemeResource SystemFillColorCriticalBackgroundBrush}" />
@@ -97,10 +143,10 @@
 
             <!-- 工作区管理页卡片（W08） -->
             <Style x:Key="WorkspaceCardStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="CornerRadius" Value="12" />
                 <Setter Property="Padding" Value="14,12" />
             </Style>
             <Style x:Key="WorkspaceCardHighlightStyle" TargetType="Border" BasedOn="{StaticResource WorkspaceCardStyle}">
@@ -115,8 +161,10 @@
             <FontFamily x:Key="MonoFontFamily">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
             <Style x:Key="UserBubbleStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource UserBubbleBrush}" />
-                <Setter Property="CornerRadius" Value="18" />
-                <Setter Property="Padding" Value="16,9" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="Padding" Value="14,9" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
             </Style>
             <Style x:Key="UserBubbleTextStyle" TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
@@ -127,17 +175,13 @@
             <Style x:Key="UserBubbleRichTextStyle" TargetType="RichTextBlock">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
             </Style>
-            <!-- 回复正文直接落在页面上，不套卡片；有背景图时才用 ReplyCardWallpaperStyle -->
-            <Style x:Key="ReplyPlainStyle" TargetType="Border">
-                <Setter Property="Padding" Value="4,2" />
-            </Style>
             <!-- 输入卡片：输入框、附件、状态、模型与发送键都在里面 -->
             <Style x:Key="ComposerCardStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource ComposerBackgroundBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource ComposerStrokeBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="20" />
-                <Setter Property="Padding" Value="8,8,8,8" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="Padding" Value="8,6,8,6" />
             </Style>
             <Style x:Key="ComposerCardFocusedStyle" TargetType="Border" BasedOn="{StaticResource ComposerCardStyle}">
                 <Setter Property="BorderBrush" Value="{ThemeResource ComposerFocusStrokeBrush}" />
@@ -181,10 +225,10 @@
                 </Setter>
             </Style>
             <Style x:Key="ReplyCardStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="4,12,12,12" />
+                <Setter Property="CornerRadius" Value="12" />
                 <Setter Property="Padding" Value="16,12" />
             </Style>
             <Style x:Key="MdCodeBorderStyle" TargetType="Border">
@@ -243,10 +287,10 @@
                 <Setter Property="FontSize" Value="14" />
             </Style>
             <Style x:Key="ToolCapsuleStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="CornerRadius" Value="12" />
             </Style>
             <Style x:Key="QuestionCardStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
@@ -303,8 +347,83 @@
             </Style>
 
             <!-- 有背景图时的半透明底板：回复卡片、工具胶囊、询问卡片、时间与复制、输入区 -->
+            <!-- 会话页顶栏：白底 + 底部细线 -->
+            <Style x:Key="HeaderBarStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
+                <Setter Property="BorderThickness" Value="0,0,0,1" />
+            </Style>
+            <Style x:Key="IconTileStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SubtleFillBrush}" />
+                <Setter Property="CornerRadius" Value="9" />
+            </Style>
+            <!-- 大卡片里的一行 -->
+            <Style x:Key="ListRowStyle" TargetType="Border">
+                <Setter Property="Padding" Value="16,12,14,12" />
+            </Style>
+            <Style x:Key="ListRowHighlightStyle" TargetType="Border" BasedOn="{StaticResource ListRowStyle}">
+                <Setter Property="Background" Value="{ThemeResource StateWaitingTintBrush}" />
+                <Setter Property="CornerRadius" Value="12" />
+            </Style>
+            <Style x:Key="CardTileButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
+                <Setter Property="CornerRadius" Value="12" />
+            </Style>
+            <!-- 白底小按钮：顶栏「打断」「在终端打开」、工作区行的操作 -->
+            <Style x:Key="ChipButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource ComposerStrokeBrush}" />
+                <Setter Property="CornerRadius" Value="7" />
+                <Setter Property="Padding" Value="10,4,10,5" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="MinHeight" Value="28" />
+            </Style>
+            <!-- 工具步骤摘要胶囊 -->
+            <Style x:Key="ToolPillButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
+                <Setter Property="CornerRadius" Value="15" />
+                <Setter Property="Padding" Value="12,5,12,6" />
+                <Setter Property="MinHeight" Value="0" />
+            </Style>
+            <!-- 最左图标栏 -->
+            <Style x:Key="RailButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Width" Value="42" />
+                <Setter Property="Height" Value="42" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="RailButtonSelectedStyle" TargetType="Button" BasedOn="{StaticResource RailButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource SidebarSelectedBrush}" />
+            </Style>
+            <Style x:Key="ErrorTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource StateErrorBrush}" />
+            </Style>
+            <Style x:Key="KindReadIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource KindReadBrush}" />
+            </Style>
+            <Style x:Key="KindCommandIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource KindCommandBrush}" />
+            </Style>
+            <Style x:Key="KindEditIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource KindEditBrush}" />
+            </Style>
+            <Style x:Key="KindSearchIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource KindSearchBrush}" />
+            </Style>
+            <Style x:Key="KindOtherIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource KindOtherBrush}" />
+            </Style>
+            <Style x:Key="DoneIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource StateDoneBrush}" />
+            </Style>
+            <Style x:Key="ErrorIconStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource StateErrorBrush}" />
+            </Style>
             <Style x:Key="PaneDividerStyle" TargetType="Rectangle">
-                <Setter Property="Fill" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Setter Property="Fill" Value="{ThemeResource HairlineBrush}" />
             </Style>
             <Style x:Key="WallpaperPlateStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource WallpaperPlateBrush}" />

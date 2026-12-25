@@ -20,6 +20,9 @@ public sealed partial class SkillsPage : Page
         Loaded += (_, _) => Reload();
     }
 
+    /// <summary>内容列居中，最宽 1130。</summary>
+    private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e) => PageColumn.Width = Math.Min(1130, e.NewSize.Width);
+
     private void Reload()
     {
         _localCards = App.Services.LoadLocalCards();
@@ -56,8 +59,14 @@ public sealed partial class SkillsPage : Page
         SkillsList.Children.Clear();
         foreach (var skill in _skills.Where(s => Matches(s.Record.Name, s.Record.Id, s.Record.Description)))
         {
+            if (SkillsList.Children.Count > 0)
+            {
+                SkillsList.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Margin = new Thickness(66, 0, 0, 0), Style = Ui.Style("PaneDividerStyle") });
+            }
             SkillsList.Children.Add(SkillRow(skill));
         }
+        SkillsCard.Visibility = SkillsList.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SkillsHeader.Text = _skills.Count == 0 ? "已登记技能" : $"已登记技能 · {_skills.Count} 个";
         SkillsEmpty.Visibility = _skills.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -65,8 +74,8 @@ public sealed partial class SkillsPage : Page
     {
         var content = new StackPanel { Spacing = 6 };
         var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        head.Children.Add(Ui.Icon(card.Icon is { Length: 1 } glyph ? glyph : "\uE945", size: 16));
-        var name = new TextBlock { Text = card.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        head.Children.Add(Ui.IconTile(Ui.Icon(card.Icon is { Length: 1 } glyph ? glyph : "\uE945", CardIconStyle(card.Name), 15), 28));
+        var name = new TextBlock { Text = card.Name, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         head.Children.Add(name);
         content.Children.Add(head);
         content.Children.Add(new TextBlock
@@ -86,6 +95,7 @@ public sealed partial class SkillsPage : Page
             VerticalContentAlignment = VerticalAlignment.Top,
             Padding = new Thickness(14, 12, 14, 12),
             Margin = new Thickness(0, 0, 10, 10),
+            Style = Ui.Style("CardTileButtonStyle"),
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "卡片 " + card.Name);
         ToolTipService.SetToolTip(button, card.Summary ?? card.Name);
@@ -93,9 +103,17 @@ public sealed partial class SkillsPage : Page
         return button;
     }
 
+    /// <summary>同名卡片固定一种图标色。</summary>
+    private static string CardIconStyle(string name)
+    {
+        string[] styles = ["KindReadIconStyle", "KindCommandIconStyle", "KindEditIconStyle", "KindSearchIconStyle"];
+        return styles[name.Sum(c => c) % styles.Length];
+    }
+
     private Border SkillRow(SkillEntry skill)
     {
-        var grid = new Grid { ColumnSpacing = 12 };
+        var grid = new Grid { ColumnSpacing = 14 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -135,28 +153,29 @@ public sealed partial class SkillsPage : Page
             links.Children.Add(chip);
         }
         info.Children.Add(links);
+        grid.Children.Add(Ui.IconTile(Ui.Icon("\uEA86", CardIconStyle(skill.Record.Name), 17)));
+        Grid.SetColumn(info, 1);
         grid.Children.Add(info);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var start = new Button { Content = "用它开对话", Style = Ui.Style("AccentButtonStyle"), IsEnabled = skill.SourceExists };
+        var start = new Button { Content = "开会话", Style = Ui.Style("ChipButtonStyle"), IsEnabled = skill.SourceExists };
         start.Click += async (_, _) => await LaunchAsync(CardLoader.FromSkill(skill));
         actions.Children.Add(start);
         if (skill.SourceExists && skill.Links.Any(l => l.State == SkillLinkState.Missing))
         {
-            var relink = new Button { Content = "补建链接" };
+            var relink = new Button { Content = "补建链接", Style = Ui.Style("ChipButtonStyle") };
             relink.Click += (_, _) => Run(() => App.Services.Skills!.Link(skill.Record.Id), "已补建链接。");
             actions.Children.Add(relink);
         }
-        var remove = new Button { Content = "移除" };
+        var remove = new Button { Content = "移除", Style = Ui.Style("ChipButtonStyle") };
         remove.Click += async (_, _) => await RemoveAsync(skill);
         actions.Children.Add(remove);
-        Grid.SetColumn(actions, 1);
+        Grid.SetColumn(actions, 2);
         grid.Children.Add(actions);
 
         return new Border
         {
-            Style = Ui.Style("ReplyCardStyle"),
-            CornerRadius = new CornerRadius(8),
+            Style = Ui.Style("ListRowStyle"),
             Child = grid,
         };
     }

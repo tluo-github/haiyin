@@ -5,8 +5,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="14" Padding="32,24,56,32" MaxWidth="1000" HorizontalAlignment="Left">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" SizeChanged="OnScrollerSizeChanged">
+        <StackPanel x:Name="PageColumn" Spacing="14" Padding="32,24,32,32" HorizontalAlignment="Center">
             <Grid ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -14,7 +14,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="4">
-                    <TextBlock Text="技能与卡片" Style="{StaticResource TitleTextBlockStyle}" />
+                    <TextBlock Text="技能与卡片" FontSize="17" FontWeight="SemiBold" />
                     <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                Text="点卡片，放入文件、说一句话，就在海印里开始处理；导入的技能会自动分发给本机的 Claude Code 和 agy。" />
                 </StackPanel>
@@ -32,10 +32,16 @@
                 </Button>
             </Grid>
 
-            <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索卡片或技能" QueryIcon="Find" MaxWidth="420"
+            <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索卡片或技能" QueryIcon="Find" Width="320"
                             HorizontalAlignment="Left" TextChanged="OnSearchChanged" />
 
             <InfoBar x:Name="NoticeBar" IsClosable="True" />
+
+            <TextBlock x:Name="SkillsHeader" Text="已登记技能" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
+            <TextBlock x:Name="SkillsEmpty" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                       Text="还没有技能。点右上角「导入技能文件夹」，选一个含 SKILL.md 的文件夹即可。" />
+            <Border x:Name="SkillsCard" Style="{StaticResource WorkspaceCardStyle}" Padding="0"><StackPanel x:Name="SkillsList" /></Border>
 
             <TextBlock Text="常用卡片" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
             <VariableSizedWrapGrid x:Name="BuiltinCards" Orientation="Horizontal" ItemWidth="236" ItemHeight="112" />
@@ -44,12 +50,6 @@
             <TextBlock x:Name="LocalCardsEmpty" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
             <VariableSizedWrapGrid x:Name="LocalCards" Orientation="Horizontal" ItemWidth="236" ItemHeight="112" />
-
-            <TextBlock Text="已登记技能" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
-            <TextBlock x:Name="SkillsEmpty" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
-                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                       Text="还没有技能。点右上角「导入技能文件夹」，选一个含 SKILL.md 的文件夹即可。" />
-            <StackPanel x:Name="SkillsList" Spacing="8" />
         </StackPanel>
     </ScrollViewer>
 </Page>

@@ -17,6 +17,9 @@ public sealed partial class WeChatPage : Page
         InitializeComponent();
     }
 
+    /// <summary>内容列居中，最宽 1130。</summary>
+    private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e) => PageColumn.Width = Math.Min(1130, e.NewSize.Width);
+
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
@@ -83,6 +86,7 @@ public sealed partial class WeChatPage : Page
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(14, 10, 14, 10),
+            Style = Ui.Style("CardTileButtonStyle"),
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "微信流聊天 " + folder.Chat);
         button.Click += async (_, _) => await OpenAsync(folder.Chat, folder, null);
