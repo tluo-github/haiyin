@@ -434,10 +434,10 @@ public sealed partial class ChatPage : Page
         if (activity != _activity)
         {
             _activity = activity;
-            WorkingLabel.Text = activity.ToolLabel;
-            ToolTipService.SetToolTip(WorkingLabel, activity.ToolLabel);
-            WorkingCommand.Text = activity.Command ?? "";
-            ToolTipService.SetToolTip(WorkingCommand, activity.Command);
+            WorkingLabel.Text = WorkingActivityExtractor.OneLine(activity.ToolLabel);
+            ToolTipService.SetToolTip(WorkingLabel, WorkingActivityExtractor.Tip(activity.ToolLabel));
+            WorkingCommand.Text = WorkingActivityExtractor.OneLine(activity.Command);
+            ToolTipService.SetToolTip(WorkingCommand, WorkingActivityExtractor.Tip(activity.Command));
             WorkingCommand.Visibility = activity.Command is null ? Visibility.Collapsed : Visibility.Visible;
             RenderElapsed();
         }

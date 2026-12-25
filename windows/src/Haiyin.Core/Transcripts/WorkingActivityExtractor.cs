@@ -69,6 +69,26 @@ public static class WorkingActivityExtractor
         };
     }
 
+    /// <summary>条里只占一行：换行并成空格，过长截断（完整内容在悬停提示里）。</summary>
+    public static string OneLine(string? text, int max = 300)
+    {
+        var flat = string.Join(' ', (text ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return flat.Length <= max ? flat : string.Concat(flat.AsSpan(0, max), "…");
+    }
+
+    /// <summary>悬停提示：保留换行，过长截断，免得提示框铺满屏幕。</summary>
+    public static string? Tip(string? text, int maxLines = 20, int maxChars = 1500)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+        var lines = text.ReplaceLineEndings("\n").Split('\n');
+        var tip = string.Join('\n', lines.Take(maxLines));
+        var cut = lines.Length > maxLines || tip.Length > maxChars;
+        return (tip.Length > maxChars ? tip[..maxChars] : tip) + (cut ? "\n…" : "");
+    }
+
     /// <summary>工作目录下的路径显示成相对路径；用户目录下的用 ~ 缩写；其余原样。</summary>
     public static string ShortPath(string path, string? cwd, string? home = null)
     {

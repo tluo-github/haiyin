@@ -150,7 +150,7 @@ public sealed class HostedSessionManager : IDisposable
         if (hosted is not null && !hosted.Pty.HasExited)
         {
             ClearRestoredPrompt(hosted);
-            hosted.Pty.SendPaste(text);
+            PromptInput.Send(text, hosted.Pty.Write, Thread.Sleep);
             if (string.IsNullOrWhiteSpace(hosted.Session.Title))
             {
                 hosted.Session = _sessions.Upsert(hosted.Session with { Title = TitleFrom(text) });
@@ -529,7 +529,11 @@ public sealed class HostedSessionManager : IDisposable
             // 就绪后输入框还要一点时间渲染；一直没等到就绪信号时多等一会儿。
             await Task.Delay(ready ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             var sentEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;
-            hosted.Pty.SendPaste(text);
+            PromptInput.Send(text, hosted.Pty.Write, Thread.Sleep);
+            if (!PromptInput.ShouldConfirmSubmit(text))
+            {
+                return;
+            }
             var submitted = await WaitForHookAsync(hosted, sentEpoch - 0.5,
                 r => r.Event is "UserPromptSubmit" or "PreInvocation" or "PreToolUse" or "Stop", TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             if (!submitted && !hosted.Pty.HasExited)

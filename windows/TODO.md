@@ -58,4 +58,4 @@
 
 | 编号 | 内容 | 依赖 | 状态 | 规格 |
 |---|---|---|---|---|
-| W19 | Claude 步骤工具安全启用（实测 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`，禁用破坏性 `--tools`）+ 斜杠命令（`/clear`）投递核对与回归 | W18 | 待办 | `tasks/W19.md` |
+| W19 | Claude 步骤工具安全启用（实测 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`，禁用破坏性 `--tools`）+ 斜杠命令（`/clear`）投递核对与回归 | W18 | 已完成 | `tasks/W19.md` |

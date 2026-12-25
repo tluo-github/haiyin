@@ -114,7 +114,9 @@ public sealed partial class TranscriptParser(SessionTool tool)
                 return;
         }
         if (!o.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object ||
-            IsTrue(o, "isMeta") || IsTrue(o, "isSidechain"))
+            IsTrue(o, "isMeta") || IsTrue(o, "isSidechain") ||
+            // /compact 或自动压缩后写给 AI 的摘要，不是用户说的话
+            IsTrue(o, "isCompactSummary"))
         {
             return;
         }

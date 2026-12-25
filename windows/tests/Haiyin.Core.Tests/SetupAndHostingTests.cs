@@ -165,6 +165,8 @@ public class LaunchPlannerTests
         Assert.Equal(["--permission-mode", "auto", "--session-id", id], plan.Arguments);
         Assert.Equal("pane-1", plan.Environment[HookStore.PaneIdEnvironmentVariable]);
         Assert.Equal("1", plan.Environment["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"]);
+        Assert.Equal("1", plan.Environment["CLAUDE_CODE_ENABLE_TODO_TOOLS"]);
+        Assert.DoesNotContain("--tools", plan.Arguments);
         Assert.Equal(["--permission-mode", "auto", "--resume", id], LaunchPlanner.Claude("c", "p", id, resume: true, null).Arguments);
         Assert.Throws<ArgumentException>(() => LaunchPlanner.Claude("c", "p", "not-a-uuid & calc", false, null));
     }

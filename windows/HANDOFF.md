@@ -140,7 +140,7 @@
 - 本机每日 Token 索引还在跑，只存本机库、目前没有界面用它。旧库里的同步游标仍会在导出备份时清掉。
 - 上层 `docs/windows-plan.md`、`docs/zongchi-ai-gateway.md` 没动，请 Mac 大脑按此决定更新。
 
-### W19 对话页改版与排队消息（2026-12-25，站长参照 Antigravity 提）
+### W19a 对话页改版与排队消息（2026-12-25，站长参照 Antigravity 提）
 - **输入区**：附件、输入框、「+」、状态、模型、圆键收进一张圆角卡片。圆键平时是发送，AI 工作且没有待发内容时变打断；刚发完 1 秒内不算打断，防双击误触。顶栏「打断」按钮与状态胶囊去掉（状态在输入卡片里），其余操作改成纯图标。
 - **会话内**：回复不套卡片（有背景图时仍用半透明卡片）；用户气泡改中性色；用户消息末尾的附件清单由 `Attachments.SplitMessage` 拆成缩略图 / 文件标签；步骤文字走 `ToolStepText`，标题与命令不重复，完整内容悬停看；一组步骤只有最后一步失败才标红。
 - **排队消息**：Claude 把工作中收到的消息写成 `queue-operation`（enqueue / remove 带正文，dequeue 不带，取队首），被读到时写 `attachment.type=queued_command`，都没有 `message` 字段，以前整条被跳过。现在排队时显示在末尾，读到后进时间线，不算新一轮。
@@ -159,4 +159,13 @@
 - **托盘图标大小（站长提）**：`haiyin-tray.ico` 裁掉透明边、底板铺满画布，与圆通同大；托盘与窗口（任务栏）图标用它，exe / 桌面快捷方式仍是 `haiyin.ico`。
 - **阅读列宽度（站长提）**：`ReadingWidth`，960 以内占满，更宽时占 72%、最宽 1600，气泡与输入区同步。
 - **没核实**：agy 排队消息的格式；修好之前建的 agy 会话没有会话 id，历史补不回来。
+
+### W19 Claude 步骤工具与斜杠命令投递（2026-12-25，Mac 端派工）
+（界面精修那条原来也叫 W19，撞号后改记 W19a，旧提交说明里仍是 W19。）
+
+- **步骤工具实测成立**：Windows 11 + Claude Code 2.1.358，`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` 时 `init.tools` 共 32 个，不开时 28 个；默认的一个不少（含 `Bash / Read / Edit / Write`），只多 `TaskCreate / TaskGet / TaskList / TaskUpdate`。已在 `LaunchPlanner.Claude` 的进程环境里注入，不写用户的 settings.json，也不传 `--tools`（单测有断言）。真机会话里读文件、跑命令正常，步骤条与右栏步骤列表都显示了。
+- **斜杠命令**：`Hosting/PromptInput` 按 Mac 端 `DeliveryProbe` 的规则识别单行斜杠命令，直接打字、等 200ms、单独回车；不走括号粘贴，作为首条消息时也不等提交 hook、不补回车。`/clear`、`/new`、`/compact` 有单测。
+- **真机**：Claude `/clear` 约 1 秒换到新会话、界面清空，再发消息正常；`/compact` 正常。agy `/clear` 不报错，但要到下一条消息才建新会话，这之前界面仍显示旧内容（与 Mac T230 的结论一致）。
+- **顺带修**：压缩摘要（`isCompactSummary`）不再显示成用户消息；「正在执行」条遇到多行命令会整段铺开、盖住对话（站长提），现固定一行，悬停看前 20 行。
+- **没核实**：`/new` 只有单测，没真机发；会话正忙时发斜杠命令没测。
 

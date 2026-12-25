@@ -26,6 +26,8 @@ public static class LaunchPlanner
             [HookStore.PaneIdEnvironmentVariable] = paneId,
             // 不让 Claude 改写终端标题。
             ["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1",
+            // 追加 TaskCreate / TaskUpdate 等步骤工具，海印据此显示步骤条。不能改用 --tools：那是白名单，会清空 Bash / Read / Edit 等内置工具。
+            ["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = "1",
         };
         if (gitBashPath is not null && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLAUDE_CODE_GIT_BASH_PATH")))
         {
