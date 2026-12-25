@@ -26,17 +26,31 @@ struct ChatView: View {
   @State private var viewportHeight: CGFloat = 0
   @State private var containerWidth: CGFloat = 0
   @State private var scrollPin = ChatScrollPinState()
+  @State private var timelineWindow = ChatTimelineWindow()
   @State private var atTop = false
   @State private var settleTask: Task<Void, Never>?
+  @State private var bottomScrollTask: Task<Void, Never>?
   var onPreview: ((PreviewTarget) -> Void)? = nil
 
   /// T176：已回车、真实消息还没进会话文件的待送达消息
   private var pendingSends: [PendingSend] { PendingSendStore.shared.list(row.id) }
 
+  private var visibleRange: Range<Int> {
+    timelineWindow.sliceRange(totalCount: items.count)
+  }
+
+  private var visibleItems: ArraySlice<TimelineItem> {
+    items[visibleRange]
+  }
+
+  private var hasMoreEarlier: Bool {
+    hasEarlier || timelineWindow.hasHiddenLocalEarlier(totalCount: items.count)
+  }
+
   // 首批不足一屏时没有滚动空间，等首次置底稳定后再补到可以滚动或已经到头。
   private var earlierRequest: Int? {
-    guard scrollPin.initialSettled, atTop, hasEarlier, !loading else { return nil }
-    return scrollPin.pinnedToBottom ? items.first?.id : Int.max
+    guard scrollPin.initialSettled, atTop, hasMoreEarlier, !loading else { return nil }
+    return scrollPin.pinnedToBottom ? visibleItems.first?.id : Int.max
   }
 
   private var baseDirs: [String] {
@@ -70,7 +84,7 @@ struct ChatView: View {
     return ChatTime.long(cur)
   }
 
-  /// 首次加载完成后，等 LazyVStack / 富文本 / 缩略图高度稳定再放开「顶部自动补更早历史」
+  /// 首次加载完成后，等富文本 / 缩略图高度稳定再放开「顶部自动补更早历史」
   private func bumpSettleTimer(proxy: ScrollViewProxy) {
     settleTask?.cancel()
     settleTask = Task { @MainActor in
@@ -85,6 +99,22 @@ struct ChatView: View {
       }
       scrollPin.initialSettled = true
     }
+  }
+
+  /// 将置底滚动合并到下一微步执行一次，避免在 onScrollGeometryChange 回调内同步重入 proxy.scrollTo
+  private func scheduleScrollToBottom(proxy: ScrollViewProxy) {
+    guard bottomScrollTask == nil else { return }
+    bottomScrollTask = Task { @MainActor in
+      await Task.yield()
+      bottomScrollTask = nil
+      guard !Task.isCancelled, scrollPin.pinnedToBottom, !loadingEarlier else { return }
+      proxy.scrollTo("end", anchor: .bottom)
+    }
+  }
+
+  private func cancelBottomScroll() {
+    bottomScrollTask?.cancel()
+    bottomScrollTask = nil
   }
 
   var body: some View {
@@ -104,21 +134,24 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
           // 数据就绪后再挂载 ScrollView，使 defaultScrollAnchor(.bottom, for: .initialOffset) 在首帧直接生效
+          let range = visibleRange
+          let slice = items[range]
           ScrollViewReader { proxy in
             ScrollView {
-              LazyVStack(alignment: .leading, spacing: 14) {
+              VStack(alignment: .leading, spacing: 14) {
                 ZStack {
                   if loadingEarlier {
                     ProgressView().controlSize(.small)
-                  } else if !hasEarlier {
+                  } else if !hasMoreEarlier {
                     Text("已经是最早的记录").font(.caption).foregroundStyle(.secondary)
                   }
                 }
                 .frame(height: 20).frame(maxWidth: .infinity)
 
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                ForEach(Array(slice.enumerated()), id: \.element.id) { idx, item in
+                  let fullIdx = range.lowerBound + idx
                   VStack(alignment: .leading, spacing: 14) {
-                    if item.role != .tools && item.role != .thinking, let stamp = timeSeparator(at: idx) {
+                    if item.role != .tools && item.role != .thinking, let stamp = timeSeparator(at: fullIdx) {
                       TimeSeparator(text: stamp)
                     }
                     ChatMessage(
@@ -126,20 +159,30 @@ struct ChatView: View {
                       row: row,
                       baseDirs: baseDirs,
                       readingWidth: readingWidth,
-                      isTurnEnd: isTurnEnd(at: idx),
+                      isTurnEnd: isTurnEnd(at: fullIdx),
                       onPreview: onPreview
                     )
-                    .onGeometryChange(for: CGRect.self) { geometry in
-                      idx == 0 ? geometry.frame(in: .scrollView) : .zero
-                    } action: { frame in
-                      if idx == 0 { firstMessage = frame }
+                    .background {
+                      if idx == 0 {
+                        Color.clear
+                          .onGeometryChange(for: CGRect.self) { geometry in
+                            geometry.frame(in: .scrollView)
+                          } action: { frame in
+                            firstMessage = frame
+                          }
+                      }
                     }
                   }
                   .id(item.id)
-                  .onGeometryChange(for: CGRect.self) { geometry in
-                    idx == 0 ? geometry.frame(in: .scrollView) : .zero
-                  } action: { frame in
-                    if idx == 0 { firstRow = frame }
+                  .background {
+                    if idx == 0 {
+                      Color.clear
+                        .onGeometryChange(for: CGRect.self) { geometry in
+                          geometry.frame(in: .scrollView)
+                        } action: { frame in
+                          firstRow = frame
+                        }
+                    }
                   }
                 }
                 ForEach(pendingSends) { send in
@@ -166,6 +209,7 @@ struct ChatView: View {
               scrollPin.updateScrollPhase(isUserDriven: userDriven)
               if !scrollPin.pinnedToBottom {
                 settleTask?.cancel()
+                cancelBottomScroll()
               }
             }
             .onScrollGeometryChange(for: ScrollViewportMetrics.self) { geometry in
@@ -179,7 +223,7 @@ struct ChatView: View {
               viewportHeight = metrics.viewportHeight
               atTop = metrics.isNearTop
               if scrollPin.updateGeometry(metrics, suppressAutoScroll: loadingEarlier) == .scrollToBottom {
-                proxy.scrollTo("end", anchor: .bottom)
+                scheduleScrollToBottom(proxy: proxy)
                 if !scrollPin.initialSettled {
                   bumpSettleTimer(proxy: proxy)
                 }
@@ -191,17 +235,27 @@ struct ChatView: View {
             }
             .onDisappear {
               settleTask?.cancel()
+              cancelBottomScroll()
             }
             .task(id: earlierRequest) {
               guard earlierRequest != nil else { return }
+              if timelineWindow.expandLocalEarlier(totalCount: items.count) {
+                return
+              }
+              guard hasEarlier else { return }
               loadingEarlier = true
               defer { loadingEarlier = false }
               await loadEarlier()
             }
             .onChange(of: items.first?.id) { old, new in
+              // 磁盘补加载把更早记录插入头部，若新记录完全落在当前尾部窗口之外，则顺势扩展一页使其可见
+              guard let old, let new, new < old, visibleItems.first?.id == old else { return }
+              _ = timelineWindow.expandLocalEarlier(totalCount: items.count)
+            }
+            .onChange(of: visibleItems.first?.id) { old, new in
               guard let old, let new, new < old, atTop else { return }
               if scrollPin.pinnedToBottom {
-                proxy.scrollTo("end", anchor: .bottom)
+                scheduleScrollToBottom(proxy: proxy)
                 return
               }
               // 补齐历史后，第一条消息前的时间分隔可能消失。按原消息的实际位置留位。
@@ -240,6 +294,11 @@ struct ChatView: View {
                   if let target {
                     scrollPin.pinnedToBottom = false
                     settleTask?.cancel()
+                    cancelBottomScroll()
+                    if let targetIdx = items.lastIndex(where: { $0.id == target.id }), targetIdx < visibleRange.lowerBound {
+                      timelineWindow.visibleLimit = max(timelineWindow.visibleLimit, items.count - targetIdx)
+                      await Task.yield()
+                    }
                     proxy.scrollTo(target.id, anchor: .bottom)
                   }
                 }
@@ -1951,19 +2010,42 @@ private struct LinkRichText: NSViewRepresentable {
     return tv
   }
 
+  /// 将最新富文本内容与截断行数同步到 NSTextView，仅在有变化时写入并通知尺寸与光标区失效
+  @discardableResult
+  private func applyContent(to tv: LinkNSTextView) -> Bool {
+    var changed = false
+    let targetMaxLines = maxLines ?? 0
+    let targetLineBreak: NSLineBreakMode = maxLines == nil ? .byWordWrapping : .byTruncatingTail
+    if let tc = tv.textContainer {
+      if tc.maximumNumberOfLines != targetMaxLines {
+        tc.maximumNumberOfLines = targetMaxLines
+        changed = true
+      }
+      if tc.lineBreakMode != targetLineBreak {
+        tc.lineBreakMode = targetLineBreak
+        changed = true
+      }
+    }
+    if tv.attributedString() != content {
+      tv.textStorage?.setAttributedString(content)
+      changed = true
+    }
+    if changed {
+      tv.invalidateIntrinsicContentSize()
+      tv.window?.invalidateCursorRects(for: tv)
+    }
+    return changed
+  }
+
   func updateNSView(_ tv: LinkNSTextView, context: Context) {
     context.coordinator.baseDirs = baseDirs
     context.coordinator.onPreview = onPreview
-    tv.textContainer?.maximumNumberOfLines = maxLines ?? 0
-    tv.textContainer?.lineBreakMode = maxLines == nil ? .byWordWrapping : .byTruncatingTail
-    if tv.attributedString() != content {
-      tv.textStorage?.setAttributedString(content)
-      tv.window?.invalidateCursorRects(for: tv)
-    }
+    _ = applyContent(to: tv)
     tv.needsDisplay = true
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: LinkNSTextView, context: Context) -> CGSize? {
+    _ = applyContent(to: tv)
     guard let tc = tv.textContainer, let lm = tv.layoutManager else { return nil }
     let fallbackWidth = ChatLayout.readingMaxWidth
     let proposedWidth = proposal.width ?? fallbackWidth
