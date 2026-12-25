@@ -803,6 +803,7 @@ final class HookTests: XCTestCase {
       proc.executableURL = URL(fileURLWithPath: cli)
       proc.arguments = ["hook", tool]
       var env = ProcessInfo.processInfo.environment
+      env.removeValue(forKey: "HAIYIN_PANE_ID")
       env["HAIYIN_BASE_DIR"] = isolatedBase
       env["ITERM_SESSION_ID"] = "w0t0p0:TEST-PANE-UUID"
       proc.environment = env

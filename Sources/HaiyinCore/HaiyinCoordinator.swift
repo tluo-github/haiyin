@@ -229,7 +229,10 @@ public enum HaiyinCoordinator {
     let scan = ProcessScanner.aiProcessesByPane(panes)
     let procsByPane = scan.byPane
     let canWriteMembers = scan.consistent
-    let livePaneIds = Set(panes.map(\.sessionId))
+    let attachPaneIds = scan.attachPaneIds
+    // 跳过运行 `haiyin host attach` 的外层 iTerm2 附着影子分屏（pty-* 后台托管会话本身绝不过滤）
+    let visiblePanes = panes.filter { $0.isHostedPty || !attachPaneIds.contains($0.sessionId) }
+    let livePaneIds = Set(visiblePanes.map(\.sessionId))
     let rooms = ChatStore.listAllRooms().filter {
       $0.meta.kind == .group && (ChatStore.isGlobalRoom($0.meta.room) || ChatStore.isWechatflowRoom($0.meta.room))
     }
@@ -238,7 +241,7 @@ public enum HaiyinCoordinator {
 
     // 自动用当前环境变量锁定自身（如果正在从 AI 分屏里调用 haiyin）
     if canWriteMembers, let envSid = ITermBridge.currentSessionIdFromEnv(),
-       let pane = panes.first(where: { $0.sessionId == envSid }) {
+       let pane = visiblePanes.first(where: { $0.sessionId == envSid }) {
       let proc = procsByPane[pane.sessionId]
       let tool = proc?.tool ?? inferToolFromPaneName(pane.name)
       let cwd = proc?.cwd ?? (pane.path.isEmpty ? (ProcessScanner.cwdForTTY(pane.tty) ?? "") : pane.path)
@@ -275,7 +278,7 @@ public enum HaiyinCoordinator {
     }
 
     var paneInfo: [(pane: ITermPane, tool: AITool, pid: Int32?, cwd: String)] = []
-    for pane in panes {
+    for pane in visiblePanes {
       let proc = procsByPane[pane.sessionId]
       let tool = proc?.tool ?? inferToolFromPaneName(pane.name)
       let cwd = proc?.cwd ?? (pane.path.isEmpty ? (ProcessScanner.cwdForTTY(pane.tty) ?? "") : pane.path)

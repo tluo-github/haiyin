@@ -543,6 +543,183 @@ final class PtyHostTests: XCTestCase {
     XCTAssertFalse(PtyHostClient.isLegacyUnsupportedAttachError(nil))
   }
 
+  // MARK: - 8. T226：过滤 haiyin host attach 外层分屏识别与历史回放查询序列清洗
+
+  func testIsHostAttachProcessRecognition() {
+    XCTAssertTrue(ProcessScanner.isHostAttachProcess(
+      executablePath: "/Applications/海印.app/Contents/MacOS/haiyin",
+      args: ["haiyin", "host", "attach", "pty-1234"]
+    ))
+    XCTAssertTrue(ProcessScanner.isHostAttachProcess(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "attach", "pty-abcd5678"]
+    ))
+    XCTAssertTrue(ProcessScanner.isHostAttachProcess(
+      executablePath: "/usr/local/bin/haiyin",
+      args: ["/usr/local/bin/haiyin", "host", "attach", "--socket", "/tmp/h.sock", "pty-1234"]
+    ))
+
+    // 非 attach 的 haiyin 子命令与其他进程均拒绝
+    XCTAssertFalse(ProcessScanner.isHostAttachProcess(
+      executablePath: "/Applications/海印.app/Contents/MacOS/haiyin",
+      args: ["haiyin", "host", "daemon"]
+    ))
+    XCTAssertFalse(ProcessScanner.isHostAttachProcess(
+      executablePath: "haiyin",
+      args: ["haiyin", "host", "status"]
+    ))
+    XCTAssertFalse(ProcessScanner.isHostAttachProcess(
+      executablePath: "haiyin",
+      args: ["haiyin", "who"]
+    ))
+    XCTAssertFalse(ProcessScanner.isHostAttachProcess(
+      executablePath: "/bin/zsh",
+      args: ["zsh", "host", "attach", "pty-1234"]
+    ))
+    XCTAssertFalse(ProcessScanner.isHostAttachProcess(
+      executablePath: "/usr/local/bin/claude",
+      args: ["claude", "host", "attach"]
+    ))
+
+    // 外层 ITERM_SESSION_ID 解析不受 HAIYIN_PANE_ID 干扰
+    let mixedEnv = [
+      "HAIYIN_PANE_ID=pty-deadbeef",
+      "ITERM_SESSION_ID=w0t2p0:ITERM-OUTER-UUID",
+    ]
+    XCTAssertEqual(ProcessScanner.rawITermSessionId(fromEnv: mixedEnv), "ITERM-OUTER-UUID")
+    XCTAssertNil(ProcessScanner.rawITermSessionId(fromEnv: ["HAIYIN_PANE_ID=pty-deadbeef"]))
+  }
+
+  func testAttachReplayStripsTerminalQueriesWhilePreservingNormalANSIAndUTF8() {
+    let normalPrefix = "\u{1B}[?1049h\u{1B}[2J\u{1B}[10;20H\u{1B}[32m你好，海印\u{1B}[0m"
+    let normalMiddle = "\u{1B}[2A\u{1B}[1B\u{1B}[3C\u{1B}[4D\u{1B}[K\u{1B}[u\u{1B}[?2004h\u{1B}]0;海印窗口\u{07}\u{1B}[22;0t"
+    let normalSuffix = "\u{1B}[1;38;2;255;128;0m回放正文 UTF-8 完好\u{1B}[0m\u{1B}[?2004l\u{1B}[?1049l"
+
+    let queries = [
+      "\u{1B}[6n",                 // CPR 光标位置查询
+      "\u{1B}[5n",                 // DSR 设备状态查询
+      "\u{1B}[?6n",                // DECXCPR
+      "\u{1B}[c",                  // 主 DA
+      "\u{1B}[0c",                 // 主 DA 0
+      "\u{1B}[>0c",                // 次 DA
+      "\u{1B}[=c",                 // 三次 DA
+      "\u{1B}[?c",                 // 私有 DA
+      "\u{1B}[?2004$p",            // DECRQM 私有模式查询
+      "\u{1B}[4$p",                // DECRQM 标准模式查询
+      "\u{1B}[>q",                 // XTVERSION
+      "\u{1B}[?u",                 // Kitty 键盘协议查询
+      "\u{1B}[14t",                // XTWINOPS 像素大小查询
+      "\u{1B}[16t",                // XTWINOPS 单元格像素大小查询
+      "\u{1B}[18t",                // XTWINOPS 字符行列大小查询
+      "\u{1B}[19t",                // XTWINOPS 屏幕字符大小查询
+      "\u{1B}]10;?\u{07}",         // OSC 10 前景色查询（BEL 结束）
+      "\u{1B}]11;?\u{1B}\\",       // OSC 11 背景色查询（ST 结束）
+      "\u{1B}]12;?\u{07}",         // OSC 12 光标色查询
+      "\u{1B}]4;0;?\u{07}",        // OSC 4 调色板查询
+      "\u{1B}]10;?;?\u{07}",       // OSC 10 串联颜色查询
+      "\u{1B}P$qm\u{1B}\\",        // DCS DECRQSS 查询
+      "\u{1B}P+q544e\u{1B}\\",     // DCS XTGETTCAP 查询
+    ]
+
+    let mixed = normalPrefix
+      + queries.prefix(11).joined()
+      + normalMiddle
+      + queries.dropFirst(11).joined()
+      + normalSuffix
+
+    let cleaned = PtyAttachReplay.stripTerminalQueries(Data(mixed.utf8))
+    let expected = Data((normalPrefix + normalMiddle + normalSuffix).utf8)
+    XCTAssertEqual(cleaned, expected)
+
+    // 边界：空字节与未闭合 ESC 残片不崩溃且安全保留
+    XCTAssertEqual(PtyAttachReplay.stripTerminalQueries(Data()), Data())
+    let incomplete = Data("尾部\u{1B}[6".utf8)
+    XCTAssertEqual(PtyAttachReplay.stripTerminalQueries(incomplete), incomplete)
+  }
+
+  func testServerAttachReplayStripsStoredQueriesAndPassesLiveQueriesThrough() throws {
+    let sockPath = tempDir.appendingPathComponent("replay-clean.sock").path
+    createdSocketPaths.append(sockPath)
+
+    let server = PtyHostServer(socketPath: sockPath, pidPath: nil)
+    activeServers.append(server)
+    try server.start()
+
+    let info = try PtyHostClient.start(
+      command: "/bin/sh",
+      directory: tempDir.path,
+      title: "回放清洗端到端",
+      socketPath: sockPath,
+      autoStart: false
+    )
+
+    // 让子 shell 往历史缓冲输出含 ESC[6n、OSC 11;? 与正常 SGR 中文的内容
+    try PtyHostClient.sendLine(
+      sessionId: info.sessionId,
+      text: "printf '\\033[32m%s_%s\\033[0m\\033[6n\\033]11;?\\007%s\\n' REPLAY CLEANED_中文 END_MARK_226",
+      socketPath: sockPath,
+      autoStart: false
+    )
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        (try? PtyHostClient.tail(sessionId: info.sessionId, socketPath: sockPath, autoStart: false))?.contains("END_MARK_226") == true
+      },
+      "历史缓冲未捕获到测试输出"
+    )
+
+    // 首次 attach 后马上脱附，再进行二次 attach，核对历史回放不包含 ESC[6n / OSC 11;?，但普通着色与中文完整保留
+    let firstClient = try PtyHostClient.attach(sessionId: info.sessionId, socketPath: sockPath)
+    firstClient.detach()
+
+    let secondClient = try PtyHostClient.attach(sessionId: info.sessionId, socketPath: sockPath)
+    let replayLock = NSLock()
+    var replayBuf = Data()
+    let readerDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async {
+      while let frame = try? secondClient.readFrame() {
+        if frame.kind == .data {
+          replayLock.withLock { replayBuf.append(frame.payload) }
+        } else if frame.kind == .exit {
+          break
+        }
+      }
+      readerDone.signal()
+    }
+
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        replayLock.withLock { String(decoding: replayBuf, as: UTF8.self).contains("END_MARK_226") }
+      },
+      "二次 attach 未收到历史回放，实际：\(replayLock.withLock { String(decoding: replayBuf, as: UTF8.self) })"
+    )
+
+    let snapshotText = replayLock.withLock { String(decoding: replayBuf, as: UTF8.self) }
+    XCTAssertTrue(
+      snapshotText.contains("\u{1B}[32mREPLAY_CLEANED_中文\u{1B}[0m"),
+      "历史回放应完整保留 SGR 着色与中文输出，实际：\(snapshotText)"
+    )
+    XCTAssertFalse(
+      snapshotText.contains("\u{1B}[6n"),
+      "历史回放绝不应包含 ESC[6n 查询序列，实际：\(snapshotText)"
+    )
+    XCTAssertFalse(
+      snapshotText.contains("\u{1B}]11;?\u{07}"),
+      "历史回放绝不应包含 OSC 11;? 颜色查询序列，实际：\(snapshotText)"
+    )
+
+    // 实时后续输出中的查询序列保持原样透传（不影响活着的 CLI 正常握手）
+    try secondClient.sendData(Data("printf 'LIVE_START\\033[6nLIVE_END\\n'\r".utf8))
+    XCTAssertTrue(
+      waitUntil(timeout: 5.0) {
+        replayLock.withLock { String(decoding: replayBuf, as: UTF8.self).contains("LIVE_START\u{1B}[6nLIVE_END") }
+      },
+      "实时流应原样透传后续输出，实际：\(replayLock.withLock { String(decoding: replayBuf, as: UTF8.self) })"
+    )
+
+    secondClient.detach()
+    _ = readerDone.wait(timeout: .now() + 2.0)
+  }
+
   // MARK: - 辅助轮询
 
   private func waitUntil(timeout: TimeInterval, condition: () -> Bool) -> Bool {

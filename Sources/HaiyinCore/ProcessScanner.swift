@@ -492,11 +492,70 @@ public enum ProcessScanner {
     return ITermBridge.currentSessionIdFromEnv(["ITERM_SESSION_ID": itermRaw])
   }
 
+  /// 仅读取进程环境变量里的 `ITERM_SESSION_ID`（不读 `HAIYIN_PANE_ID`，专用于识别外层 iTerm2 分屏）。
+  static func rawITermSessionId(fromEnv env: [String]) -> String? {
+    for item in env where item.hasPrefix("ITERM_SESSION_ID=") {
+      let raw = String(item.dropFirst("ITERM_SESSION_ID=".count))
+      return ITermBridge.currentSessionIdFromEnv(["ITERM_SESSION_ID": raw])
+    }
+    return nil
+  }
+
+  /// 识别运行 `haiyin host attach` 的外部终端附着套壳进程。
+  public static func isHostAttachProcess(executablePath: String, args: [String]) -> Bool {
+    guard executablePath == "haiyin" || executablePath.hasSuffix("/haiyin") else {
+      return false
+    }
+    var iter = args.dropFirst().makeIterator()
+    return iter.next() == "host" && iter.next() == "attach"
+  }
+
+  /// 从同一份内核进程快照中识别运行 `haiyin host attach` 的外层 iTerm2 分屏 ID（绝不含 `pty-*` 与含独立 AI 主进程的分屏）。
+  private static func hostAttachPaneIds(
+    for panes: [ITermPane],
+    in processes: [kinfo_proc],
+    excludingAIPaneIds: Set<String>
+  ) -> Set<String> {
+    let externalPanes = panes.filter {
+      !$0.isHostedPty && !$0.sessionId.isEmpty && !excludingAIPaneIds.contains($0.sessionId)
+    }
+    guard !externalPanes.isEmpty else { return [] }
+
+    let externalIds = Set(externalPanes.map(\.sessionId))
+    var devToSessionId: [dev_t: String] = [:]
+    for pane in externalPanes {
+      if let dev = ttyDevice(pane.tty) {
+        devToSessionId[dev] = pane.sessionId
+      }
+    }
+
+    var matched = Set<String>()
+    for kp in processes {
+      let pid = kp.kp_proc.p_pid
+      guard pid > 0, Int32(kp.kp_proc.p_stat) != SZOMB else { continue }
+      let exe = pidPath(pid)
+      guard exe == "haiyin" || exe.hasSuffix("/haiyin") else { continue }
+      let argsEnv = pidArgsAndEnv(pid)
+      guard isHostAttachProcess(executablePath: exe, args: argsEnv.args) else { continue }
+
+      if let sid = rawITermSessionId(fromEnv: argsEnv.env), externalIds.contains(sid) {
+        matched.insert(sid)
+      } else {
+        let tdev = kp.kp_eproc.e_tdev
+        if tdev != -1 && tdev != 0, let sid = devToSessionId[tdev] {
+          matched.insert(sid)
+        }
+      }
+    }
+    return matched
+  }
+
   /// AI 进程 ↔ 分屏：以进程环境变量 ITERM_SESSION_ID 里的分屏 ID 为准（直接对 iTerm unique ID，不受开关窗口、
   /// 焦点变化影响），没有这个变量才按 tty 兜底。`consistent` 为 false 表示进程说的分屏和 AppleScript 快照里
   /// 按 tty 对出来的分屏不一致（快照可能过时）：调用方这一轮只显示、不改登记。
   /// 若个别分屏按 tty 未扫到（例如 tty 暂缺或子 pty），再从同一份内核快照按 ITERM_SESSION_ID 兜底补齐，防止漏扫。
-  public static func aiProcessesByPane(_ panes: [ITermPane]) -> (byPane: [String: RunningProcess], consistent: Bool) {
+  /// 同一次快照一并返回运行 `haiyin host attach` 的外层附着分屏集合 `attachPaneIds`，避免二次扫描进程表。
+  public static func aiProcessesByPane(_ panes: [ITermPane]) -> (byPane: [String: RunningProcess], consistent: Bool, attachPaneIds: Set<String>) {
     let snapshot = allKernelProcs()
     let byTTY = aiProcessCandidatesByTTY(panes.map(\.tty), in: snapshot)
       .compactMapValues { pickPrimaryAIProcess($0) }
@@ -530,7 +589,12 @@ public enum ProcessScanner {
       }
     }
 
-    return (byPane, consistent)
+    let attachPaneIds = hostAttachPaneIds(
+      for: panes,
+      in: snapshot,
+      excludingAIPaneIds: Set(byPane.keys)
+    )
+    return (byPane, consistent, attachPaneIds)
   }
 
   /// 判断某进程是否属于子服务/后端辅助进程（仅检查可执行文件名与前部子命令参数，绝不扫描 -i / 提示词正文）

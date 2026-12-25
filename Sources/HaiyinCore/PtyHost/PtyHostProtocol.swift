@@ -128,6 +128,246 @@ public enum PtyHostProtocol {
   }
 }
 
+/// `attach` 历史回放清洗工具：
+/// 128KB 原始 ANSI 缓冲回放给新附着的终端（如 iTerm2）前，剥离会诱导终端向 stdin 发送自动应答的查询序列，
+/// 防止应答转义串被透传回后台 AI CLI 变成误输入；同时完整保留着色 SGR、光标移动、清屏、切屏、括号粘贴与 UTF-8 文本。
+public enum PtyAttachReplay {
+  /// 会触发终端回报的 XTerm XTWINOPS `ESC [ <ps> t` 参数集合
+  private static let windowReportParams: Set<Int> = [11, 13, 14, 15, 16, 18, 19, 20, 21]
+
+  /// 剥离历史回放中的终端查询序列（按原始字节线性扫描，保留其余全部控制序列与 UTF-8 字节）。
+  public static func stripTerminalQueries(_ data: Data) -> Data {
+    guard !data.isEmpty else { return data }
+    let bytes = [UInt8](data)
+    let count = bytes.count
+    var out: [UInt8] = []
+    out.reserveCapacity(count)
+
+    var i = 0
+    while i < count {
+      if bytes[i] == 0x1B, i + 1 < count {
+        let next = bytes[i + 1]
+        if next == UInt8(ascii: "[") {
+          if let end = matchCSIQueryEnd(in: bytes, from: i) {
+            i = end
+            continue
+          }
+        } else if next == UInt8(ascii: "]") {
+          if let end = matchOSCQueryEnd(in: bytes, from: i) {
+            i = end
+            continue
+          }
+        } else if next == UInt8(ascii: "P") {
+          if let end = matchDCSQueryEnd(in: bytes, from: i) {
+            i = end
+            continue
+          }
+        }
+      }
+      out.append(bytes[i])
+      i += 1
+    }
+    return Data(out)
+  }
+
+  /// 匹配会触发终端自动应答的 CSI 查询序列，命中返回闭合后的下标，否则返回 `nil`。
+  private static func matchCSIQueryEnd(in bytes: [UInt8], from start: Int) -> Int? {
+    let count = bytes.count
+    let paramStart = start + 2
+    var j = paramStart
+    while j < count && (0x30...0x3F).contains(bytes[j]) { j += 1 }
+    let paramEnd = j
+    let interStart = j
+    while j < count && (0x20...0x2F).contains(bytes[j]) { j += 1 }
+    let interEnd = j
+    guard j < count && (0x40...0x7E).contains(bytes[j]) else { return nil }
+
+    let finalByte = bytes[j]
+    let params = bytes[paramStart..<paramEnd]
+    let inters = bytes[interStart..<interEnd]
+
+    // 1. DSR / CPR：ESC [ [?] [0-9;]* n（如 5n / 6n / ?6n / ?996n）
+    if finalByte == UInt8(ascii: "n"), inters.isEmpty,
+       isDigitsAndSemicolons(params, allowedLeading: [UInt8(ascii: "?")]) {
+      return j + 1
+    }
+
+    // 2. 主/次/三次 DA：ESC [ [?>=]? [0-9;]* c（如 c / 0c / >c / >0c / =c / ?c）
+    if finalByte == UInt8(ascii: "c"), inters.isEmpty,
+       isDigitsAndSemicolons(params, allowedLeading: [UInt8(ascii: "?"), UInt8(ascii: ">"), UInt8(ascii: "=")]) {
+      return j + 1
+    }
+
+    // 3. DECRQM 模式状态查询：ESC [ [?] [0-9;]* $ p（如 ?2004$p / 4$p）
+    if finalByte == UInt8(ascii: "p"),
+       inters.count == 1, inters.first == UInt8(ascii: "$"),
+       isDigitsAndSemicolons(params, allowedLeading: [UInt8(ascii: "?")]) {
+      return j + 1
+    }
+
+    // 4. XTVERSION 终端版本查询：ESC [ > [0-9;]* q
+    if finalByte == UInt8(ascii: "q"), inters.isEmpty,
+       params.first == UInt8(ascii: ">"),
+       isDigitsAndSemicolons(params.dropFirst(), allowedLeading: []) {
+      return j + 1
+    }
+
+    // 5. Kitty 键盘协议查询：ESC [ ? u（保留普通光标恢复 ESC [ u）
+    if finalByte == UInt8(ascii: "u"), inters.isEmpty,
+       params.count == 1, params.first == UInt8(ascii: "?") {
+      return j + 1
+    }
+
+    // 6. XTWINOPS 窗口汇报查询：ESC [ <ps>[;...] t（11/13/14/15/16/18/19/20/21t）
+    if finalByte == UInt8(ascii: "t"), inters.isEmpty,
+       !params.isEmpty,
+       isDigitsAndSemicolons(params, allowedLeading: []),
+       let ps = firstLeadingInt(in: params),
+       windowReportParams.contains(ps) {
+      return j + 1
+    }
+
+    return nil
+  }
+
+  /// 匹配 OSC 颜色/剪贴板查询序列：ESC ] <num> ; [sub;] ? (BEL | ESC \)
+  private static func matchOSCQueryEnd(in bytes: [UInt8], from start: Int) -> Int? {
+    let count = bytes.count
+    let bodyStart = start + 2
+    var j = bodyStart
+    let limit = min(count, bodyStart + 512)
+    var bodyEnd: Int?
+    var seqEnd: Int?
+
+    while j < limit {
+      let b = bytes[j]
+      if b == 0x07 { // BEL
+        bodyEnd = j
+        seqEnd = j + 1
+        break
+      }
+      if b == 0x1B {
+        if j + 1 < count && bytes[j + 1] == UInt8(ascii: "\\") { // ST
+          bodyEnd = j
+          seqEnd = j + 2
+        }
+        break
+      }
+      if b == 0x0A || b == 0x0D { // 换行说明未闭合
+        break
+      }
+      j += 1
+    }
+    guard let bodyEnd, let seqEnd, bodyEnd > bodyStart else { return nil }
+
+    let body = bytes[bodyStart..<bodyEnd]
+    // 解析起始 OSC 编号 <num>;
+    guard let semi = body.firstIndex(of: UInt8(ascii: ";")) else { return nil }
+    let numSlice = body[body.startIndex..<semi]
+    guard !numSlice.isEmpty,
+          let oscNum = parseExactDecimal(numSlice),
+          oscNum >= 4 else { // 跳过 0/1/2 窗口与标签标题设置
+      return nil
+    }
+
+    let restStart = body.index(after: semi)
+    guard restStart < body.endIndex else { return nil }
+    let rest = body[restStart..<body.endIndex]
+
+    // 1) 单参数或多连续问号查询：OSC 10;? / OSC 11;? / OSC 10;?;?
+    if isQuestionQueryList(rest) {
+      return seqEnd
+    }
+
+    // 2) 带索引的颜色查询：OSC 4;<idx>;? / OSC 5;<idx>;?
+    if let secondSemi = rest.firstIndex(of: UInt8(ascii: ";")) {
+      let sub = rest[rest.startIndex..<secondSemi]
+      let tailStart = rest.index(after: secondSemi)
+      let tail = rest[tailStart..<rest.endIndex]
+      if tail.count == 1 && tail.first == UInt8(ascii: "?") {
+        // 数字索引（如 4;0;?）或剪贴板目标（OSC 52;c;?）
+        if (!sub.isEmpty && parseExactDecimal(sub) != nil) || oscNum == 52 {
+          return seqEnd
+        }
+      }
+    }
+
+    return nil
+  }
+
+  /// 匹配 DCS 查询序列：ESC P ($q | +q) ... ESC \
+  private static func matchDCSQueryEnd(in bytes: [UInt8], from start: Int) -> Int? {
+    let count = bytes.count
+    guard start + 4 <= count else { return nil }
+    let kind = bytes[start + 2]
+    guard (kind == UInt8(ascii: "$") || kind == UInt8(ascii: "+")),
+          bytes[start + 3] == UInt8(ascii: "q") else {
+      return nil
+    }
+    var j = start + 4
+    let limit = min(count, start + 1024)
+    while j < limit {
+      let b = bytes[j]
+      if b == 0x1B {
+        if j + 1 < count && bytes[j + 1] == UInt8(ascii: "\\") {
+          return j + 2
+        }
+        return nil
+      }
+      if b == 0x0A || b == 0x0D {
+        return nil
+      }
+      j += 1
+    }
+    return nil
+  }
+
+  private static func isDigitsAndSemicolons(_ slice: ArraySlice<UInt8>, allowedLeading: Set<UInt8>) -> Bool {
+    var cur = slice
+    if let first = cur.first, allowedLeading.contains(first) {
+      cur = cur.dropFirst()
+    }
+    for b in cur {
+      if !((0x30...0x39).contains(b) || b == UInt8(ascii: ";")) {
+        return false
+      }
+    }
+    return true
+  }
+
+  private static func firstLeadingInt(in slice: ArraySlice<UInt8>) -> Int? {
+    let end = slice.firstIndex(of: UInt8(ascii: ";")) ?? slice.endIndex
+    return parseExactDecimal(slice[slice.startIndex..<end])
+  }
+
+  private static func parseExactDecimal(_ slice: ArraySlice<UInt8>) -> Int? {
+    guard !slice.isEmpty else { return nil }
+    var value = 0
+    for b in slice {
+      guard (0x30...0x39).contains(b) else { return nil }
+      let digit = Int(b - 0x30)
+      if value > 1_000_000 { return nil }
+      value = value * 10 + digit
+    }
+    return value
+  }
+
+  private static func isQuestionQueryList(_ slice: ArraySlice<UInt8>) -> Bool {
+    guard !slice.isEmpty else { return false }
+    var expectingQuestion = true
+    for b in slice {
+      if expectingQuestion {
+        guard b == UInt8(ascii: "?") else { return false }
+        expectingQuestion = false
+      } else {
+        guard b == UInt8(ascii: ";") else { return false }
+        expectingQuestion = true
+      }
+    }
+    return !expectingQuestion
+  }
+}
+
 /// 单个后台 PTY 会话的元信息快照
 public struct PtySessionInfo: Codable, Hashable, Sendable {
   public var sessionId: String
