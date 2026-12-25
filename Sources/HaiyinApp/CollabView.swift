@@ -1700,7 +1700,13 @@ private struct AgentListRow: View {
         Divider()
       }
       if let sid = row.paneSessionId {
-        Button { Terminal.focus(session: sid) } label: { Label("去 iTerm 分屏", systemImage: "arrow.up.forward.app") }
+        if row.isHostedPty {
+          Button {
+            Task { _ = await collab.handoffToExternalTerminal(row) }
+          } label: { Label("在终端打开", systemImage: "terminal") }
+        } else {
+          Button { Terminal.focus(session: sid) } label: { Label("去 iTerm 分屏", systemImage: "arrow.up.forward.app") }
+        }
       }
       if row.isCodexWorker, !row.path.isEmpty {
         Button {
@@ -1712,12 +1718,9 @@ private struct AgentListRow: View {
             account: collab.launchAccount(for: row)
           )
         } label: { Label("新开会话（不 resume · YOLO）", systemImage: "plus.rectangle.on.rectangle") }
-      } else if let s = row.session {
-        let acc = collab.launchAccount(for: row)
-        let cmd = s.resumeCommand(account: acc, directory: row.path)
+      } else if row.session != nil {
         Button {
-          Clix.prepareWorkspaceTrustBeforeLaunch(tool: s.tool, account: acc, directory: row.path)
-          Terminal.run(cmd, in: row.path)
+          Task { _ = await collab.resumeHostedSession(row) }
         } label: { Label("恢复会话", systemImage: "arrow.counterclockwise") }
       }
       if !row.path.isEmpty {
@@ -1728,7 +1731,7 @@ private struct AgentListRow: View {
         Button(role: .destructive) {
           collab.requestCloseOnlineSession(row)
         } label: {
-          Label("关闭会话（关终端）", systemImage: "xmark.circle")
+          Label(row.isHostedPty ? "关闭会话（结束后台）" : "关闭会话（关终端）", systemImage: "xmark.circle")
         }
         .disabled(collab.isClosingSession(row))
       } else if row.canRemoveFromList {
@@ -1765,7 +1768,7 @@ private struct AgentListRow: View {
       }
       .buttonStyle(.plain)
       .onHover { closeHover = $0 }
-      .help("关闭会话（关终端）")
+      .help(row.isHostedPty ? "关闭会话（结束后台）" : "关闭会话（关终端）")
     } else if row.state != .missing {
       statusDot
         .frame(width: 18, height: 18)
@@ -2000,7 +2003,12 @@ struct AgentDetail: View {
   @State private var imageViewer: ImageViewerRequest?
   @State private var modelViewer: ModelViewerRequest?
   @State private var confirmResume = false
+  @State private var confirmHandoff = false
+  @State private var showingPtyOutput = false
+  @State private var resumeError: String? = nil
   @State private var moreMenuHover = false
+  @State private var interruptHover = false
+  @State private var terminalBtnHover = false
 
   @MainActor
   init(row: AgentRow, side: SideActions? = nil) {
@@ -2066,20 +2074,37 @@ struct AgentDetail: View {
       Rectangle().fill(DS.divider).frame(height: 1)
 
       ChatPreviewLayout(preview: preview, inspectorOpen: inspectorOpen && side == nil) {
-        ChatView(
-          row: row,
-          items: timeline?.items ?? [],
-          loading: loadingSession,
-          hasEarlier: (timeline?.start ?? 0) > 0,
-          loadEarlier: loadEarlier,
-          steps: steps,
-          modelName: stats?.model,
-          quota: quota,
-          onResume: canResume ? { triggerResume() } : nil
-        ) { target in
-          openPreview(target)
+        VStack(spacing: 0) {
+          if row.state == .missing,
+             let notice = collab.terminalHandoffNotices[row.id],
+             !notice.isEmpty {
+            terminalHandoffBanner(notice)
+          }
+          ChatView(
+            row: row,
+            items: timeline?.items ?? [],
+            loading: loadingSession,
+            hasEarlier: (timeline?.start ?? 0) > 0,
+            loadEarlier: loadEarlier,
+            steps: steps,
+            modelName: stats?.model,
+            quota: quota,
+            onResume: canResume ? { triggerResume() } : nil,
+            onResumeAndSend: { text, attachments in
+              Task {
+                if let err = await collab.resumeHostedSession(row, initialText: text, attachments: attachments) {
+                  resumeError = err
+                }
+              }
+            },
+            onOpenInTerminal: {
+              triggerOpenInExternalTerminal()
+            }
+          ) { target in
+            openPreview(target)
+          }
+          .id(row.session?.file ?? row.id)
         }
-        .id(row.session?.file ?? row.id)
       } pane: { target in
         FilePreviewPane(
           target: target,
@@ -2185,15 +2210,71 @@ struct AgentDetail: View {
         modelViewer = nil
       }
     }
+    .sheet(isPresented: $showingPtyOutput) {
+      if let sid = row.paneSessionId {
+        PtyOutputSheet(sessionId: sid, title: MemberLabel.text(row.title, project: row.project)) {
+          showingPtyOutput = false
+        }
+      }
+    }
     .task { await previewImageHookLoop() }
-    .confirmationDialog("这个会话的 iTerm 分屏还开着", isPresented: $confirmResume) {
-      Button(row.isCodexWorker ? "仍然新开一个标签启动" : "仍然新开一个标签恢复") {
+    .confirmationDialog(row.isHostedPty ? "这个会话正在后台运行" : "这个会话的 iTerm 分屏还开着", isPresented: $confirmResume) {
+      Button(row.isCodexWorker ? "仍然新开一个会话启动" : "仍然新开一个后台会话恢复") {
         row.isCodexWorker ? launchFreshCodexWorker() : resume()
       }
     } message: {
       Text(row.isCodexWorker
-        ? "Codex 工人不走 resume，将新开一个 YOLO mode 会话并注入守则。一般直接「切到标签」就行。"
-        : "再恢复一次，会有两个进程用同一个会话。一般直接「切到标签」就行。")
+        ? "Codex 工人不走 resume，将新开一个 YOLO mode 会话并注入守则。"
+        : "再恢复一次，会有两个进程用同一个会话。一般直接继续对话或点「在终端打开」就行。")
+    }
+    .confirmationDialog("在终端打开「\(MemberLabel.text(row.title, project: row.project))」？", isPresented: $confirmHandoff) {
+      Button("停止后台并在终端打开", role: .destructive) {
+        Task { _ = await collab.handoffToExternalTerminal(row) }
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text(row.state == .working
+        ? "当前会话正在运行，在终端打开会先停止后台会话并中断这一轮，再在外部终端中恢复。确认继续？"
+        : "当前会话正在等待处理，在终端打开会先停止后台会话，再在外部终端中恢复。确认继续？")
+    }
+    .alert("恢复会话失败", isPresented: Binding(
+      get: { resumeError != nil },
+      set: { if !$0 { resumeError = nil } }
+    )) {
+      Button("好", role: .cancel) { resumeError = nil }
+    } message: {
+      Text(resumeError ?? "")
+    }
+  }
+
+  /// 外部终端接管后的温和提示条（离线时显示在对话区上方，支持手动关闭）
+  private func terminalHandoffBanner(_ notice: String) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "terminal")
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(Color.accentColor)
+      Text(notice)
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .lineLimit(2)
+      Spacer(minLength: 8)
+      Button {
+        collab.terminalHandoffNotices.removeValue(forKey: row.id)
+      } label: {
+        Image(systemName: "xmark")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.secondary)
+          .frame(width: 20, height: 20)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help("关闭提示")
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 7)
+    .background(DS.subtleFill)
+    .overlay(alignment: .bottom) {
+      Rectangle().fill(DS.divider).frame(height: 1)
     }
   }
 
@@ -2276,8 +2357,8 @@ struct AgentDetail: View {
         Spacer(minLength: 6)
         HStack(spacing: 0) {
           HeaderIconButton(symbol: "person.text.rectangle", help: "看成员信息卡", action: side.showCard)
-          HeaderIconButton(symbol: "terminal", help: "去 iTerm（切到该分屏）", disabled: row.paneSessionId == nil) {
-            if let id = row.paneSessionId { Terminal.focus(session: id) }
+          HeaderIconButton(symbol: "terminal", help: row.isHostedPty ? "在终端打开" : "去 iTerm（切到该分屏）", disabled: row.paneSessionId == nil) {
+            triggerOpenInExternalTerminal()
           }
           HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "整页打开这个会话", action: side.openFull)
           HeaderIconButton(symbol: "xmark", help: "关掉，回到群成员栏", action: side.close)
@@ -2396,13 +2477,93 @@ struct AgentDetail: View {
       )
       .fixedSize()
 
-      Menu {
+      if row.isHostedPty && row.state != .missing {
+        let canInterrupt = row.state == .working
         Button {
-          if let id = row.paneSessionId { Terminal.focus(session: id) }
+          if let sid = row.paneSessionId {
+            Terminal.interruptPty(sessionId: sid)
+          }
         } label: {
-          Label("去 iTerm", systemImage: "terminal")
+          HStack(spacing: 4) {
+            Image(systemName: "stop.circle")
+              .font(.system(size: 11, weight: .medium))
+            Text("打断")
+              .font(.system(size: 11.5, weight: .medium))
+          }
+          .foregroundStyle(canInterrupt ? (interruptHover ? .primary : .secondary) : .tertiary)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 3.5)
+          .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .fill(canInterrupt && interruptHover ? DS.hoverFill : DS.subtleFill)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(DS.border, lineWidth: 1)
+          )
+          .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .disabled(row.paneSessionId == nil)
+        .buttonStyle(.plain)
+        .disabled(!canInterrupt)
+        .fixedSize()
+        .onHover { on in
+          withAnimation(.easeOut(duration: 0.12)) { interruptHover = on }
+        }
+        .help(canInterrupt ? "向后台会话发送 Esc 打断当前操作" : "仅运行中可打断")
+
+        Button {
+          triggerOpenInExternalTerminal()
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "terminal")
+              .font(.system(size: 11, weight: .medium))
+            Text("在终端打开")
+              .font(.system(size: 11.5, weight: .medium))
+          }
+          .foregroundStyle(terminalBtnHover ? .primary : .secondary)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 3.5)
+          .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .fill(terminalBtnHover ? DS.hoverFill : DS.subtleFill)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(DS.border, lineWidth: 1)
+          )
+          .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { on in
+          withAnimation(.easeOut(duration: 0.12)) { terminalBtnHover = on }
+        }
+        .help("停止后台进程并在外部终端中接管此会话")
+      }
+
+      Menu {
+        if row.isHostedPty {
+          Button {
+            triggerOpenInExternalTerminal()
+          } label: {
+            Label("在终端打开", systemImage: "terminal")
+          }
+          .disabled(row.paneSessionId == nil)
+
+          Button {
+            showingPtyOutput = true
+          } label: {
+            Label("查看后台输出（排错）", systemImage: "doc.text.magnifyingglass")
+          }
+          .disabled(row.paneSessionId == nil)
+        } else {
+          Button {
+            if let id = row.paneSessionId { Terminal.focus(session: id) }
+          } label: {
+            Label("去 iTerm", systemImage: "terminal")
+          }
+          .disabled(row.paneSessionId == nil)
+        }
 
         Button {
           triggerResume()
@@ -2435,7 +2596,7 @@ struct AgentDetail: View {
           Button(role: .destructive) {
             collab.requestCloseOnlineSession(row)
           } label: {
-            Label("关闭会话（关终端）", systemImage: "xmark.circle")
+            Label(row.isHostedPty ? "关闭会话（结束后台）" : "关闭会话（关终端）", systemImage: "xmark.circle")
           }
           .disabled(collab.isClosingSession(row))
         }
@@ -2469,7 +2630,7 @@ struct AgentDetail: View {
     .zIndex(20)
   }
 
-  /// 会话头「⋯」与底栏「在 iTerm 恢复」共用的恢复入口
+  /// 会话头「⋯」与底栏「后台恢复」共用的恢复入口
   private func triggerResume() {
     if row.isCodexWorker {
       row.pane == nil ? launchFreshCodexWorker() : (confirmResume = true)
@@ -2478,11 +2639,27 @@ struct AgentDetail: View {
     }
   }
 
+  /// 顶栏 / 菜单 / 底栏共用的「在终端打开」入口：
+  /// 后台 PTY 若正处于 working 或 waiting，先弹确认框提醒会中断当前一轮；否则直接接管。
+  private func triggerOpenInExternalTerminal() {
+    guard let id = row.paneSessionId else { return }
+    guard row.isHostedPty else {
+      Terminal.focus(session: id)
+      return
+    }
+    if row.state == .working || row.state == .waiting {
+      confirmHandoff = true
+    } else {
+      Task { _ = await collab.handoffToExternalTerminal(row) }
+    }
+  }
+
   private func resume() {
-    guard let s = row.session else { return }
-    let acc = collab.launchAccount(for: row)
-    Clix.prepareWorkspaceTrustBeforeLaunch(tool: s.tool, account: acc, directory: row.path)
-    Terminal.run(s.resumeCommand(account: acc, directory: row.path), in: row.path)
+    Task {
+      if let err = await collab.resumeHostedSession(row) {
+        resumeError = err
+      }
+    }
   }
 
   private func launchFreshCodexWorker() {
@@ -2584,6 +2761,83 @@ struct AgentDetail: View {
       docs = value
     }
     SessionDetailCache.shared.applyExtrasPatch(patch, for: file)
+  }
+}
+
+/// 后台 PTY 最近输出排错弹窗（等宽可选文本，支持手动刷新）
+private struct PtyOutputSheet: View {
+  var sessionId: String
+  var title: String
+  var onClose: () -> Void
+
+  @State private var output = ""
+  @State private var errorMessage: String? = nil
+  @State private var loading = true
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Label("后台输出 · \(title)", systemImage: "terminal")
+          .font(.headline)
+          .lineLimit(1)
+        Text(sessionId)
+          .font(.system(size: 11, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        Spacer()
+        if loading {
+          ProgressView().controlSize(.small)
+        }
+        Button("刷新") {
+          Task { await reload() }
+        }
+        .controlSize(.small)
+        .disabled(loading)
+        Button("关闭", action: onClose)
+          .controlSize(.small)
+          .keyboardShortcut(.cancelAction)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+      .background(DS.readingPane)
+
+      Rectangle().fill(DS.divider).frame(height: 1)
+
+      Group {
+        if let err = errorMessage {
+          ContentUnavailableView("无法读取后台输出", systemImage: "exclamationmark.triangle", description: Text(err))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !loading && output.isEmpty {
+          ContentUnavailableView("暂无后台输出", systemImage: "text.alignleft", description: Text("当前后台会话缓冲区为空"))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          ScrollView([.vertical, .horizontal]) {
+            Text(output)
+              .font(.system(size: 12, design: .monospaced))
+              .foregroundStyle(.primary)
+              .textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(14)
+          }
+          .background(DS.codeBg)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .frame(minWidth: 640, minHeight: 420)
+    .background(DS.canvas)
+    .task { await reload() }
+  }
+
+  private func reload() async {
+    loading = true
+    errorMessage = nil
+    do {
+      output = try await Terminal.tailPtyOutput(sessionId: sessionId)
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+    loading = false
   }
 }
 

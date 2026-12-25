@@ -263,6 +263,8 @@ struct AgentRow: Identifiable, Hashable {
   }
 
   var paneSessionId: String? { pane?.sessionId }
+  /// 是否为后台 PTY 托管会话（`pty-` 前缀）
+  var isHostedPty: Bool { paneSessionId.map(PtyHostProtocol.isPtySessionId) ?? false }
   /// 仅离线且已登记成员允许在左栏右键「从列表移除」（在线会话由关闭分屏/标签结束）
   var canRemoveFromList: Bool { state == .missing && conf != nil }
 
@@ -1064,6 +1066,8 @@ enum CollabTab: String, CaseIterable, Identifiable {
   var pendingSessionClose: PendingSessionClose?
   /// 关闭在线会话失败时的错误提示（由弹窗展示）
   var closeSessionError: String?
+  /// 切到外部终端接管后的轻提示（按 row.id 保存，该会话重新变为在线时自动清空）
+  var terminalHandoffNotices: [String: String] = [:]
   /// 仅用于隔离截图预览（需同时存在 HAIYIN_PREVIEW_CMD_FILE 环境变量），日常运行恒为 false
   var previewDemoError = false
   var previewDemoUnhooked = false
@@ -1095,6 +1099,11 @@ enum CollabTab: String, CaseIterable, Identifiable {
     rowIndexById = byId
     rowIndexByTitle = byTitle
     rowIndexByLowerKey = byLower
+    if !terminalHandoffNotices.isEmpty {
+      for r in next where r.state != .missing {
+        terminalHandoffNotices.removeValue(forKey: r.id)
+      }
+    }
     rowsRevision += 1
     let chatSig = next.map {
       ChatRowSignature(
@@ -1629,8 +1638,8 @@ enum CollabTab: String, CaseIterable, Identifiable {
 
     let normalizedTool = tool.lowercased()
     Task {
-      // 拿到新分屏 ID 后再原子绑定成员，避免打开标签失败时留下残留空槽位；默认静默后台开标签，不弹出 iTerm
-      guard let sessionId = try? await Terminal.openTab(plan.command, in: expanded, title: explicitTitle, activate: false) else {
+      // 拿到新后台 PTY 会话 ID 后再原子绑定成员，默认零终端窗口后台托管
+      guard let sessionId = try? await Terminal.openHostedPty(plan.command, in: expanded, title: explicitTitle) else {
         return
       }
       let bound = await Task.detached(priority: .userInitiated) {
@@ -1711,6 +1720,210 @@ enum CollabTab: String, CaseIterable, Identifiable {
         )
       }
     }
+  }
+
+  /// 在后台 PTY 无窗口恢复离线可恢复会话；若附带 `initialText` / `attachments`（离线输入框直发），
+  /// 待就绪后自动投递（agy 走 `AgyStartupDelivery` 读日志确认就绪，其余走 `PendingSendStore`）。
+  /// 成功返回 nil，失败返回错误文案。
+  @MainActor
+  func resumeHostedSession(
+    _ row: AgentRow,
+    initialText: String? = nil,
+    attachments: [String] = []
+  ) async -> String? {
+    guard !row.isCodexWorker else {
+      return "Codex 工人会话请使用「新开会话」启动"
+    }
+    guard let session = row.session else {
+      return "没找到这个会话的记录文件，无法恢复"
+    }
+    let expanded = Paths.expand(row.path)
+    let acc = launchAccount(for: row)
+    let resumeCmd = session.resumeCommand(account: acc, directory: expanded)
+    Clix.prepareWorkspaceTrustBeforeLaunch(tool: session.tool, account: acc, directory: expanded)
+
+    let explicitTitle: String? = {
+      let t = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      return t.isEmpty ? nil : t
+    }()
+
+    let sessionId: String
+    do {
+      sessionId = try await Terminal.openHostedPty(
+        resumeCmd,
+        in: expanded,
+        title: explicitTitle,
+        showAlertOnFailure: false
+      )
+    } catch {
+      return error.localizedDescription
+    }
+
+    let bound = await Task.detached(priority: .userInitiated) {
+      AgentStore.bindResumedSession(
+        sessionId: sessionId,
+        memberId: row.conf?.id ?? row.id,
+        tool: row.tool,
+        path: expanded,
+        project: row.project.isEmpty ? nil : row.project,
+        label: explicitTitle,
+        account: acc,
+        sessionFile: session.file,
+        conversationId: session.id
+      )
+    }.value
+
+    terminalHandoffNotices.removeValue(forKey: row.id)
+    if let boundId = bound?.id {
+      terminalHandoffNotices.removeValue(forKey: boundId)
+    }
+
+    while isRefreshing {
+      try? await Task.sleep(for: .milliseconds(80))
+    }
+    await refresh()
+    let initialSelected = focusLaunchedSession(
+      paneSessionId: sessionId,
+      boundMemberId: bound?.id ?? row.id,
+      expectedProject: row.project.isEmpty ? nil : row.project
+    )
+    let resolvedMemberId = initialSelected ?? bound?.id ?? row.id
+
+    let trimmedText = initialText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let hasInitialMessage = !trimmedText.isEmpty || !attachments.isEmpty
+
+    if hasInitialMessage {
+      let normalizedTool = row.tool.lowercased()
+      if normalizedTool == "agy" {
+        let composed = ComposerImages.compose(text: initialText ?? "", attachments: attachments)
+        let pendingItem = PendingSend(
+          memberId: resolvedMemberId,
+          text: initialText ?? "",
+          attachments: attachments
+        )
+        PendingSendStore.shared.add(pendingItem)
+        let outcome = await Task.detached(priority: .userInitiated) {
+          AgyStartupDelivery.deliverOpeningTask(
+            paneId: sessionId,
+            memberId: resolvedMemberId,
+            sessionTitle: explicitTitle,
+            openingTask: composed,
+            deadline: Date().addingTimeInterval(60)
+          )
+        }.value
+        await refresh()
+        syncLaunchedSelectionIfUnchanged(
+          paneSessionId: sessionId,
+          boundMemberId: bound?.id ?? row.id,
+          expectedProject: row.project.isEmpty ? nil : row.project,
+          initialSelected: initialSelected
+        )
+        if outcome.delivered {
+          PendingSendStore.shared.update(pendingItem.id, memberId: resolvedMemberId, status: .delivered)
+          return Terminal.agyDeliveryFailureMessage(for: outcome)
+        } else {
+          let detail = Terminal.agyDeliveryFailureMessage(for: outcome) ?? "agy 恢复后消息未能送达"
+          PendingSendStore.shared.update(pendingItem.id, memberId: resolvedMemberId, status: .failed(detail))
+          return detail
+        }
+      } else {
+        try? await Task.sleep(for: .milliseconds(1200))
+        while isRefreshing {
+          try? await Task.sleep(for: .milliseconds(80))
+        }
+        await refresh()
+        syncLaunchedSelectionIfUnchanged(
+          paneSessionId: sessionId,
+          boundMemberId: bound?.id ?? row.id,
+          expectedProject: row.project.isEmpty ? nil : row.project,
+          initialSelected: initialSelected
+        )
+        let finalTargetId = Self.resolveLaunchedRowId(
+          paneSessionId: sessionId,
+          boundMemberId: bound?.id ?? row.id,
+          in: rows
+        ) ?? resolvedMemberId
+        PendingSendStore.shared.submit(
+          memberId: finalTargetId,
+          text: initialText ?? "",
+          attachments: attachments
+        )
+        return nil
+      }
+    }
+
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(1500))
+      guard let self else { return }
+      await self.refresh()
+      self.syncLaunchedSelectionIfUnchanged(
+        paneSessionId: sessionId,
+        boundMemberId: bound?.id ?? row.id,
+        expectedProject: row.project.isEmpty ? nil : row.project,
+        initialSelected: initialSelected
+      )
+    }
+    return nil
+  }
+
+  /// 将在线会话切到外部可见终端接管：
+  /// - 后台 PTY 会话先停止原后台进程避免冲突，刷新状态后再在外部终端（优先 iTerm2，否则 Terminal.app）打开，并返回轻提示文案；
+  /// - 非 PTY（手动 iTerm2 会话）直接切到对应分屏。
+  @MainActor
+  func handoffToExternalTerminal(_ row: AgentRow) async -> String? {
+    guard let sid = row.paneSessionId, !sid.isEmpty else { return nil }
+    guard row.isHostedPty else {
+      Terminal.focus(session: sid)
+      return nil
+    }
+
+    let expanded = Paths.expand(row.path)
+    let acc = launchAccount(for: row)
+    let resumeCmd: String
+    if let s = row.session, !row.isCodexWorker {
+      resumeCmd = s.resumeCommand(account: acc, directory: expanded)
+      Clix.prepareWorkspaceTrustBeforeLaunch(tool: s.tool, account: acc, directory: expanded)
+    } else if row.isCodexWorker {
+      resumeCmd = Clix.launchPlan(
+        tool: "codex",
+        account: acc,
+        role: .worker,
+        preset: nil,
+        extraPrompt: nil,
+        useDefaultRulesWhenNoPreset: true,
+        directory: expanded
+      ).command
+      Clix.prepareWorkspaceTrustBeforeLaunch(tool: "codex", account: acc, directory: expanded)
+    } else {
+      resumeCmd = ""
+    }
+
+    let wasSelected = (selected == row.id)
+    let closedSessionFile = row.session?.file
+
+    await Task.detached(priority: .userInitiated) {
+      try? PtyHostClient.stop(sessionId: sid)
+    }.value
+
+    while isRefreshing {
+      try? await Task.sleep(for: .milliseconds(80))
+    }
+    await refresh()
+
+    let notice = "已在终端打开，处理完关掉终端后，回到这里发消息会自动恢复后台会话"
+    var noticeTargetId = row.id
+    if !rows.contains(where: { $0.id == row.id }),
+       let file = closedSessionFile,
+       let offlineMatch = rows.first(where: { $0.session?.file == file }) {
+      noticeTargetId = offlineMatch.id
+      if wasSelected {
+        selected = offlineMatch.id
+      }
+    }
+    terminalHandoffNotices[noticeTargetId] = notice
+
+    Terminal.openInExternalTerminal(resumeCmd, in: expanded, title: row.title)
+    return notice
   }
 
   nonisolated static func buildRows(_ d: CollabData, config: HaiyinConfig? = nil, roles: [RoleRecord]? = nil) -> [AgentRow] {
@@ -2122,6 +2335,113 @@ enum AgentStore {
       role: .none,
       account: cleanAcc,
       model: cleanModel,
+      updatedAt: now,
+      autoNamed: true
+    )
+    list.append(record)
+    return record
+  }
+
+  /// 后台 PTY 恢复离线会话后，将原成员记录（或未登记的历史会话）绑定到新 `pty-...` ID。
+  @discardableResult
+  static func bindResumedSession(
+    sessionId: String,
+    memberId: String,
+    tool: String,
+    path: String,
+    project: String? = nil,
+    label: String? = nil,
+    account: String? = nil,
+    sessionFile: String? = nil,
+    conversationId: String? = nil
+  ) -> MemberRecord? {
+    var result: MemberRecord?
+    try? MemberStore.update { list in
+      result = bindResumedSessionRecord(
+        sessionId: sessionId,
+        memberId: memberId,
+        tool: tool,
+        path: path,
+        project: project,
+        label: label,
+        account: account,
+        sessionFile: sessionFile,
+        conversationId: conversationId,
+        in: &list
+      )
+    }
+    return result
+  }
+
+  /// 纯函数：将恢复出的 `sessionId` 写回原成员记录（优先按 memberId，其次按 sessionFile / conversationId）；
+  /// 若原记录未登记则新增一条自动记录关联该会话文件与新 `sessionId`。
+  @discardableResult
+  static func bindResumedSessionRecord(
+    sessionId: String,
+    memberId: String,
+    tool: String,
+    path: String,
+    project: String? = nil,
+    label: String? = nil,
+    account: String? = nil,
+    sessionFile: String? = nil,
+    conversationId: String? = nil,
+    in list: inout [MemberRecord]
+  ) -> MemberRecord? {
+    guard let cleanSessionId = normalizedNonEmpty(sessionId) else { return nil }
+    let cleanMemberId = normalizedNonEmpty(memberId)
+    let cleanFile = normalizedNonEmpty(sessionFile)
+    let cleanConvId = normalizedNonEmpty(conversationId)
+    let now = HaiyinTime.nowISO()
+
+    // 先找到目标已有成员
+    let matchIndex: Int? = {
+      if let mid = cleanMemberId, let idx = list.firstIndex(where: { $0.id == mid }) {
+        return idx
+      }
+      if let file = cleanFile, let idx = list.firstIndex(where: { $0.sessionFile == file }) {
+        return idx
+      }
+      if let cid = cleanConvId, let idx = list.firstIndex(where: { $0.conversationId == cid }) {
+        return idx
+      }
+      return nil
+    }()
+
+    if let idx = matchIndex {
+      let targetId = list[idx].id
+      // 清理定时刷新可能为该新 sessionId 抢先建的重复临时记录
+      list.removeAll { rec in
+        rec.id != targetId && rec.sessionId == cleanSessionId && rec.autoNamed == true
+      }
+      guard let refreshedIdx = list.firstIndex(where: { $0.id == targetId }) else { return nil }
+      list[refreshedIdx].sessionId = cleanSessionId
+      if list[refreshedIdx].sessionFile == nil { list[refreshedIdx].sessionFile = cleanFile }
+      if list[refreshedIdx].conversationId == nil { list[refreshedIdx].conversationId = cleanConvId }
+      list[refreshedIdx].updatedAt = now
+      return list[refreshedIdx]
+    }
+
+    // 未登记的历史会话：清理同 sessionId 临时记录后建一条自动记录以维持关联
+    list.removeAll { rec in
+      rec.sessionId == cleanSessionId && rec.autoNamed == true
+    }
+    let normalizedTool = tool.lowercased()
+    let aiTool = AITool(rawValue: normalizedTool) ?? .unknown
+    let expanded = HaiyinPaths.expand(path)
+    let resolvedProj = resolvedProjectName(explicit: normalizedNonEmpty(project), expandedPath: expanded)
+    let id = MemberStore.autoName(tool: aiTool, path: expanded, existing: list)
+    let record = MemberRecord(
+      id: id,
+      name: normalizedNonEmpty(label) ?? id,
+      tool: aiTool,
+      sessionId: cleanSessionId,
+      sessionFile: cleanFile,
+      conversationId: cleanConvId,
+      path: expanded,
+      project: resolvedProj,
+      role: .none,
+      account: normalizedNonEmpty(account),
       updatedAt: now,
       autoNamed: true
     )

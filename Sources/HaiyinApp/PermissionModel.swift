@@ -99,14 +99,31 @@ final class PermissionModel {
   var busy = false
   var message: String?
 
+  /// 是否需要在左栏「设置」亮红点（纯静态函数，明确不包含可选的 iTerm2 自动化权限）
+  nonisolated static func shouldShowAttention(
+    recording: AccessState,
+    notifications: AccessState,
+    cliLinkNeedsAttention: Bool,
+    activeToolNeedsAttention: Bool,
+    hooksDisabledWithTools: Bool
+  ) -> Bool {
+    [recording, notifications].contains(where: \.needsAttention)
+      || cliLinkNeedsAttention
+      || activeToolNeedsAttention
+      || hooksDisabledWithTools
+  }
+
   var needsAttention: Bool {
-    // 「停用」的 AI 工具不算缺项（T160）
+    // 「停用」的 AI 工具不算缺项（T160）；iTerm2 自动化权限已降级为可选，不亮红点（T222）
     let disabled = Set(ConfigStore.shared.config.disabledTools)
     let active = tools.filter { !disabled.contains($0.tool.rawValue) }
-    return [automation, recording, notifications].contains(where: \.needsAttention)
-      || (cliLink?.needsAttention ?? false)
-      || active.contains(where: \.needsAttention)
-      || (!ConfigStore.shared.config.useHooksForStatus && active.contains { $0.path != nil })
+    return Self.shouldShowAttention(
+      recording: recording,
+      notifications: notifications,
+      cliLinkNeedsAttention: cliLink?.needsAttention ?? false,
+      activeToolNeedsAttention: active.contains(where: \.needsAttention),
+      hooksDisabledWithTools: !ConfigStore.shared.config.useHooksForStatus && active.contains { $0.path != nil }
+    )
   }
 
   nonisolated private static let iterm = "com.googlecode.iterm2"

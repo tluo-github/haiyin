@@ -57,8 +57,8 @@ struct PermissionsPane: View {
           .textSelection(.enabled)
       }
       VStack(spacing: 0) {
-        systemRow("自动化 · 控制 iTerm2", "开标签、分屏、往终端里打字", model.automation,
-                  "Privacy_Automation", model.requestAutomation)
+        systemRow("自动化 · 控制 iTerm2", "可选 · 仅在使用 iTerm2 标签或『去 iTerm』时需要（默认后台 PTY 无需此项）", model.automation,
+                  "Privacy_Automation", optional: true, model.requestAutomation)
         Divider()
         systemRow("屏幕录制", "海印截图（Control + Command + A）", model.recording,
                   "Privacy_ScreenCapture", model.requestRecording)
@@ -391,6 +391,7 @@ struct PermissionsPane: View {
   }
 
   private func systemRow(_ title: String, _ detail: String, _ state: AccessState, _ pane: String,
+                         optional: Bool = false,
                          _ request: @escaping () -> Void) -> some View {
     let screen = pane == "Privacy_ScreenCapture"
     let status: String = switch state {
@@ -400,7 +401,7 @@ struct PermissionsPane: View {
     case .stopped: "未运行"
     default: "未授权"
     }
-    let ok: Bool? = state == .granted ? true : (state.needsAttention ? false : nil)
+    let ok: Bool? = state == .granted ? true : (!optional && state.needsAttention ? false : nil)
     return HStack(spacing: 10) {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.subheadline.weight(.medium))

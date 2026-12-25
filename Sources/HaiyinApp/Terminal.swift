@@ -5,6 +5,11 @@ import HaiyinCore
 /// 通过临时脚本 + `create tab ... command` 直接启动，避免 `write text` 在 zsh 尚未初始化完时
 /// 出现开头重复回显、多行长 prompt 被 PTY 1024 字节截断乱码的问题；命令结束后自动 `exec /bin/zsh -l` 留在当前目录。
 enum Terminal {
+  enum ExternalTerminalKind: Equatable {
+    case iterm
+    case terminalApp
+  }
+
   enum LaunchError: LocalizedError {
     case osascriptFailed(String)
     case missingSessionId
@@ -15,6 +20,99 @@ enum Terminal {
         return msg.isEmpty ? "没能在 iTerm 里打开" : msg
       case .missingSessionId:
         return "新标签已开，但没拿到分屏 ID"
+      }
+    }
+  }
+
+  /// 检测本机是否安装 iTerm2
+  static func isITermInstalled() -> Bool {
+    NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.googlecode.iterm2") != nil
+  }
+
+  /// 根据是否安装 iTerm2 决定外部终端目标（纯函数，便于单测）
+  static func externalTerminalTarget(itermInstalled: Bool) -> ExternalTerminalKind {
+    itermInstalled ? .iterm : .terminalApp
+  }
+
+  /// 在后台 PTY 守护进程中无窗口启动会话，返回新的 `pty-...` 会话 ID。
+  static func openHostedPty(
+    _ command: String,
+    in dir: String,
+    title: String? = nil,
+    showAlertOnFailure: Bool = true
+  ) async throws -> String {
+    let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTitle = ITermBridge.normalizeTitle(title)
+    let resolvedTitle: String? = cleanTitle.isEmpty ? nil : cleanTitle
+    do {
+      let session = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PtySessionInfo, Error>) in
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            let info = try PtyHostClient.start(
+              command: cmd,
+              directory: dir,
+              title: resolvedTitle
+            )
+            continuation.resume(returning: info)
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+      guard !session.sessionId.isEmpty else {
+        throw LaunchError.missingSessionId
+      }
+      return session.sessionId
+    } catch {
+      if showAlertOnFailure {
+        presentSimpleFailure(title: "没能在后台启动会话", detail: error.localizedDescription)
+      }
+      throw error
+    }
+  }
+
+  /// 在外部可见终端打开并激活会话：优先 iTerm2，未装则退回系统自带 Terminal.app。
+  static func openInExternalTerminal(_ command: String, in dir: String, title: String? = nil) {
+    switch externalTerminalTarget(itermInstalled: isITermInstalled()) {
+    case .iterm:
+      run(command, in: dir)
+    case .terminalApp:
+      let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleanTitle = ITermBridge.normalizeTitle(title)
+      let launchCmd: String
+      if let created = makeLaunchScript(command: cmd, dir: dir, title: cleanTitle.isEmpty ? nil : cleanTitle) {
+        launchCmd = created.launchCmd
+      } else {
+        launchCmd = cmd.isEmpty ? "cd \(shq(dir))" : "cd \(shq(dir)) && \(cmd)"
+      }
+      let script = """
+      tell application "Terminal"
+        activate
+        do script \(appleString(launchCmd))
+      end tell
+      """
+      osascript(script, failure: "没能在终端里打开", includeITermHint: false)
+    }
+  }
+
+  /// 向后台 PTY 会话发送 Esc 打断当前操作
+  static func interruptPty(sessionId: String) {
+    guard !sessionId.isEmpty else { return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      try? PtyHostClient.pressEscape(sessionId: sessionId)
+    }
+  }
+
+  /// 读取后台 PTY 会话最近输出（已剥离 ANSI/OSC，排错查看用）
+  static func tailPtyOutput(sessionId: String) async throws -> String {
+    try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          let output = try PtyHostClient.tail(sessionId: sessionId)
+          continuation.resume(returning: output)
+        } catch {
+          continuation.resume(throwing: error)
+        }
       }
     }
   }
@@ -322,11 +420,25 @@ enum Terminal {
     }
   }
 
-  private static func presentAppleScriptFailure(title: String, detail: String) {
+  private static func presentSimpleFailure(title: String, detail: String) {
+    DispatchQueue.main.async {
+      let a = NSAlert()
+      a.alertStyle = .warning
+      a.messageText = title
+      a.informativeText = detail
+      a.runModal()
+    }
+  }
+
+  private static func presentAppleScriptFailure(title: String, detail: String, includeITermHint: Bool = true) {
     DispatchQueue.main.async {
       let a = NSAlert()
       a.messageText = title
-      a.informativeText = detail + "\n\n第一次用时 macOS 会问是否允许“海印”控制 iTerm，要点允许；点错了到 系统设置 → 隐私与安全性 → 自动化 里打开。"
+      if includeITermHint {
+        a.informativeText = detail + "\n\n第一次用时 macOS 会问是否允许“海印”控制 iTerm，要点允许；点错了到 系统设置 → 隐私与安全性 → 自动化 里打开。"
+      } else {
+        a.informativeText = detail
+      }
       a.runModal()
     }
   }
@@ -354,7 +466,7 @@ enum Terminal {
   }
 
   /// 后台跑一段 AppleScript；失败时弹窗说明（多半是「自动化」授权没给）
-  static func osascript(_ script: String, failure: String) {
+  static func osascript(_ script: String, failure: String, includeITermHint: Bool = true) {
     DispatchQueue.global(qos: .userInitiated).async {
       let p = Process()
       p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -367,7 +479,7 @@ enum Terminal {
       p.waitUntilExit()
       guard p.terminationStatus != 0 else { return }
       let msg = String(decoding: data, as: UTF8.self)
-      presentAppleScriptFailure(title: failure, detail: msg)
+      presentAppleScriptFailure(title: failure, detail: msg, includeITermHint: includeITermHint)
     }
   }
 

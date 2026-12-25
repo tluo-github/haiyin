@@ -18,8 +18,12 @@ struct ChatView: View {
   /// 底栏右侧展示的模型与额度（由 AgentDetail 从 stats / LiveQuota 传入）
   var modelName: String? = nil
   var quota: QuotaInfo? = nil
-  /// 离线时「在 iTerm 恢复」回调（与会话头共用同一套恢复逻辑）
+  /// 离线时「后台恢复」回调（与会话头共用同一套恢复逻辑）
   var onResume: (() -> Void)? = nil
+  /// 离线可恢复会话在输入框直接发送消息时的回调（自动后台恢复并投递）
+  var onResumeAndSend: ((String, [String]) -> Void)? = nil
+  /// 点击「在终端打开」或「去 iTerm」的接管回调
+  var onOpenInTerminal: (() -> Void)? = nil
   @State private var loadingEarlier = false
   @State private var firstMessage = CGRect.zero
   @State private var firstRow = CGRect.zero
@@ -160,6 +164,7 @@ struct ChatView: View {
                       baseDirs: baseDirs,
                       readingWidth: readingWidth,
                       isTurnEnd: isTurnEnd(at: fullIdx),
+                      onOpenInTerminal: onOpenInTerminal,
                       onPreview: onPreview
                     )
                     .background {
@@ -359,7 +364,9 @@ struct ChatView: View {
       modelName: modelName,
       quota: quota,
       hasActiveQuestion: activeQuestion,
-      onResume: onResume
+      onResume: onResume,
+      onResumeAndSend: onResumeAndSend,
+      onOpenInTerminal: onOpenInTerminal
     )
     .id(row.id)
     .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -471,6 +478,7 @@ private struct ChatMessage: View {
   var readingWidth: CGFloat
   /// 这一轮最后一条 AI 回复（后面紧跟用户消息或已是最后一条）：操作行常显
   var isTurnEnd = false
+  var onOpenInTerminal: (() -> Void)? = nil
   var onPreview: ((PreviewTarget) -> Void)?
   @State private var expanded = false
   @State private var toolsExpanded = false
@@ -613,7 +621,13 @@ private struct ChatMessage: View {
             await DirectSendRunner.send(memberId: row.id, text: replyText, cancelPrompt: true)
           },
           onFocusTerminal: row.paneSessionId.map { paneId in
-            { Terminal.focus(session: paneId) }
+            {
+              if let onOpenInTerminal {
+                onOpenInTerminal()
+              } else {
+                Terminal.focus(session: paneId)
+              }
+            }
           }
         )
       }
@@ -2551,13 +2565,15 @@ final class ComposerDraftStore {
   }
 }
 
-/// 底栏：多行输入框（回车经 `haiyin send` 原文投递）+ 框下方单行状态与模型/额度信息。
-private struct StatusFooterBar: View {
+/// 底栏：多行输入框（回车经 `haiyin send` 原文投递，离线可恢复会话直发自动后台恢复）+ 框下方单行状态与模型/额度信息。
+struct StatusFooterBar: View {
   var row: AgentRow
   var modelName: String? = nil
   var quota: QuotaInfo? = nil
   var hasActiveQuestion: Bool = false
   var onResume: (() -> Void)? = nil
+  var onResumeAndSend: ((String, [String]) -> Void)? = nil
+  var onOpenInTerminal: (() -> Void)? = nil
 
   @State private var draft: String
   @State private var attachments: [String]
@@ -2570,13 +2586,17 @@ private struct StatusFooterBar: View {
     modelName: String? = nil,
     quota: QuotaInfo? = nil,
     hasActiveQuestion: Bool = false,
-    onResume: (() -> Void)? = nil
+    onResume: (() -> Void)? = nil,
+    onResumeAndSend: ((String, [String]) -> Void)? = nil,
+    onOpenInTerminal: (() -> Void)? = nil
   ) {
     self.row = row
     self.modelName = modelName
     self.quota = quota
     self.hasActiveQuestion = hasActiveQuestion
     self.onResume = onResume
+    self.onResumeAndSend = onResumeAndSend
+    self.onOpenInTerminal = onOpenInTerminal
     let saved = ComposerDraftStore.shared.load(row.id)
     _draft = State(initialValue: saved.text)
     _attachments = State(initialValue: saved.attachments)
@@ -2643,7 +2663,7 @@ private struct StatusFooterBar: View {
             .foregroundStyle(.tertiary)
             .fixedSize()
           Button(action: onResume) {
-            Text("在 iTerm 恢复")
+            Text("后台恢复")
               .font(.system(size: 11, weight: .medium))
               .foregroundStyle(Color.accentColor)
               .underline(resumeHover)
@@ -2669,9 +2689,13 @@ private struct StatusFooterBar: View {
               .foregroundStyle(.tertiary)
               .fixedSize()
             Button {
-              Terminal.focus(session: id)
+              if row.isHostedPty {
+                onOpenInTerminal?()
+              } else {
+                Terminal.focus(session: id)
+              }
             } label: {
-              Text(row.state == .waiting ? (hasActiveQuestion ? "去 iTerm 作答" : "去 iTerm 批准") : "去 iTerm 处理")
+              Text(terminalActionLabel)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(row.state == .error ? DS.stateError : AgentState.waiting.color)
                 .underline(terminalHover)
@@ -2814,9 +2838,26 @@ private struct StatusFooterBar: View {
     }
   }
 
-  /// 离线 / 无分屏 / 普通终端不能发
+  /// 在线非 shell 会话可发；离线但有历史会话文件且非 Codex 工人也可直接输入发送（自动后台恢复）
+  static func canCompose(row: AgentRow) -> Bool {
+    guard row.tool != "shell" else { return false }
+    if row.state != .missing && row.paneSessionId != nil {
+      return true
+    }
+    return row.state == .missing && row.session != nil && !row.isCodexWorker
+  }
+
+  private var isOfflineResumable: Bool {
+    row.state == .missing && row.session != nil && !row.isCodexWorker && row.tool != "shell"
+  }
+
+  private var terminalActionLabel: String {
+    if row.isHostedPty { return "在终端打开" }
+    return row.state == .waiting ? (hasActiveQuestion ? "去 iTerm 作答" : "去 iTerm 批准") : "去 iTerm 处理"
+  }
+
   private var canCompose: Bool {
-    row.state != .missing && row.paneSessionId != nil && row.tool != "shell"
+    Self.canCompose(row: row)
   }
 
   private var canSubmit: Bool {
@@ -2824,31 +2865,45 @@ private struct StatusFooterBar: View {
   }
 
   private var placeholder: String {
+    if isOfflineResumable { return "未运行 · 直接发消息会自动在后台恢复会话" }
     if row.state == .missing { return "对方已离线，无法发送" }
-    if row.paneSessionId == nil { return "没有 iTerm 分屏，无法发送" }
-    if row.tool == "shell" { return "普通终端不支持直接发送，请去 iTerm" }
+    if row.paneSessionId == nil { return "没有活跃终端，无法发送" }
+    if row.tool == "shell" { return "普通终端不支持直接发送，请去终端" }
     if hasActiveQuestion {
-      return "AI 正在等待回答上方询问（可直接点选提交，或点「去 iTerm」作答）"
+      return row.isHostedPty
+        ? "AI 正在等待回答上方询问（可直接点选提交，或点「在终端打开」作答）"
+        : "AI 正在等待回答上方询问（可直接点选提交，或点「去 iTerm」作答）"
     }
     switch row.state {
     case .working: return "发消息给 \(row.title)（对方正忙，会排队，停下后送达）"
-    case .waiting: return "发消息给 \(row.title)（对方在等批准，会排队；批准请去 iTerm）"
+    case .waiting:
+      return row.isHostedPty
+        ? "发消息给 \(row.title)（对方在等批准，会排队；批准请点「在终端打开」）"
+        : "发消息给 \(row.title)（对方在等批准，会排队；批准请去 iTerm）"
     default: return "发消息给 \(row.title)，回车发送，Shift+回车换行"
     }
   }
 
   private func submit() {
     guard canSubmit else { return }
-    PendingSendStore.shared.submit(memberId: row.id, text: draft, attachments: attachments)
+    let text = draft
+    let files = attachments
     draft = ""
     attachments = []
     ComposerDraftStore.shared.clear(row.id)
+    if isOfflineResumable {
+      onResumeAndSend?(text, files)
+    } else {
+      PendingSendStore.shared.submit(memberId: row.id, text: text, attachments: files)
+    }
   }
 
   static func detailLine(for row: AgentRow) -> String? {
     if row.state == .missing { return nil }
     if row.state == .error {
-      return "请切到 iTerm 查看报错，切换账号或重新发消息后自动恢复"
+      return row.isHostedPty
+        ? "可点「在终端打开」查看报错，切换账号或重新发消息后自动恢复"
+        : "请切到 iTerm 查看报错，切换账号或重新发消息后自动恢复"
     }
     if row.state == .waiting, let wd = row.waitingDetail, !wd.isEmpty { return wd }
     if row.unrecognized { return row.unrecognizedHint }
