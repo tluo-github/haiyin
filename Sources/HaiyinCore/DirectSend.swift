@@ -55,6 +55,13 @@ extension HaiyinCoordinator {
   /// 发送一次 Ctrl+C 钩子（单测注入，默认走 ITermBridge.pressCtrlC）
   typealias CtrlCPresser = (_ paneId: String, _ timeout: TimeInterval) throws -> Void
 
+  /// 定位 agy 进程日志文件路径钩子（单测注入）
+  typealias AgyLogFinder = (_ target: AgentPresence, _ paneId: String) -> String?
+
+  /// agy 重置斜杠命令通过日志确认新会话的等待上限与轮询间隔（秒）
+  static let agyResetWaitLimit: TimeInterval = 3.0
+  static let agyResetPollInterval: TimeInterval = 0.1
+
   /// 清空 Claude 输入框残留后短等时长（秒）
   static let pendingLineClearDelay: TimeInterval = 0.12
 
@@ -155,7 +162,14 @@ extension HaiyinCoordinator {
         pressCtrlC: pressCtrlC
       )
       let report = deliver?(target, pane.sessionId, text, deadline)
-        ?? deliverDirect(target: target, paneId: pane.sessionId, text: text, deadline: deadline)
+        ?? deliverDirect(
+          target: target,
+          paneId: pane.sessionId,
+          text: text,
+          deadline: deadline,
+          hooksDir: hooksDir,
+          pendingClearDir: pendingClearDir
+        )
       guard report.delivered else {
         throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
       }
@@ -264,7 +278,14 @@ extension HaiyinCoordinator {
       pressCtrlC: pressCtrlC
     )
     let report = deliver?(deliveryTarget, paneId, text, deadline)
-      ?? deliverDirect(target: deliveryTarget, paneId: paneId, text: text, deadline: deadline)
+      ?? deliverDirect(
+        target: deliveryTarget,
+        paneId: paneId,
+        text: text,
+        deadline: deadline,
+        hooksDir: hooksDir,
+        pendingClearDir: pendingClearDir
+      )
     guard report.delivered else {
       throw HaiyinError.invalidArgument("投递失败（\(target.name)）：\(report.error ?? "未确认送达")")
     }
@@ -412,7 +433,8 @@ extension HaiyinCoordinator {
 
   /// 默认立即投递：
   /// - agy 普通消息（非斜杠命令）：复用 `AgyStartupDelivery.deliverOpeningTask`（直打 / 括号粘贴 / 超长落盘，读启动日志确认，没送达重投同一份全文）；
-  /// - agy 斜杠命令（如 `/clear`、`/new`、`/compact`、`/model`）：由 agy TUI 本地拦截不写 HandleUserInput 日志，跳过 `AgyStartupDelivery`，走 `sendLine` + `confirmDelivery`（`confirmSlashDelivery` 短等待）；
+  /// - agy 重置斜杠命令（`/clear`、`/new`、`/reset`）：由 agy TUI 本地拦截且切空会话时不立即触发 `SessionStart` hook；走 `sendLine` 后轮询 agy 日志确认新会话 ID，并同步写入海印 `HookStore` 的 `SessionStart(source: "clear")` 换绑；
+  /// - agy 其他斜杠命令（如 `/compact`、`/model`）：走 `sendLine` + `confirmDelivery`（`confirmSlashDelivery` 短等待）；
   /// - Claude / Codex：单行 ≤ 500 字直打，否则括号粘贴保留换行；再按 hooks `UserPromptSubmit` 确认（同 say，不整段重投以免重复）。
   static func deliverDirect(
     target: AgentPresence,
@@ -424,8 +446,9 @@ extension HaiyinCoordinator {
     agyDeliver: DirectDeliver? = nil,
     sendLine: LineSender? = nil,
     pasteText: TextPaster? = nil,
+    findAgyLog: AgyLogFinder? = nil,
     slashWaitLimit: TimeInterval? = nil,
-    slashPollInterval: TimeInterval = 0.25
+    slashPollInterval: TimeInterval? = nil
   ) -> DeliveryReport {
     clearPendingInputLineIfNeeded(
       paneId: paneId,
@@ -452,6 +475,20 @@ extension HaiyinCoordinator {
         state: target.state,
         error: out.delivered ? nil : (out.warning ?? "未确认送达"),
         note: note
+      )
+    }
+
+    if target.tool == .agy && DeliveryProbe.isResetSlashCommand(text) {
+      return deliverAgyResetSlashCommand(
+        target: target,
+        paneId: paneId,
+        text: text,
+        deadline: deadline,
+        hooksDir: hooksDir,
+        sendLine: sendLine,
+        findAgyLog: findAgyLog,
+        waitLimit: slashWaitLimit ?? agyResetWaitLimit,
+        pollInterval: slashPollInterval ?? agyResetPollInterval
       )
     }
 
@@ -484,7 +521,122 @@ extension HaiyinCoordinator {
       allowEnterRetry: target.stateSource == "hook" && target.state != .waiting,
       deadline: deadline,
       slashWaitLimit: slashWaitLimit,
-      slashPollInterval: slashPollInterval
+      slashPollInterval: slashPollInterval ?? 0.25
     )
+  }
+
+  /// agy 执行 `/clear`、`/new`、`/reset` 后，只读轮询 agy 日志确认新会话 ID，
+  /// 并向海印本地 `HookStore` 写入 `SessionStart(source: "clear")` 实现即时换绑与界面清空。
+  private static func deliverAgyResetSlashCommand(
+    target: AgentPresence,
+    paneId: String,
+    text: String,
+    deadline: Date,
+    hooksDir: String,
+    sendLine: LineSender?,
+    findAgyLog: AgyLogFinder?,
+    waitLimit: TimeInterval,
+    pollInterval: TimeInterval
+  ) -> DeliveryReport {
+    let logPath = (findAgyLog ?? { t, _ in resolveAgyLogPath(target: t) })(target, paneId)
+    let beforeConvId: String? = {
+      let fromLog = logPath.flatMap { AgyLog.readLogTail(at: $0) }.flatMap { AgyLog.latestConversationId(logText: $0) }
+      let raw = fromLog ?? target.conversationId
+      let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+      return (trimmed?.isEmpty == false) ? trimmed : nil
+    }()
+
+    let timeout = max(2, min(15, deadline.timeIntervalSinceNow))
+    var probe = DeliveryProbe(paneId: paneId, tool: target.tool, hooksDir: hooksDir)
+    do {
+      if let sendLine {
+        try sendLine(paneId, text, timeout)
+      } else {
+        try ITermBridge.sendLine(sessionId: paneId, text: text, timeout: timeout)
+      }
+    } catch {
+      return DeliveryReport(target: target.name, delivered: false, state: target.state, error: error.localizedDescription)
+    }
+
+    let resetDeadline = min(Date().addingTimeInterval(waitLimit), deadline)
+    while true {
+      if probe.checkSlash(command: text) == .found {
+        return DeliveryReport(target: target.name, delivered: true, state: .idle)
+      }
+      if let logPath,
+         let tail = AgyLog.readLogTail(at: logPath),
+         let newConvId = AgyLog.latestConversationId(logText: tail),
+         !newConvId.isEmpty,
+         newConvId != beforeConvId {
+        let newTranscriptPath = agyTranscriptPath(for: newConvId, existingSessionFile: target.sessionFile)
+        var payloadObj: [String: Any] = [
+          "hookEventName": "SessionStart",
+          "source": "clear",
+          "conversationId": newConvId,
+          "transcriptPath": newTranscriptPath,
+        ]
+        let trimmedCwd = target.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCwd.isEmpty {
+          payloadObj["cwd"] = trimmedCwd
+        }
+        if let payloadData = try? JSONSerialization.data(withJSONObject: payloadObj) {
+          _ = HookStore.ingest(
+            tool: .agy,
+            stdinData: payloadData,
+            env: ["HAIYIN_PANE_ID": paneId],
+            now: Date(),
+            hooksDir: hooksDir
+          )
+        }
+        return DeliveryReport(target: target.name, delivered: true, state: .idle)
+      }
+
+      let remaining = resetDeadline.timeIntervalSinceNow
+      if remaining <= 0 {
+        return DeliveryReport(
+          target: target.name,
+          delivered: true,
+          state: target.state,
+          note: "斜杠命令不触发提交事件，已按回车，未核对"
+        )
+      }
+      Thread.sleep(forTimeInterval: min(pollInterval, remaining))
+    }
+  }
+
+  /// 定位目标 agy 进程的当前日志文件路径（只读）。
+  private static func resolveAgyLogPath(target: AgentPresence) -> String? {
+    let resolvedPid: Int32? = {
+      if let pid = target.pid, pid > 0 { return pid }
+      if let tty = target.pane?.tty, !tty.isEmpty,
+         let proc = ProcessScanner.aiProcessesByTTY([tty])[tty],
+         proc.tool == .agy, proc.pid > 0 {
+        return proc.pid
+      }
+      return nil
+    }()
+    guard let pid = resolvedPid else { return nil }
+    if let fdPath = ProcessScanner.openFilePath(pid: pid, fd: 1),
+       fdPath.hasSuffix(AgyLog.fileSuffix),
+       FileManager.default.fileExists(atPath: fdPath) {
+      return fdPath
+    }
+    guard let startDate = ProcessScanner.startDate(pid: pid) else { return nil }
+    return AgyLog.findLog(pid: pid, startDate: startDate)
+  }
+
+  /// 构造 agy 新会话记录文件路径：若旧会话路径符合 `.../brain/<oldId>/...` 则沿用其 `brain` 根目录。
+  static func agyTranscriptPath(for conversationId: String, existingSessionFile: String?) -> String {
+    if let existing = existingSessionFile?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+      let expanded = HaiyinPaths.expand(existing)
+      if let range = expanded.range(of: "/brain/", options: .backwards) {
+        let afterBrain = expanded[range.upperBound...]
+        if let nextSlash = afterBrain.firstIndex(of: "/"), nextSlash > afterBrain.startIndex {
+          let brainRoot = String(expanded[..<range.upperBound])
+          return brainRoot + "\(conversationId)/.system_generated/logs/transcript_full.jsonl"
+        }
+      }
+    }
+    return NSHomeDirectory() + "/.gemini/antigravity-cli/brain/\(conversationId)/.system_generated/logs/transcript_full.jsonl"
   }
 }
