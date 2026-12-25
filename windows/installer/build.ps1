@@ -1,0 +1,37 @@
+﻿# 打海印 Windows 安装包：dotnet publish（x64 自带运行时）→ Inno Setup 编译。
+# 用法：pwsh windows/installer/build.ps1 [-OutputDir <目录>] [-Version 0.1.0]
+param(
+    [string]$OutputDir = (Join-Path $PSScriptRoot 'output'),
+    [string]$Version
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+
+if (-not $Version) {
+    $Version = ([xml](Get-Content (Join-Path $root 'Directory.Build.props'))).Project.PropertyGroup.Version | Select-Object -First 1
+}
+
+$dotnetRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet'
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue) -and (Test-Path $dotnetRoot)) {
+    $env:PATH = "$dotnetRoot;$env:PATH"; $env:DOTNET_ROOT = $dotnetRoot
+}
+
+$iscc = @(
+    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+    (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+    (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw '没找到 Inno Setup 6（ISCC.exe）' }
+
+$publish = Join-Path $PSScriptRoot 'publish'
+if (Test-Path $publish) { Remove-Item $publish -Recurse -Force }
+
+dotnet publish (Join-Path $root 'src\Haiyin.App\Haiyin.App.csproj') -c Release -p:Platform=x64 -r win-x64 --self-contained true -o $publish
+if ($LASTEXITCODE) { throw "dotnet publish 失败：$LASTEXITCODE" }
+if (-not (Test-Path (Join-Path $publish 'cli\haiyin.exe'))) { throw '发布目录缺少 cli\haiyin.exe' }
+
+New-Item -ItemType Directory -Force $OutputDir | Out-Null
+& $iscc /Q "/DAppVersion=$Version" "/DSourceDir=$publish" "/DOutputDir=$OutputDir" (Join-Path $PSScriptRoot 'haiyin.iss')
+if ($LASTEXITCODE) { throw "ISCC 失败：$LASTEXITCODE" }
+
+Get-ChildItem $OutputDir -Filter "*$Version*.exe" | Select-Object FullName, @{n='MB'; e={[math]::Round($_.Length / 1MB, 1)}}
