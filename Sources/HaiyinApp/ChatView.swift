@@ -24,6 +24,10 @@ struct ChatView: View {
   var onResumeAndSend: ((String, [String]) -> Void)? = nil
   /// 点击「在终端打开」或「去 iTerm」的接管回调
   var onOpenInTerminal: (() -> Void)? = nil
+  /// T224：按 Esc 尝试打断当前运行中会话（或先关预览栏），返回 true 表示已消费
+  var onInterrupt: (() -> Bool)? = nil
+  /// T224：刚发送过打断请求的轻量视觉反馈态
+  var interruptSent: Bool = false
   @State private var loadingEarlier = false
   @State private var firstMessage = CGRect.zero
   @State private var firstRow = CGRect.zero
@@ -383,7 +387,9 @@ struct ChatView: View {
       WorkingNowBar(
         activity: workingActivity,
         fallbackDetailLine: StatusFooterBar.detailLine(for: row),
-        baseDirs: baseDirs
+        baseDirs: baseDirs,
+        canInterrupt: EscapeInterruptPolicy.canInterrupt(row: row),
+        interruptSent: interruptSent
       )
       .frame(maxWidth: ChatLayout.readingMaxWidth, alignment: .leading)
       .padding(.horizontal, ChatLayout.readingHorizontalMargin)
@@ -399,7 +405,8 @@ struct ChatView: View {
       hasActiveQuestion: activeQuestion,
       onResume: onResume,
       onResumeAndSend: onResumeAndSend,
-      onOpenInTerminal: onOpenInTerminal
+      onOpenInTerminal: onOpenInTerminal,
+      onInterrupt: onInterrupt
     )
     .id(row.id)
     .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -2501,6 +2508,8 @@ private struct WorkingNowBar: View {
   var activity: WorkingActivity
   var fallbackDetailLine: String? = nil
   var baseDirs: [String] = []
+  var canInterrupt: Bool = false
+  var interruptSent: Bool = false
 
   /// 文案优先级：当前工具名 → 状态详情 → 兜底「思考中…」
   static func resolveLabel(activeToolLabel: String?, detailLine: String?) -> String {
@@ -2573,6 +2582,24 @@ private struct WorkingNowBar: View {
           .foregroundStyle(.secondary)
           .fixedSize()
         }
+
+        if canInterrupt {
+          Text(interruptSent ? "已发送打断…" : "Esc 打断")
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(interruptSent ? Color.accentColor : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+              Capsule()
+                .fill(interruptSent ? Color.accentColor.opacity(0.12) : DS.subtleFill)
+            )
+            .overlay(
+              Capsule()
+                .strokeBorder(interruptSent ? Color.accentColor.opacity(0.28) : DS.border, lineWidth: 0.75)
+            )
+            .fixedSize()
+            .help("按 Esc 打断当前操作")
+        }
       }
 
       if let displayCommand, let fullCommand = activity.command {
@@ -2637,6 +2664,7 @@ struct StatusFooterBar: View {
   var onResume: (() -> Void)? = nil
   var onResumeAndSend: ((String, [String]) -> Void)? = nil
   var onOpenInTerminal: (() -> Void)? = nil
+  var onInterrupt: (() -> Bool)? = nil
 
   @State private var draft: String
   @State private var attachments: [String]
@@ -2651,7 +2679,8 @@ struct StatusFooterBar: View {
     hasActiveQuestion: Bool = false,
     onResume: (() -> Void)? = nil,
     onResumeAndSend: ((String, [String]) -> Void)? = nil,
-    onOpenInTerminal: (() -> Void)? = nil
+    onOpenInTerminal: (() -> Void)? = nil,
+    onInterrupt: (() -> Bool)? = nil
   ) {
     self.row = row
     self.modelName = modelName
@@ -2660,6 +2689,7 @@ struct StatusFooterBar: View {
     self.onResume = onResume
     self.onResumeAndSend = onResumeAndSend
     self.onOpenInTerminal = onOpenInTerminal
+    self.onInterrupt = onInterrupt
     let saved = ComposerDraftStore.shared.load(row.id)
     _draft = State(initialValue: saved.text)
     _attachments = State(initialValue: saved.attachments)
@@ -2838,7 +2868,8 @@ struct StatusFooterBar: View {
           height: $composerHeight,
           isEnabled: canCompose,
           onSubmit: submit,
-          onAttach: addAttachments
+          onAttach: addAttachments,
+          onEscape: { onInterrupt?() ?? false }
         )
         .frame(height: composerHeight)
         if draft.isEmpty && attachments.isEmpty {

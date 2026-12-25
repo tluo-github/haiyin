@@ -2012,6 +2012,137 @@ enum SessionTimelineSync {
   }
 }
 
+/// T224：单会话页按 `Esc` 打断运行中 AI 会话的纯决策策略（同时支持后台 PTY 与 iTerm2 分屏）。
+enum EscapeInterruptPolicy {
+  /// macOS 硬件 Esc 键码
+  static let escapeKeyCode: UInt16 = 53
+  /// 连按防抖间隔（秒）：300ms 内重复按 Esc 只发送一次
+  static let debounceInterval: TimeInterval = 0.3
+
+  /// 会话是否满足在线可打断条件（在线有活跃分屏/PTY、非 shell、处于 working 状态）
+  static func canInterrupt(row: AgentRow) -> Bool {
+    guard row.state == .working else { return false }
+    guard row.tool != "shell" else { return false }
+    guard let sid = row.paneSessionId, !sid.isEmpty else { return false }
+    return true
+  }
+
+  /// 是否允许本次按键触发会话打断
+  static func shouldInterrupt(
+    row: AgentRow,
+    keyCode: UInt16 = escapeKeyCode,
+    modifiers: NSEvent.ModifierFlags = [],
+    hasMarkedText: Bool = false,
+    hasModalOverlay: Bool = false,
+    hasPreviewPane: Bool = false,
+    lastTriggeredAt: Date? = nil,
+    now: Date = Date()
+  ) -> Bool {
+    guard keyCode == escapeKeyCode else { return false }
+    let disallowedModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+    guard modifiers.intersection(disallowedModifiers).isEmpty else { return false }
+    guard !hasMarkedText else { return false }
+    guard !hasModalOverlay else { return false }
+    guard !hasPreviewPane else { return false }
+    guard canInterrupt(row: row) else { return false }
+    if let last = lastTriggeredAt {
+      let elapsed = now.timeIntervalSince(last)
+      // 预留 1 微秒容差，避免 Unix 秒级时间戳 Double 加法精度误差把恰好 300ms 误判为不足
+      if elapsed >= 0 && elapsed < debounceInterval - 1e-6 {
+        return false
+      }
+    }
+    return true
+  }
+}
+
+/// T224：随 `AgentDetail` 生命周期自动注册/注销的轻量窗口级本地 `Esc` 键盘监听。
+/// 仅在主单会话页（`isEnabled == true`）且宿主窗口为 keyWindow、无 attachedSheet 时生效；
+/// 焦点在 `ComposerNSTextView` 时放行交给输入框自身 `cancelOperation`，避免重复触发。
+private struct EscapeKeyMonitorBridge: NSViewRepresentable {
+  var isEnabled: Bool
+  var onEscape: (NSEvent) -> Bool
+
+  func makeNSView(context: Context) -> EscapeMonitorHostView {
+    let view = EscapeMonitorHostView()
+    view.isMonitoringEnabled = isEnabled
+    view.onEscape = onEscape
+    return view
+  }
+
+  func updateNSView(_ nsView: EscapeMonitorHostView, context: Context) {
+    nsView.onEscape = onEscape
+    nsView.isMonitoringEnabled = isEnabled
+  }
+
+  static func dismantleNSView(_ nsView: EscapeMonitorHostView, coordinator: ()) {
+    nsView.removeMonitor()
+  }
+}
+
+private final class EscapeMonitorHostView: NSView {
+  var onEscape: ((NSEvent) -> Bool)?
+  var isMonitoringEnabled = false {
+    didSet { syncMonitor() }
+  }
+  private var monitor: Any?
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    syncMonitor()
+  }
+
+  deinit {
+    if let monitor {
+      NSEvent.removeMonitor(monitor)
+    }
+  }
+
+  func removeMonitor() {
+    if let monitor {
+      NSEvent.removeMonitor(monitor)
+    }
+    monitor = nil
+  }
+
+  private func syncMonitor() {
+    guard isMonitoringEnabled, window != nil else {
+      removeMonitor()
+      return
+    }
+    guard monitor == nil else { return }
+    monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      self?.handleKeyDown(event) ?? event
+    }
+  }
+
+  private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+    guard isMonitoringEnabled, let hostWindow = window else { return event }
+    guard event.window === hostWindow, hostWindow.isKeyWindow else { return event }
+    guard hostWindow.attachedSheet == nil else { return event }
+    guard event.keyCode == EscapeInterruptPolicy.escapeKeyCode else { return event }
+    let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    guard mods.isEmpty else { return event }
+
+    // 焦点在单会话输入框时交由 ComposerNSTextView.cancelOperation 走统一回调，避免双触发
+    if hostWindow.firstResponder is ComposerNSTextView {
+      return event
+    }
+    // 任意输入控件正在输入法组字期间放行，优先取消候选
+    if let client = hostWindow.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+      return event
+    }
+    // 其他可编辑文本控件（如重命名框）按 Esc 保留取消编辑行为
+    if let textView = hostWindow.firstResponder as? NSTextView, textView.isEditable {
+      return event
+    }
+
+    return onEscape?(event) == true ? nil : event
+  }
+}
+
 struct AgentDetail: View {
   @Environment(Collab.self) private var collab
   var row: AgentRow
@@ -2047,6 +2178,9 @@ struct AgentDetail: View {
   @State private var moreMenuHover = false
   @State private var interruptHover = false
   @State private var terminalBtnHover = false
+  @State private var lastInterruptAt: Date?
+  @State private var interruptFeedbackActive = false
+  @State private var interruptFeedbackTask: Task<Void, Never>?
 
   @MainActor
   init(row: AgentRow, side: SideActions? = nil) {
@@ -2137,7 +2271,11 @@ struct AgentDetail: View {
             },
             onOpenInTerminal: {
               triggerOpenInExternalTerminal()
-            }
+            },
+            onInterrupt: {
+              handleComposerEscape()
+            },
+            interruptSent: interruptFeedbackActive
           ) { target in
             openPreview(target)
           }
@@ -2174,6 +2312,16 @@ struct AgentDetail: View {
       }
     }
     .background(DS.canvas)
+    .background(
+      EscapeKeyMonitorBridge(isEnabled: side == nil) { event in
+        handleEscapeEvent(
+          keyCode: event.keyCode,
+          modifiers: event.modifierFlags,
+          hasMarkedText: false,
+          hasAttachedSheet: event.window?.attachedSheet != nil
+        )
+      }
+    )
     // 详情开着时每 1.5 秒轻检会话文件修改时间，变了立刻在后台增量读聊天内容并补附属信息
     .task(id: row.session?.file ?? row.id) {
       let targetFile = row.session?.file
@@ -2245,6 +2393,9 @@ struct AgentDetail: View {
       }
     }
     .onChange(of: row.state) { _, newState in
+      if newState != .working {
+        resetInterruptFeedback()
+      }
       guard row.session?.file != nil,
             newState == .done || newState == .waiting || newState == .error else { return }
       Task { await loadTimeline(force: true, triggerExtrasIfNeeded: true) }
@@ -2256,6 +2407,7 @@ struct AgentDetail: View {
     }
     .onDisappear {
       extrasScheduler.cancel()
+      resetInterruptFeedback()
     }
     .sheet(item: $imageViewer) { req in
       ImageViewerSheet(paths: req.paths, index: req.index, externalZoomOverride: req.initialZoom) {
@@ -2534,40 +2686,53 @@ struct AgentDetail: View {
       )
       .fixedSize()
 
-      if row.isHostedPty && row.state != .missing {
-        let canInterrupt = row.state == .working
+      let canInterruptNow = EscapeInterruptPolicy.canInterrupt(row: row)
+      if (row.isHostedPty && row.state != .missing) || canInterruptNow {
         Button {
-          if let sid = row.paneSessionId {
-            Terminal.interruptPty(sessionId: sid)
-          }
+          triggerInterruptFromUser()
         } label: {
           HStack(spacing: 4) {
-            Image(systemName: "stop.circle")
+            Image(systemName: interruptFeedbackActive ? "checkmark.circle" : "stop.circle")
               .font(.system(size: 11, weight: .medium))
-            Text("打断")
+            Text(interruptFeedbackActive ? "已发送打断…" : "打断")
               .font(.system(size: 11.5, weight: .medium))
           }
-          .foregroundStyle(canInterrupt ? (interruptHover ? .primary : .secondary) : .tertiary)
+          .foregroundStyle(
+            interruptFeedbackActive
+              ? Color.accentColor
+              : (canInterruptNow
+                ? (interruptHover ? Color.primary : Color.secondary)
+                : Color(nsColor: .tertiaryLabelColor))
+          )
           .padding(.horizontal, 7)
           .padding(.vertical, 3.5)
           .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-              .fill(canInterrupt && interruptHover ? DS.hoverFill : DS.subtleFill)
+              .fill(
+                interruptFeedbackActive
+                  ? Color.accentColor.opacity(0.12)
+                  : (canInterruptNow && interruptHover ? DS.hoverFill : DS.subtleFill)
+              )
           )
           .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-              .strokeBorder(DS.border, lineWidth: 1)
+              .strokeBorder(
+                interruptFeedbackActive ? Color.accentColor.opacity(0.32) : DS.border,
+                lineWidth: 1
+              )
           )
           .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(!canInterrupt)
+        .disabled(!canInterruptNow)
         .fixedSize()
         .onHover { on in
           withAnimation(.easeOut(duration: 0.12)) { interruptHover = on }
         }
-        .help(canInterrupt ? "向后台会话发送 Esc 打断当前操作" : "仅运行中可打断")
+        .help(canInterruptNow ? "按 Esc 或点击打断当前操作" : "仅运行中可打断")
+      }
 
+      if row.isHostedPty && row.state != .missing {
         Button {
           triggerOpenInExternalTerminal()
         } label: {
@@ -2685,6 +2850,107 @@ struct AgentDetail: View {
     .frame(height: 46)
     .background(DS.readingPane)
     .zIndex(20)
+  }
+
+  /// 当前是否存在遮挡弹窗 / sheet / 对话框
+  private var hasModalOverlay: Bool {
+    imageViewer != nil
+      || modelViewer != nil
+      || showingPtyOutput
+      || confirmResume
+      || confirmHandoff
+      || resumeError != nil
+      || collab.pendingSessionClose != nil
+      || collab.closeSessionError != nil
+      || NSApp?.modalWindow != nil
+  }
+
+  /// 输入框 `ComposerNSTextView.cancelOperation` 回调入口
+  private func handleComposerEscape() -> Bool {
+    let keyEvent = NSApp?.currentEvent
+    let keyCode: UInt16 = (keyEvent?.type == .keyDown) ? keyEvent!.keyCode : EscapeInterruptPolicy.escapeKeyCode
+    let modifiers: NSEvent.ModifierFlags = (keyEvent?.type == .keyDown) ? keyEvent!.modifierFlags : []
+    let hasAttachedSheet = (keyEvent?.window ?? NSApp?.keyWindow)?.attachedSheet != nil
+    return handleEscapeEvent(
+      keyCode: keyCode,
+      modifiers: modifiers,
+      hasMarkedText: false,
+      hasAttachedSheet: hasAttachedSheet
+    )
+  }
+
+  /// 统一的 `Esc` 处理入口：有弹窗时不拦截；开着文件预览栏时优先关预览栏；否则按 `EscapeInterruptPolicy` 决定是否打断 AI。
+  private func handleEscapeEvent(
+    keyCode: UInt16,
+    modifiers: NSEvent.ModifierFlags,
+    hasMarkedText: Bool,
+    hasAttachedSheet: Bool
+  ) -> Bool {
+    let modalOpen = hasModalOverlay || hasAttachedSheet
+    guard !hasMarkedText, !modalOpen else { return false }
+
+    // 若开着文件预览栏，优先用 Esc 关预览栏而不是误打断 AI
+    if preview != nil {
+      let mods = modifiers.intersection([.command, .control, .option, .shift])
+      if keyCode == EscapeInterruptPolicy.escapeKeyCode && mods.isEmpty {
+        preview = nil
+        return true
+      }
+      return false
+    }
+
+    let now = Date()
+    guard EscapeInterruptPolicy.shouldInterrupt(
+      row: row,
+      keyCode: keyCode,
+      modifiers: modifiers,
+      hasMarkedText: hasMarkedText,
+      hasModalOverlay: modalOpen,
+      hasPreviewPane: preview != nil,
+      lastTriggeredAt: lastInterruptAt,
+      now: now
+    ) else {
+      return false
+    }
+    triggerInterrupt(now: now)
+    return true
+  }
+
+  /// 顶栏「打断」按钮点击入口（复用 300ms 防抖与即时反馈）
+  private func triggerInterruptFromUser() {
+    let now = Date()
+    guard EscapeInterruptPolicy.shouldInterrupt(
+      row: row,
+      lastTriggeredAt: lastInterruptAt,
+      now: now
+    ) else {
+      return
+    }
+    triggerInterrupt(now: now)
+  }
+
+  private func triggerInterrupt(now: Date) {
+    guard let sid = row.paneSessionId, !sid.isEmpty else { return }
+    lastInterruptAt = now
+    Terminal.interruptSession(sessionId: sid)
+    showInterruptFeedback()
+  }
+
+  private func showInterruptFeedback() {
+    interruptFeedbackTask?.cancel()
+    interruptFeedbackActive = true
+    interruptFeedbackTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(1200))
+      guard !Task.isCancelled else { return }
+      interruptFeedbackActive = false
+      interruptFeedbackTask = nil
+    }
+  }
+
+  private func resetInterruptFeedback() {
+    interruptFeedbackTask?.cancel()
+    interruptFeedbackTask = nil
+    interruptFeedbackActive = false
   }
 
   /// 会话头「⋯」与底栏「后台恢复」共用的恢复入口
