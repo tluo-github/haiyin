@@ -477,12 +477,19 @@ public enum ProcessScanner {
     return itermSessionId(fromEnv: pidArgsAndEnv(pid).env)
   }
 
-  private static func itermSessionId(fromEnv env: [String]) -> String? {
-    for item in env where item.hasPrefix("ITERM_SESSION_ID=") {
-      let raw = String(item.dropFirst("ITERM_SESSION_ID=".count))
-      return ITermBridge.currentSessionIdFromEnv(["ITERM_SESSION_ID": raw])
+  /// 优先读后台 PTY 注入的 `HAIYIN_PANE_ID`，再回退 `ITERM_SESSION_ID`。
+  static func itermSessionId(fromEnv env: [String]) -> String? {
+    var itermRaw: String?
+    for item in env {
+      if item.hasPrefix("HAIYIN_PANE_ID=") {
+        let raw = String(item.dropFirst("HAIYIN_PANE_ID=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+      } else if item.hasPrefix("ITERM_SESSION_ID=") {
+        itermRaw = String(item.dropFirst("ITERM_SESSION_ID=".count))
+      }
     }
-    return nil
+    guard let itermRaw else { return nil }
+    return ITermBridge.currentSessionIdFromEnv(["ITERM_SESSION_ID": itermRaw])
   }
 
   /// AI 进程 ↔ 分屏：以进程环境变量 ITERM_SESSION_ID 里的分屏 ID 为准（直接对 iTerm unique ID，不受开关窗口、

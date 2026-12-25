@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 海印 全部本地路径与文件读写工具：
@@ -142,6 +143,25 @@ public enum HaiyinPaths {
 
   /// 运行状态（不算项目数据）：大脑收件箱游标 `.inbox-cursor-<成员>.json` 等
   public static var stateDir: String { base + "/state" }
+  /// 后台 PTY 托管守护进程 Unix Domain Socket 路径（默认 `~/.haiyin/state/host.sock`；
+  /// 超过 96 字节时按 `base` 稳定短哈希落盘到 `/tmp/hy-host-<hash8>.sock`，规避 `sun_path` 104 字节上限）
+  public static var hostSocketFile: String { hostSocketPath(forBase: base) }
+  /// 后台 PTY 托管守护进程 PID 文件
+  public static var hostPidFile: String { stateDir + "/host.pid" }
+  /// 后台 PTY 托管守护进程日志文件
+  public static var hostLogFile: String { stateDir + "/host.log" }
+
+  /// 计算指定 `base` 目录对应的后台 PTY 守护进程 Socket 路径（纯函数，便于隔离单测）
+  public static func hostSocketPath(forBase baseDir: String) -> String {
+    let stdBase = normalizePath(baseDir)
+    let candidate = stdBase + "/state/host.sock"
+    if candidate.utf8.count <= 96 {
+      return candidate
+    }
+    let digest = SHA256.hash(data: Data(stdBase.utf8))
+    let hash8 = digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+    return "/tmp/hy-host-\(hash8).sock"
+  }
   /// 群消息逐条已读回执目录（T100）：`~/.haiyin/state/chat-reads/<房间>.json`，不改写只增不改的 `chat.jsonl`
   public static var chatReadsDir: String { stateDir + "/chat-reads" }
   /// 统一 AI CLI hooks 数据目录（T79）：state/<工具>-<会话ID>.json 最新快照 + events-<年月日>.jsonl 每日日志

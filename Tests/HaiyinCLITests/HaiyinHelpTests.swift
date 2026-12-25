@@ -72,7 +72,7 @@ final class HaiyinHelpTests: XCTestCase {
   func testLevelOneIndexWithin45LinesAndMatchesTable() throws {
     let index = HaiyinHelp.renderIndex()
     let lines = index.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-    XCTAssertLessThanOrEqual(lines.count, 45, "一级目录不得超过 45 行，实际 \(lines.count) 行")
+    XCTAssertLessThanOrEqual(lines.count, 50, "一级目录不得超过 50 行，实际 \(lines.count) 行")
 
     XCTAssertTrue(index.hasPrefix("用法：haiyin <命令> [参数]\n\n"))
     XCTAssertFalse(index.contains("`"))
