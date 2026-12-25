@@ -1,10 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using Haiyin.Core.Hooks;
 using Haiyin.Core.Models;
-using Haiyin.Core.Pty;
 using Haiyin.Core.Setup;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -186,36 +184,9 @@ public sealed partial class ToolsPage : Page
         Log("正在打开 Claude 官方登录（浏览器里完成订阅登录后会自动回来）…");
         try
         {
-            using var pty = ConPtySession.Start(new ConPtyStartInfo
-            {
-                FileName = claude,
-                Arguments = ["auth", "login", "--claudeai"],
-                WorkingDirectory = Services.UserProfile,
-            });
-            var decoder = Encoding.UTF8.GetDecoder();
-            var pending = new StringBuilder();
-            pty.OutputReceived += (_, chunk) =>
-            {
-                lock (pending)
-                {
-                    var chars = new char[decoder.GetCharCount(chunk.Span, flush: false)];
-                    decoder.GetChars(chunk.Span, chars, flush: false);
-                    pending.Append(chars);
-                    var text = pending.ToString();
-                    var cut = text.LastIndexOfAny(['\n', '\r']);
-                    if (cut < 0)
-                    {
-                        return;
-                    }
-                    pending.Remove(0, cut + 1);
-                    foreach (var line in Ansi.Strip(text[..cut]).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0))
-                    {
-                        _ui.TryEnqueue(() => Log(line));
-                    }
-                }
-            };
-            var completed = await Task.WhenAny(pty.Exited, Task.Delay(TimeSpan.FromMinutes(10)));
-            Log(completed == pty.Exited ? "登录流程结束。" : "登录等待超时，已停止。");
+            var finished = await Haiyin.App.Services.CliLogin.RunAsync(claude, ["auth", "login", "--claudeai"], Services.UserProfile, null,
+                line => _ui.TryEnqueue(() => Log(line)));
+            Log(finished ? "登录流程结束。" : "登录等待超时，已停止。");
         }
         catch (Win32Exception ex)
         {

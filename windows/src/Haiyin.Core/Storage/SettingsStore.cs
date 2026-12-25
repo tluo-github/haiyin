@@ -27,6 +27,8 @@ public static class SettingKeys
     public const string TrayHintShown = "tray.hint_shown";
     /// <summary>新建对话的全局默认 AI 工具（claude / agy，没设为 Claude Code）。</summary>
     public const string DefaultTool = "chat.default_tool";
+    /// <summary>新会话默认用的 Claude 副账号名（空 = 主账号）。</summary>
+    public const string DefaultClaudeAccount = "accounts.claude_default";
     /// <summary>微信流根目录（默认「文档\微信流」）。</summary>
     public const string WeChatRoot = "wechat.root";
     /// <summary>旧版总持同步游标：功能已去掉，只用来在导出备份时清掉旧值。</summary>

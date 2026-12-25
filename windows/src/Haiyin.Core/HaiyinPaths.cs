@@ -45,6 +45,12 @@ public sealed class HaiyinPaths
     public string HooksPanes => Path.Combine(Hooks, "panes");
     public string Skills => Path.Combine(Root, "skills");
     public string Cards => Path.Combine(Root, "cards");
+    /// <summary>通用守则 md（角色里只写文件名时从这里找）。</summary>
+    public string Rules => Path.Combine(Root, "rules");
+    /// <summary>带角色的会话启动时合成的附加提示词，每个会话一份。</summary>
+    public string RolePrompts => Path.Combine(Root, "state", "roles");
+    /// <summary>agy 单次会话的临时设置（目录免信任）。</summary>
+    public string AgySettings => Path.Combine(Root, "state", "agy");
     public string Logs => Path.Combine(Root, "logs");
     /// <summary>对话里粘贴的截图（发给 CLI 读取的本机图片）。</summary>
     public string SendImages => Path.Combine(Root, "state", "sends", "images");

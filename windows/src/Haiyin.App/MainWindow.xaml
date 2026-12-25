@@ -64,6 +64,10 @@
                 </StackPanel>
                 <StackPanel Spacing="6" VerticalAlignment="Bottom">
                     <Rectangle Height="1" Width="28" Margin="0,0,0,4" Fill="{ThemeResource HairlineBrush}" />
+                    <Button x:Name="RailAccounts" Style="{StaticResource RailButtonStyle}" Click="OnAccountsClick"
+                            ToolTipService.ToolTip="账号与额度" AutomationProperties.Name="账号与额度">
+                        <FontIcon Glyph="&#xE779;" FontSize="19" />
+                    </Button>
                     <Grid>
                         <Button x:Name="RailSettings" Style="{StaticResource RailButtonStyle}" Click="OnSettingsClick"
                                 ToolTipService.ToolTip="设置" AutomationProperties.Name="设置">

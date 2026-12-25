@@ -296,7 +296,8 @@ public sealed partial class MainWindow : Window
         foreach (var (button, on) in new[]
         {
             (RailChats, chats), (RailSkills, page == typeof(SkillsPage)), (RailWorkspaces, page == typeof(WorkspacesPage)),
-            (RailWechat, page == typeof(WeChatPage)), (RailSettings, page == typeof(SettingsPage) || page == typeof(ToolsPage)),
+            (RailWechat, page == typeof(WeChatPage)), (RailSettings, page == typeof(SettingsPage) || page == typeof(ToolsPage) || page == typeof(RolesPage)),
+            (RailAccounts, page == typeof(AccountsPage)),
         })
         {
             button.Style = Ui.Style(on ? "RailButtonSelectedStyle" : "RailButtonStyle");
@@ -305,7 +306,7 @@ public sealed partial class MainWindow : Window
             : page == typeof(SkillsPage) ? "技能与卡片"
             : page == typeof(WorkspacesPage) ? "工作区"
             : page == typeof(WeChatPage) ? "微信流"
-            : page == typeof(ToolsPage) ? "权限与工具" : "设置";
+            : page == typeof(AccountsPage) ? "账号与额度" : "设置";
         ListPane.Visibility = chats ? Visibility.Visible : Visibility.Collapsed;
         ListColumn.Width = new GridLength(chats ? ListPaneWidth : 0);
         var hasPane = page == typeof(ChatPage);
@@ -689,6 +690,14 @@ public sealed partial class MainWindow : Window
         var overview = new StackPanel { Spacing = 6 };
         var (statusText, _) = ChatPage.StatusText(s.Status, info.Running);
         overview.Children.Add(PaneRow("工具", s.Tool == SessionTool.Claude ? "Claude Code" : "agy"));
+        if (s.Tool == SessionTool.Claude && App.Services.ClaudeAccounts.List().Count > 0)
+        {
+            overview.Children.Add(PaneRow("账号", App.Services.ClaudeAccountLabel(s.Account)));
+        }
+        if (App.Services.Roles?.Get(s.RoleId) is { } role)
+        {
+            overview.Children.Add(PaneRow("角色", role.Name));
+        }
         overview.Children.Add(PaneRow("状态", statusText));
         if (info.Stats?.Model is { } model)
         {
@@ -943,6 +952,9 @@ public sealed partial class MainWindow : Window
 
     private void OnWorkspacesClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(WorkspacesPage));
+
+    private void OnAccountsClick(object sender, RoutedEventArgs e) =>
+        Navigate(typeof(AccountsPage));
 
     private void OnSkillsClick(object sender, RoutedEventArgs e) =>
         Navigate(typeof(SkillsPage));

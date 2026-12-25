@@ -169,3 +169,12 @@
 - **顺带修**：压缩摘要（`isCompactSummary`）不再显示成用户消息；「正在执行」条遇到多行命令会整段铺开、盖住对话（站长提），现固定一行，悬停看前 20 行。
 - **没核实**：`/new` 只有单测，没真机发；会话正忙时发斜杠命令没测。
 
+### W22 角色、W23 多账号与额度（2026-12-25，站长发 Mac 效果图提）
+- **角色**：表 `roles`（迁移 v5，列名同 Mac）、`Storage/RoleStore`、`Roles/RolePrompt`、`Views/RolesPage`。Claude 把守则全文 + 提示词合成 `~/.haiyin/state/roles/<会话>.md`，用 `--append-system-prompt-file` 附加，恢复会话沿用同一份；agy 拼进首条消息。守则只写文件名时先找工作目录 `docs\rules\`，再找 `~/.haiyin/rules/`；新建时找不到就报错不启动。没有内置角色，brain / worker 放在模板里；没做 Codex YOLO、`role:brain` 路由。
+- **Claude 多账号**：`Accounts/ClaudeAccounts`，每个副账号一个 `~/.haiyin/accounts/claude/claude-N`，经 `CLAUDE_CONFIG_DIR` 启动。`projects`、`skills` 等目录用联接指回 `~/.claude`，`settings.json`、`CLAUDE.md` 每次启动前同步；`.claude.json`、`.credentials.json` 各自独立，海印不读不拷。对话页「⋯」可换账号接着聊。
+- **额度**：`claude -p /usage`（不经过模型、不花额度，并禁用 hooks）与 `agy usage --json`，只在打开账号页或点刷新时查，结果只留内存。
+- **agy 多账号没做**：它的登录在 Windows 凭据管理器里全用户只有一份，切号必须读写搬运 token，碰「不碰登录凭据」红线，等站长定。
+- **顺带修的两个老问题**：
+  - 装完由安装程序直接拉起的海印读不了目录联接（技能、副账号都受影响；`JunctionTests` 时好时坏也是它）：Inno Setup 6.7 起默认开 RedirectionGuard，免管理员安装时会传给子进程。安装脚本设 `RedirectionGuard=no`；`Services/RedirectionGuard` 启动时发现带着它就经资源管理器重开一次。
+  - agy 首次进一个文件夹会弹信任确认，把首条消息吃掉：同 Mac 端，经 `--settings` 传本次会话的 `trustedWorkspaces`，不改 agy 设置。
+- **验证**：从桌面环境跑单测 451 个全过；agy 角色在全新文件夹实测；Claude 副账号用未登录的假账号测到启动、隔离与共享。没测：真的登录第二个 Claude 账号、换账号续聊、删除副账号（只有单测）、退出登录、agy 重登。

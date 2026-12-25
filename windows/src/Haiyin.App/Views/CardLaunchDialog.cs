@@ -264,7 +264,7 @@ internal sealed class CardLaunchDialog
             error = $"有文件不在这张卡片支持的类型里（{AcceptText()}）。";
             return null;
         }
-        if (App.Services.MissingFor(SelectedTool) is { } missing)
+        if (App.Services.MissingFor(SelectedTool, App.Services.DefaultClaudeAccount) is { } missing)
         {
             error = $"{(SelectedTool == SessionTool.Claude ? "Claude Code" : "agy")} {missing}（在「设置 → 权限与工具」里处理）。";
             return null;
@@ -274,7 +274,7 @@ internal sealed class CardLaunchDialog
         {
             var input = _input.Text.Trim();
             var title = input.Length == 0 ? _card.Name : $"{_card.Name}：{input}";
-            return hosting.StartNew(SelectedTool, WorkingDirectory, message.Length == 0 ? null : message, title).Id;
+            return hosting.StartNew(SelectedTool, WorkingDirectory, message.Length == 0 ? null : message, title, account: App.Services.DefaultClaudeAccount).Id;
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException or InvalidDataException)
         {

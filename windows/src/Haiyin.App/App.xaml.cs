@@ -101,7 +101,8 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        if (HandOverToRunningInstance())
+        // 由安装程序拉起时先重开一次；要在占用单实例标记之前
+        if (RedirectionGuard.RelaunchIfNeeded(Haiyin.Core.HaiyinPaths.Default) || HandOverToRunningInstance())
         {
             Environment.Exit(0);
             return;

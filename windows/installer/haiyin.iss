@@ -36,6 +36,8 @@ SolidCompression=yes
 WizardStyle=modern
 ; 覆盖安装时先关掉正在运行的海印
 CloseApplications=force
+; 这个防护会传给装完拉起的海印和它启动的 CLI，让技能、副账号用的目录联接全部读不了；本安装包不提权，用不上它
+RedirectionGuard=no
 RestartApplications=no
 MinVersion=10.0.17763
 

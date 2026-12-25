@@ -1,6 +1,8 @@
 using Haiyin.Core.Hooks;
+using Haiyin.Core.Accounts;
 using Haiyin.Core.Models;
 using Haiyin.Core.Pty;
+using Haiyin.Core.Roles;
 using Haiyin.Core.Setup;
 using Haiyin.Core.Storage;
 using Haiyin.Core.Transcripts;
@@ -90,7 +92,10 @@ public sealed class HostedSessionManager : IDisposable
     /// <summary>新建会话：确保工作区、（Claude）写目录信任、后台启动 CLI；有开场消息则就绪后投递。</summary>
     /// <param name="title">会话标题；不传则取开场消息开头。</param>
     /// <param name="wechatChat">微信流聊天名（收件开的会话记下来，续聊时排前）。</param>
-    public Session StartNew(SessionTool tool, string cwd, string? firstMessage, string? title = null, string? wechatChat = null)
+    /// <param name="role">角色：Claude 作为附加系统提示词，agy 拼进开场消息。</param>
+    /// <param name="account">Claude 副账号名，null 为主账号。</param>
+    public Session StartNew(SessionTool tool, string cwd, string? firstMessage, string? title = null, string? wechatChat = null,
+        Role? role = null, string? account = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cwd);
         if (!Directory.Exists(cwd))
@@ -98,22 +103,32 @@ public sealed class HostedSessionManager : IDisposable
             throw new DirectoryNotFoundException($"目录不存在：{cwd}");
         }
         var fullCwd = Path.GetFullPath(cwd);
+        if (role is not null && RolePrompt.MissingRules(role, fullCwd, _paths.Rules, Environment().UserProfile) is { Count: > 0 } missing)
+        {
+            throw new InvalidOperationException($"角色「{role.Name}」的守则文件找不到：{string.Join("、", missing)}。请到「设置 → 角色」里重新添加。");
+        }
         var workspace = EnsureWorkspaceFor(fullCwd);
 
         var session = _sessions.Upsert(new Session
         {
             Id = Session.NewId(),
-            Title = TitleFrom(title ?? firstMessage),
+            Title = TitleFrom(title ?? firstMessage ?? role?.Name),
             Tool = tool,
             WorkspaceId = workspace.Id,
             Cwd = fullCwd,
             CliSessionId = tool == SessionTool.Claude ? Guid.NewGuid().ToString() : null,
             Status = SessionStatus.Idle,
             WechatChatName = wechatChat,
+            RoleId = role?.Id,
+            Account = tool == SessionTool.Claude ? account : null,
         });
         try
         {
-            Launch(session, resume: false, firstMessage);
+            if (role is not null && tool == SessionTool.Agy)
+            {
+                firstMessage = RolePrompt.OpeningMessage(role, firstMessage, fullCwd, _paths.Rules, Environment().UserProfile);
+            }
+            Launch(session, resume: false, firstMessage, role);
         }
         catch
         {
@@ -469,7 +484,45 @@ public sealed class HostedSessionManager : IDisposable
         }
     }
 
-    private void Launch(Session session, bool resume, string? firstMessage)
+    /// <summary>换 Claude 账号（null = 主账号）：正在跑的先结束，下次发消息用新账号接着聊。</summary>
+    public void ChangeAccount(string sessionId, string? account)
+    {
+        Stop(sessionId);
+        _sessions.UpdateAccount(sessionId, account);
+        Raise(sessionId);
+    }
+
+    /// <summary>合成附加系统提示词文件。恢复会话时沿用新建时那份：角色之后改了或删了，不影响已有会话。</summary>
+    private string? SystemPromptFile(Session session, bool resume, Role? role)
+    {
+        var path = Path.Combine(_paths.RolePrompts, session.Id + ".md");
+        if (resume)
+        {
+            return File.Exists(path) ? path : null;
+        }
+        if (role is null || RolePrompt.SystemPrompt(role, session.Cwd, _paths.Rules, Environment().UserProfile) is not { } text)
+        {
+            return null;
+        }
+        Directory.CreateDirectory(_paths.RolePrompts);
+        File.WriteAllText(path, text);
+        return path;
+    }
+
+    /// <summary>agy 没信任过这个目录时，写一份只给本次会话用的设置，免得弹窗吃掉首条消息。</summary>
+    private string? AgySettingsFile(Session session, string userProfile)
+    {
+        if (AgyWorkspaceTrust.SessionSettings(AgyWorkspaceTrust.SettingsPath(userProfile), session.Cwd) is not { } json)
+        {
+            return null;
+        }
+        Directory.CreateDirectory(_paths.AgySettings);
+        var path = Path.Combine(_paths.AgySettings, session.Id + ".json");
+        File.WriteAllText(path, json);
+        return path;
+    }
+
+    private void Launch(Session session, bool resume, string? firstMessage, Role? role = null)
     {
         var env = Environment();
         LaunchPlan plan;
@@ -477,13 +530,19 @@ public sealed class HostedSessionManager : IDisposable
         {
             var claude = env.ClaudePath ?? throw new InvalidOperationException("没有找到 Claude Code，请先在「设置 → 权限与工具」里安装。");
             // 站长授权特例：只写 projects[目录].hasTrustDialogAccepted = true，否则后台托管会卡在信任确认。
-            ClaudeWorkspaceTrust.EnsureTrusted(ClaudeWorkspaceTrust.ConfigPath(env.UserProfile), session.Cwd);
-            plan = LaunchPlanner.Claude(claude, session.Id, session.CliSessionId ?? Guid.NewGuid().ToString(), resume, env.GitBashPath);
+            var accounts = new ClaudeAccounts(_paths, env.UserProfile);
+            if (session.Account is { } account)
+            {
+                accounts.Prepare(account);
+            }
+            ClaudeWorkspaceTrust.EnsureTrusted(accounts.ConfigPath(session.Account), session.Cwd);
+            plan = LaunchPlanner.Claude(claude, session.Id, session.CliSessionId ?? Guid.NewGuid().ToString(), resume, env.GitBashPath,
+                session.Account is null ? null : accounts.DirectoryOf(session.Account), SystemPromptFile(session, resume, role));
         }
         else
         {
             var agy = env.AgyPath ?? throw new InvalidOperationException("没有找到 agy，请先在「设置 → 权限与工具」里安装。");
-            plan = LaunchPlanner.Agy(agy, session.Id, resume ? session.CliSessionId : null);
+            plan = LaunchPlanner.Agy(agy, session.Id, resume ? session.CliSessionId : null, AgySettingsFile(session, env.UserProfile));
         }
 
         var startedEpoch = _clock.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0;

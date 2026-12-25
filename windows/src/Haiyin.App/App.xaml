@@ -46,6 +46,9 @@
                     <SolidColorBrush x:Key="KindOtherBrush" Color="#FF767680" />
                     <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FFFFFFFF" />
                     <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#EBFFFFFF" />
+                    <SolidColorBrush x:Key="QuotaTrackBrush" Color="#14000000" />
+                    <SolidColorBrush x:Key="QuotaFillBrush" Color="#FF2F9E68" />
+                    <SolidColorBrush x:Key="QuotaMarkerBrush" Color="#80000000" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="ChatSurfaceBrush" Color="#FF161619" />
@@ -82,6 +85,9 @@
                     <SolidColorBrush x:Key="KindOtherBrush" Color="#FF9898A2" />
                     <SolidColorBrush x:Key="WallpaperScrimBrush" Color="#FF0F0F0F" />
                     <SolidColorBrush x:Key="WallpaperPlateBrush" Color="#E6262626" />
+                    <SolidColorBrush x:Key="QuotaTrackBrush" Color="#1FFFFFFF" />
+                    <SolidColorBrush x:Key="QuotaFillBrush" Color="#FF42C982" />
+                    <SolidColorBrush x:Key="QuotaMarkerBrush" Color="#99FFFFFF" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
@@ -436,6 +442,64 @@
                 <Setter Property="Background" Value="{ThemeResource WallpaperPlateBrush}" />
             </Style>
 
+            <!-- 设置左侧导航、账号与额度（W22 / W23） -->
+            <Style x:Key="SettingsNavPaneStyle" TargetType="Border">
+                <Setter Property="Width" Value="200" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HairlineBrush}" />
+                <Setter Property="BorderThickness" Value="0,0,1,0" />
+            </Style>
+            <Style x:Key="SettingsNavStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="Padding" Value="12,9" />
+                <Setter Property="CornerRadius" Value="9" />
+            </Style>
+            <Style x:Key="SettingsNavSelectedStyle" TargetType="Button" BasedOn="{StaticResource SettingsNavStyle}">
+                <Setter Property="Background" Value="{ThemeResource SidebarSelectedBrush}" />
+            </Style>
+            <Style x:Key="QuotaTrackStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource QuotaTrackBrush}" />
+            </Style>
+            <Style x:Key="QuotaFillStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource QuotaFillBrush}" />
+            </Style>
+            <Style x:Key="QuotaWarmStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource StateWorkingBrush}" />
+            </Style>
+            <Style x:Key="QuotaHotStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource StateErrorBrush}" />
+            </Style>
+            <Style x:Key="QuotaMarkerStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource QuotaMarkerBrush}" />
+            </Style>
+            <Style x:Key="NeutralPillBorderStyle" TargetType="Border" BasedOn="{StaticResource OnlinePillBorderStyle}">
+                <Setter Property="Background" Value="{ThemeResource SubtleFillBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
+            <Style x:Key="NeutralPillTextStyle" TargetType="TextBlock" BasedOn="{StaticResource OnlinePillTextStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            </Style>
+            <Style x:Key="PlanPillBorderStyle" TargetType="Border" BasedOn="{StaticResource OnlinePillBorderStyle}">
+                <Setter Property="Background" Value="{ThemeResource StateWorkingTintBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+            </Style>
+            <Style x:Key="PlanPillTextStyle" TargetType="TextBlock" BasedOn="{StaticResource OnlinePillTextStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource StateWorkingBrush}" />
+            </Style>
+            <Style x:Key="ToolClaudeTileStyle" TargetType="Border" BasedOn="{StaticResource IconTileStyle}">
+                <Setter Property="Background" Value="{ThemeResource ToolClaudeTintBrush}" />
+            </Style>
+            <Style x:Key="ToolClaudeIconStyle" TargetType="FontIcon">
+                <Setter Property="FontFamily" Value="Segoe UI Symbol" />
+                <Setter Property="Foreground" Value="{ThemeResource ToolClaudeBrush}" />
+            </Style>
+            <Style x:Key="ToolAgyTileStyle" TargetType="Border" BasedOn="{StaticResource IconTileStyle}">
+                <Setter Property="Background" Value="{ThemeResource ToolAgyTintBrush}" />
+            </Style>
+            <Style x:Key="ToolAgyIconStyle" TargetType="FontIcon">
+                <Setter Property="FontFamily" Value="Segoe UI Symbol" />
+                <Setter Property="Foreground" Value="{ThemeResource ToolAgyBrush}" />
+            </Style>
             <Style x:Key="SectionHeaderTextStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
                 <Setter Property="VerticalAlignment" Value="Center" />

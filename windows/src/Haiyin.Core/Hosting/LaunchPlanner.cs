@@ -12,7 +12,8 @@ public sealed record LaunchPlan(string FileName, IReadOnlyList<string> Arguments
 /// </summary>
 public static class LaunchPlanner
 {
-    public static LaunchPlan Claude(string claudePath, string paneId, string cliSessionId, bool resume, string? gitBashPath)
+    public static LaunchPlan Claude(string claudePath, string paneId, string cliSessionId, bool resume, string? gitBashPath,
+        string? configDir = null, string? systemPromptFile = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(claudePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(paneId);
@@ -33,10 +34,19 @@ public static class LaunchPlanner
         {
             env["CLAUDE_CODE_GIT_BASH_PATH"] = gitBashPath;
         }
-        return new LaunchPlan(claudePath, ["--permission-mode", "auto", resume ? "--resume" : "--session-id", cliSessionId], env);
+        if (configDir is not null)
+        {
+            env[Accounts.ClaudeAccounts.ConfigDirVariable] = configDir;
+        }
+        var args = new List<string> { "--permission-mode", "auto", resume ? "--resume" : "--session-id", cliSessionId };
+        if (systemPromptFile is not null)
+        {
+            args.AddRange(["--append-system-prompt-file", systemPromptFile]);
+        }
+        return new LaunchPlan(claudePath, args, env);
     }
 
-    public static LaunchPlan Agy(string agyPath, string paneId, string? conversationId)
+    public static LaunchPlan Agy(string agyPath, string paneId, string? conversationId, string? settingsFile = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agyPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(paneId);
@@ -48,6 +58,10 @@ public static class LaunchPlanner
                 throw new ArgumentException("agy 会话 id 含非法字符", nameof(conversationId));
             }
             args.AddRange(["--conversation", conversationId]);
+        }
+        if (settingsFile is not null)
+        {
+            args.AddRange(["--settings", settingsFile]);
         }
         return new LaunchPlan(agyPath, args, new Dictionary<string, string?> { [HookStore.PaneIdEnvironmentVariable] = paneId });
     }

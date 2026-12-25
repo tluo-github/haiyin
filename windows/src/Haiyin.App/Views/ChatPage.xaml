@@ -31,9 +31,11 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <ContentPresenter x:Name="RolePillHost" Grid.Column="1" VerticalAlignment="Center" />
                 <TextBlock x:Name="TitleText" FontSize="15" FontWeight="SemiBold" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" />
-                <ProgressRing x:Name="HeaderRing" Grid.Column="1" Width="14" Height="14" IsActive="False" Visibility="Collapsed"
+                <ProgressRing x:Name="HeaderRing" Grid.Column="2" Width="14" Height="14" IsActive="False" Visibility="Collapsed"
                               Foreground="{ThemeResource StateWorkingBrush}" VerticalAlignment="Center" />
             </Grid>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -44,7 +46,10 @@
                 <Button Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="更多操作" ToolTipService.ToolTip="更多操作">
                     <FontIcon Glyph="&#xE712;" FontSize="14" />
                     <Button.Flyout>
-                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                        <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="OnMoreMenuOpening">
+                            <MenuFlyoutSubItem x:Name="AccountMenu" Text="换 Claude 账号" Visibility="Collapsed">
+                                <MenuFlyoutSubItem.Icon><FontIcon Glyph="&#xE779;" /></MenuFlyoutSubItem.Icon>
+                            </MenuFlyoutSubItem>
                             <MenuFlyoutItem x:Name="OutputButton" Text="后台终端输出" Click="OnShowOutputClick">
                                 <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE9D9;" /></MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>

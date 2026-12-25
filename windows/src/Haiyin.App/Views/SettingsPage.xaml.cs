@@ -39,8 +39,6 @@ public sealed partial class SettingsPage : Page
     /// <summary>内容列居中，最宽 800。</summary>
     private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e) => PageColumn.Width = Math.Min(800, e.NewSize.Width);
 
-    private void OnOpenToolsClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(ToolsPage));
-
     /// <summary>图标栏切了主题时，单选框跟着变。</summary>
     internal void SyncAppearance(AppAppearance appearance) =>
         AppearanceButtons.SelectedIndex = appearance switch { AppAppearance.Light => 1, AppAppearance.Dark => 2, _ => 0 };

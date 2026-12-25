@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using Haiyin.Core;
+using Haiyin.Core.Accounts;
 using Haiyin.Core.Hosting;
 using Haiyin.Core.Models;
 using Haiyin.Core.Setup;
@@ -25,11 +27,13 @@ internal sealed class AppServices : IDisposable
         StartupError = startupError;
         UserProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         CliEnvironment = new CliEnvironmentService(UserProfile);
+        ClaudeAccounts = new ClaudeAccounts(paths, UserProfile);
         if (db is not null)
         {
             Settings = new SettingsStore(db);
             Workspaces = new WorkspaceStore(db);
             Sessions = new SessionStore(db);
+            Roles = new RoleStore(db);
             DailyTokens = new DailyTokenStore(db);
             Hosting = new HostedSessionManager(paths, Sessions, Workspaces, CurrentHostingEnvironment);
             ConsolidateWeChatWorkspaces();
@@ -45,6 +49,56 @@ internal sealed class AppServices : IDisposable
     public WorkspaceStore? Workspaces { get; }
     public SessionStore? Sessions { get; }
     public DailyTokenStore? DailyTokens { get; }
+    public RoleStore? Roles { get; }
+    public ClaudeAccounts ClaudeAccounts { get; }
+
+    // ---------------- 账号与额度 ----------------
+
+    private readonly ConcurrentDictionary<string, AccountState> _accountStates = new(StringComparer.Ordinal);
+
+    /// <summary>最近一次全部刷新额度的时间（只留在内存里）。</summary>
+    public DateTimeOffset? AccountsUpdatedAt { get; private set; }
+
+    /// <summary>新会话默认用的 Claude 账号；null 为主账号（副账号被删也回到主账号）。</summary>
+    public string? DefaultClaudeAccount
+    {
+        get => Settings?.Get(SettingKeys.DefaultClaudeAccount) is { Length: > 0 } name && ClaudeAccounts.Exists(name) ? name : null;
+        set => Settings?.Set(SettingKeys.DefaultClaudeAccount, value ?? "");
+    }
+
+    public AccountState? AccountState(SessionTool tool, string? name) => _accountStates.GetValueOrDefault(tool.ToWire() + ":" + name);
+
+    /// <summary>账号显示名：查到过邮箱用邮箱，否则主账号 / 目录名。</summary>
+    public string ClaudeAccountLabel(string? name) =>
+        (name is null ? "主账号" : name) + (AccountState(SessionTool.Claude, name)?.Email is { } email ? $"（{email}）" : "");
+
+    public void ForgetAccount(string name) => _accountStates.TryRemove(SessionTool.Claude.ToWire() + ":" + name, out _);
+
+    public async Task RefreshAccountAsync(SessionTool tool, string? name)
+    {
+        var state = tool == SessionTool.Claude
+            ? CliEnvironment.FindClaude() is { } claude ? await AccountProbe.ClaudeAsync(claude, ClaudeAccounts, name).ConfigureAwait(false) : null
+            : CliEnvironment.FindAgy() is { } agy ? await AccountProbe.AgyAsync(agy).ConfigureAwait(false) : null;
+        if (state is not null)
+        {
+            _accountStates[tool.ToWire() + ":" + name] = state;
+        }
+    }
+
+    /// <summary>并行刷新全部账号；每查完一个回调一次（后台线程）。</summary>
+    public async Task RefreshAccountsAsync(Action onEach)
+    {
+        async Task One(SessionTool tool, string? name)
+        {
+            await RefreshAccountAsync(tool, name).ConfigureAwait(false);
+            onEach();
+        }
+        var tasks = ClaudeAccounts.List().Select(n => One(SessionTool.Claude, n)).ToList();
+        tasks.Add(One(SessionTool.Claude, null));
+        tasks.Add(One(SessionTool.Agy, null));
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        AccountsUpdatedAt = DateTimeOffset.Now;
+    }
 
     /// <summary>桌面通知（W12）；App 启动时注册。</summary>
     public NotificationService Notifications { get; } = new();
@@ -138,7 +192,8 @@ internal sealed class AppServices : IDisposable
     }
 
     /// <summary>某个工具要在海印里对话还缺什么（null 表示可以开始；还没检测过也返回 null）。</summary>
-    public string? MissingFor(SessionTool tool)
+    /// <param name="claudeAccount">Claude 副账号有自己的登录，不看主账号登没登录。</param>
+    public string? MissingFor(SessionTool tool, string? claudeAccount = null)
     {
         var r = LastEnvironment;
         if (r is null)
@@ -150,7 +205,8 @@ internal sealed class AppServices : IDisposable
         {
             if (!r.Claude.Installed) missing.Add("安装 Claude Code");
             if (r.GitBashPath is null) missing.Add("安装 Git（含 Git Bash）");
-            if (r.Claude.Installed && r.ClaudeAuth?.LoggedIn != true) missing.Add("完成官方登录");
+            if (claudeAccount is null && r.Claude.Installed && r.ClaudeAuth?.LoggedIn != true) missing.Add("完成官方登录");
+            if (claudeAccount is not null && AccountState(SessionTool.Claude, claudeAccount) is { LoggedIn: false, Error: null }) missing.Add("到「账号与额度」登录这个副账号");
             if (!r.ClaudeHooks.Installed) missing.Add("接入状态 hooks");
         }
         else
@@ -197,7 +253,8 @@ internal sealed class AppServices : IDisposable
             return [];
         }
         IReadOnlyList<Workspace> workspaces = Workspaces.List(includeHidden: true);
-        return WorkspaceGroups.Build(workspaces, Sessions.List());
+        var brains = Roles?.List().Where(r => r.IsBrain).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        return WorkspaceGroups.Build(workspaces, Sessions.List(), brains);
     }
 
     /// <summary>后台扫一遍会话文件更新每日 token（同一时间只跑一次，出错不影响界面）。</summary>

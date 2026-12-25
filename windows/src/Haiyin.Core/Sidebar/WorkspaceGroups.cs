@@ -23,7 +23,7 @@ public static class WorkspaceGroups
     /// 按工作区分组：隐藏的工作区不出现；组按工作区自身顺序（sort_order、名称）；
     /// 组内在线会话在前（按开始时间倒序，启动后顺序稳定，不随新消息跳动），离线会话按最近更新倒序；找不到工作区的会话归入末尾「未归属工作区」（没有就不出这一组）。
     /// </summary>
-    public static IReadOnlyList<WorkspaceGroup> Build(IEnumerable<Workspace> workspaces, IEnumerable<Session> sessions)
+    public static IReadOnlyList<WorkspaceGroup> Build(IEnumerable<Workspace> workspaces, IEnumerable<Session> sessions, IReadOnlySet<string>? brainRoles = null)
     {
         ArgumentNullException.ThrowIfNull(workspaces);
         ArgumentNullException.ThrowIfNull(sessions);
@@ -35,10 +35,10 @@ public static class WorkspaceGroups
         var byWorkspace = sessions.ToLookup(s => s.WorkspaceId is { } id && known.Contains(id) ? id : null);
 
         var groups = visible
-            .Select(w => new WorkspaceGroup(w, w.Name, Order(byWorkspace[w.Id])))
+            .Select(w => new WorkspaceGroup(w, w.Name, Order(byWorkspace[w.Id], brainRoles)))
             .ToList();
 
-        var unassigned = Order(byWorkspace[null]);
+        var unassigned = Order(byWorkspace[null], brainRoles);
         if (unassigned.Count > 0)
         {
             groups.Add(new WorkspaceGroup(null, UnassignedTitle, unassigned));
@@ -57,8 +57,10 @@ public static class WorkspaceGroups
     public static int TotalOnline(IEnumerable<WorkspaceGroup> groups) =>
         groups?.Sum(g => g.OnlineCount) ?? 0;
 
-    private static List<Session> Order(IEnumerable<Session> sessions) => sessions
+    private static List<Session> Order(IEnumerable<Session> sessions, IReadOnlySet<string>? brainRoles) => sessions
         .OrderByDescending(s => s.IsOnline)
+        // 在线的调度大脑置顶
+        .ThenByDescending(s => s.IsOnline && s.RoleId is { } role && brainRoles?.Contains(role) == true)
         .ThenByDescending(s => s.IsOnline ? s.CreatedAt : s.UpdatedAt)
         .ThenBy(s => s.Id, StringComparer.Ordinal)
         .ToList();

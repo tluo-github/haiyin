@@ -349,6 +349,7 @@ public sealed partial class ChatPage : Page
         var name = string.IsNullOrWhiteSpace(s.Title) ? "新对话" : s.Title;
         var workspace = s.WorkspaceId is { } wsId ? App.Services.Workspaces?.Get(wsId)?.Name : null;
         TitleText.Text = workspace is null ? name : $"{workspace} · {name}";
+        ShowRolePill();
         var toolName = s.Tool == SessionTool.Claude ? "Claude Code" : "agy";
         ToolTipService.SetToolTip(TitleText, $"{name}\n{toolName} · {s.Cwd}");
         ClaudeTile.Visibility = s.Tool == SessionTool.Claude ? Visibility.Visible : Visibility.Collapsed;
@@ -1537,6 +1538,42 @@ public sealed partial class ChatPage : Page
     // ---------------- 顶部按钮 ----------------
 
     private void OnInterruptClick(object sender, RoutedEventArgs e) => _ = InterruptAsync();
+
+    private string? _rolePillKey;
+
+    /// <summary>标题旁的角色标签；角色删了就不显示。</summary>
+    private void ShowRolePill()
+    {
+        var role = App.Services.Roles?.Get(_session?.RoleId);
+        var key = role is null ? null : role.Name + role.Color;
+        if (key != _rolePillKey)
+        {
+            _rolePillKey = key;
+            RolePillHost.Content = role is null ? null : Ui.RolePill(role.Name, role.Color);
+        }
+    }
+
+    /// <summary>打开「⋯」时列出 Claude 账号（只有主账号就不出这一项；当前账号已被删时也要能换回来）。</summary>
+    private void OnMoreMenuOpening(object? sender, object e)
+    {
+        var accounts = new string?[] { null }.Concat(App.Services.ClaudeAccounts.List()).ToList();
+        var show = _session is { Tool: SessionTool.Claude } && (accounts.Count > 1 || _session.Account is not null);
+        AccountMenu.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        AccountMenu.Items.Clear();
+        foreach (var account in accounts)
+        {
+            var item = new RadioMenuFlyoutItem { Text = App.Services.ClaudeAccountLabel(account), IsChecked = _session?.Account == account, GroupName = "account" };
+            item.Click += async (_, _) =>
+            {
+                if (_session?.Account != account && await ConfirmStopIfBusyAsync())
+                {
+                    Hosting?.ChangeAccount(_sessionId, account);
+                    Tick();
+                }
+            };
+            AccountMenu.Items.Add(item);
+        }
+    }
 
     private async void OnStopClick(object sender, RoutedEventArgs e)
     {

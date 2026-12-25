@@ -93,11 +93,11 @@ public class CliEnvironmentServiceTests
     }
 
     [Theory]
-    [InlineData("{\n  \"loggedIn\": true,\n  \"authMethod\": \"claude.ai\",\n  \"email\": \"x@example.com\"\n}", true, "claude.ai")]
-    [InlineData("warning: something\n{\"loggedIn\": false}", false, null)]
-    public void ParsesAuthStatus(string output, bool loggedIn, string? method)
+    [InlineData("{\n  \"loggedIn\": true,\n  \"authMethod\": \"claude.ai\",\n  \"email\": \"x@example.com\"\n}", true, "claude.ai", "x@example.com")]
+    [InlineData("warning: something\n{\"loggedIn\": false}", false, null, null)]
+    public void ParsesAuthStatus(string output, bool loggedIn, string? method, string? email)
     {
-        Assert.Equal(new ClaudeAuthInfo(loggedIn, method), CliEnvironmentService.ParseAuthStatus(output));
+        Assert.Equal(new ClaudeAuthInfo(loggedIn, method, email), CliEnvironmentService.ParseAuthStatus(output));
     }
 
     [Theory]

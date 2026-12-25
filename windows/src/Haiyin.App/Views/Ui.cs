@@ -14,8 +14,22 @@ internal static class Ui
     public static SolidColorBrush InlineCodeText { get; } = new();
     public static SolidColorBrush InlineCodeBackground { get; } = new();
 
+    /// <summary>一行字里强调的蓝（Run 不能套样式）。</summary>
+    public static SolidColorBrush LinkBrush { get; } = new();
+
+    /// <summary>角色色底白字的小标签，浅色暗夜都清楚。</summary>
+    public static Border RolePill(string text, string colorKey) => new()
+    {
+        Background = Services.WorkspaceBrushes.ForRole(colorKey),
+        CornerRadius = new CornerRadius(8),
+        Padding = new Thickness(7, 1, 7, 2),
+        VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock { Text = text, FontSize = 11, Foreground = Services.WorkspaceBrushes.White, MaxLines = 1 },
+    };
+
     public static void UpdateThemeBrushes(bool dark)
     {
+        LinkBrush.Color = dark ? Windows.UI.Color.FromArgb(255, 68, 158, 255) : Windows.UI.Color.FromArgb(255, 10, 104, 220);
         InlineCodeText.Color = dark ? Windows.UI.Color.FromArgb(255, 132, 209, 242) : Windows.UI.Color.FromArgb(255, 11, 97, 142);
         InlineCodeBackground.Color = dark ? Windows.UI.Color.FromArgb(255, 32, 53, 67) : Windows.UI.Color.FromArgb(255, 231, 244, 251);
     }
