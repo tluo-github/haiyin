@@ -6,4 +6,3 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T242 | 对齐新建对话页输入框默认宽度与单会话页一致（`ChatLayout.readingMaxWidth` / `readingHorizontalMargin`） | agy | 进行中 |
