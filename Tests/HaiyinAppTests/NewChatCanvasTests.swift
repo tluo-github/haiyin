@@ -117,4 +117,10 @@ final class NewChatCanvasTests: XCTestCase {
     )
     XCTAssertFalse(NewChatCanvasPolicy.canSubmit(toolInstalled: true, directory: tempFile.path))
   }
+
+  func testComposerWidthAndMarginMatchChatLayout() {
+    // 与单会话页阅读列对齐，切入会话时输入框左右边界零跳动
+    XCTAssertEqual(NewChatCanvasPolicy.composerMaxWidth, ChatLayout.readingMaxWidth)
+    XCTAssertEqual(NewChatCanvasPolicy.composerHorizontalMargin, ChatLayout.readingHorizontalMargin)
+  }
 }

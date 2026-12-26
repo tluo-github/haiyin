@@ -5,6 +5,11 @@ import SwiftUI
 
 /// 新建对话直聊页纯策略（零 GUI 依赖，便于单测）
 enum NewChatCanvasPolicy {
+  /// 底部输入框最大宽度，与单会话页阅读列保持一致
+  static let composerMaxWidth: CGFloat = ChatLayout.readingMaxWidth
+  /// 底部输入框左右水平边距，与单会话页阅读列保持一致
+  static let composerHorizontalMargin: CGFloat = ChatLayout.readingHorizontalMargin
+
   /// 设了窗口背景图时隐藏居中海印图标与问候语（保留原图完整展示）；未设背景图时显示欢迎区
   static func shouldShowWelcomeGreeting(wallpaperActive: Bool, hasDraftOrAttachments: Bool) -> Bool {
     _ = hasDraftOrAttachments
@@ -219,8 +224,8 @@ struct NewChatCanvasView: View {
         Spacer(minLength: 20)
 
         composerCard
-          .frame(maxWidth: 740)
-          .padding(.horizontal, 24)
+          .frame(maxWidth: NewChatCanvasPolicy.composerMaxWidth)
+          .padding(.horizontal, NewChatCanvasPolicy.composerHorizontalMargin)
           .padding(.bottom, 26)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
