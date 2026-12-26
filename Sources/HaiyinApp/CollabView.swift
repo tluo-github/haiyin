@@ -2047,6 +2047,24 @@ enum EscapeInterruptPolicy {
   }
 }
 
+/// T236：单会话页顶栏极简展示策略（对齐 Windows 极简版）。
+enum SessionHeaderPolicy {
+  /// 顶栏仅在开启多智能体协作且已分配非普通角色时展示只读角色胶囊。
+  static func shouldShowRolePill(multiCollab: Bool, role: CollabRole) -> Bool {
+    multiCollab && role != .none
+  }
+
+  /// 顶栏「打断」按钮仅在运行中可打断或刚触发打断反馈期间出现。
+  static func shouldShowInterruptButton(row: AgentRow, interruptFeedbackActive: Bool) -> Bool {
+    EscapeInterruptPolicy.canInterrupt(row: row) || interruptFeedbackActive
+  }
+
+  /// 顶栏标题旁运行中小转圈仅在运行中（非普通终端 shell）出现。
+  static func shouldShowWorkingRing(row: AgentRow) -> Bool {
+    row.state == .working && row.tool != "shell"
+  }
+}
+
 /// T224：随 `AgentDetail` 生命周期自动注册/注销的轻量窗口级本地 `Esc` 键盘监听。
 /// 仅在主单会话页（`isEnabled == true`）且宿主窗口为 keyWindow、无 attachedSheet 时生效；
 /// 焦点在 `ComposerNSTextView` 时放行交给输入框自身 `cancelOperation`，避免重复触发。
@@ -2167,7 +2185,6 @@ struct AgentDetail: View {
   @State private var resumeError: String? = nil
   @State private var moreMenuHover = false
   @State private var interruptHover = false
-  @State private var terminalBtnHover = false
   @State private var lastInterruptAt: Date?
   @State private var interruptFeedbackActive = false
   @State private var interruptFeedbackTask: Task<Void, Never>?
@@ -2539,16 +2556,12 @@ struct AgentDetail: View {
     .zIndex(20)
   }
 
-  /// 极简单行顶栏：22pt 头像 + 标题 + 角色切换 + 任务号 + 状态圆点 + 「⋯」菜单 + 最右信息栏开关
+  /// 极简单行顶栏：22pt 头像 + 标题 + 只读角色胶囊（非普通时）+ 任务号 + 运行中小转圈 + 右侧打断（仅运行中）/「⋯」菜单 / 信息栏开关
   private var header: some View {
     let visual = MemberVisual.forAgentRow(row, multiCollab: multiCollab)
     let collabRole = MemberVisual.collabRole(for: row, multiCollab: multiCollab)
     let roleTint = MemberVisual.roleTint(collabRole)
-    let dotDetail: String? = switch row.state {
-    case .error: row.errorDetail
-    case .waiting: row.waitingDetail
-    default: nil
-    }
+    let canInterruptNow = EscapeInterruptPolicy.canInterrupt(row: row)
     return HStack(spacing: 8) {
       MemberAvatar(visual: visual, size: 22)
 
@@ -2558,49 +2571,15 @@ struct AgentDetail: View {
         .lineLimit(1)
         .layoutPriority(1)
 
-      if multiCollab {
-        let roleOptions = PresetStore.shared.selectableRoles(forProject: row.project.isEmpty ? nil : row.project)
-        Menu {
-          ForEach(roleOptions) { item in
-            let targetRole = CollabRole(item.id)
-            Button {
-              collab.setRole(row, to: targetRole)
-            } label: {
-              if collabRole == targetRole {
-                Label(item.name, systemImage: "checkmark")
-              } else {
-                Text(item.project.map { "\(item.name)（\($0)）" } ?? item.name)
-              }
-            }
-          }
-          Divider()
-          Button {
-            collab.setRole(row, to: .none)
-          } label: {
-            if collabRole == .none {
-              Label("普通（无角色）", systemImage: "checkmark")
-            } else {
-              Text("普通（无角色）")
-            }
-          }
-        } label: {
-          HStack(spacing: 3) {
-            Text(MemberVisual.roleLabel(collabRole) ?? "普通")
-            Image(systemName: "chevron.down")
-              .font(.system(size: 7.5, weight: .bold))
-          }
+      if SessionHeaderPolicy.shouldShowRolePill(multiCollab: multiCollab, role: collabRole),
+         let roleLabel = MemberVisual.roleLabel(collabRole) {
+        Text(roleLabel)
           .font(.system(size: 10.5, weight: .semibold))
           .foregroundStyle(roleTint)
           .padding(.horizontal, 7)
           .padding(.vertical, 2.5)
           .background(Capsule().fill(roleTint.opacity(0.13)))
-          .contentShape(Capsule())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("点击切换协作身份，保存到 members.json")
+          .fixedSize()
       }
 
       if multiCollab, let t = row.task {
@@ -2622,16 +2601,18 @@ struct AgentDetail: View {
         }
       }
 
-      StateDot(
-        state: row.state,
-        detail: dotDetail,
-        unhooked: row.unrecognized,
-        unhookedHint: row.unrecognizedHint
-      )
-      .fixedSize()
+      if SessionHeaderPolicy.shouldShowWorkingRing(row: row) {
+        ProgressView()
+          .controlSize(.mini)
+          .scaleEffect(0.65)
+          .frame(width: 12, height: 12)
+          .fixedSize()
+          .help("运行中")
+      }
 
-      let canInterruptNow = EscapeInterruptPolicy.canInterrupt(row: row)
-      if (row.isHostedPty && row.state != .missing) || canInterruptNow {
+      Spacer(minLength: 10)
+
+      if SessionHeaderPolicy.shouldShowInterruptButton(row: row, interruptFeedbackActive: interruptFeedbackActive) {
         Button {
           triggerInterruptFromUser()
         } label: {
@@ -2644,9 +2625,7 @@ struct AgentDetail: View {
           .foregroundStyle(
             interruptFeedbackActive
               ? Color.accentColor
-              : (canInterruptNow
-                ? (interruptHover ? Color.primary : Color.secondary)
-                : Color(nsColor: .tertiaryLabelColor))
+              : (interruptHover ? Color.primary : Color.secondary)
           )
           .padding(.horizontal, 7)
           .padding(.vertical, 3.5)
@@ -2655,7 +2634,7 @@ struct AgentDetail: View {
               .fill(
                 interruptFeedbackActive
                   ? Color.accentColor.opacity(0.12)
-                  : (canInterruptNow && interruptHover ? DS.hoverFill : DS.subtleFill)
+                  : (interruptHover ? DS.hoverFill : DS.subtleFill)
               )
           )
           .overlay(
@@ -2673,38 +2652,7 @@ struct AgentDetail: View {
         .onHover { on in
           withAnimation(.easeOut(duration: 0.12)) { interruptHover = on }
         }
-        .help(canInterruptNow ? "按 Esc 或点击打断当前操作" : "仅运行中可打断")
-      }
-
-      if row.isHostedPty && row.state != .missing {
-        Button {
-          triggerOpenInExternalTerminal()
-        } label: {
-          HStack(spacing: 4) {
-            Image(systemName: "terminal")
-              .font(.system(size: 11, weight: .medium))
-            Text("在终端打开")
-              .font(.system(size: 11.5, weight: .medium))
-          }
-          .foregroundStyle(terminalBtnHover ? .primary : .secondary)
-          .padding(.horizontal, 7)
-          .padding(.vertical, 3.5)
-          .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-              .fill(terminalBtnHover ? DS.hoverFill : DS.subtleFill)
-          )
-          .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-              .strokeBorder(DS.border, lineWidth: 1)
-          )
-          .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .onHover { on in
-          withAnimation(.easeOut(duration: 0.12)) { terminalBtnHover = on }
-        }
-        .help("在终端中实时查看与操作底层会话（关闭终端不结束后台会话）")
+        .help("按 Esc 或点击打断当前操作")
       }
 
       Menu {
@@ -2749,6 +2697,37 @@ struct AgentDetail: View {
         }
         .disabled(row.session == nil)
 
+        if multiCollab {
+          let roleOptions = PresetStore.shared.selectableRoles(forProject: row.project.isEmpty ? nil : row.project)
+          Divider()
+          Menu {
+            ForEach(roleOptions) { item in
+              let targetRole = CollabRole(item.id)
+              Button {
+                collab.setRole(row, to: targetRole)
+              } label: {
+                if collabRole == targetRole {
+                  Label(item.name, systemImage: "checkmark")
+                } else {
+                  Text(item.project.map { "\(item.name)（\($0)）" } ?? item.name)
+                }
+              }
+            }
+            Divider()
+            Button {
+              collab.setRole(row, to: .none)
+            } label: {
+              if collabRole == .none {
+                Label("普通（无角色）", systemImage: "checkmark")
+              } else {
+                Text("普通（无角色）")
+              }
+            }
+          } label: {
+            Label("切换角色", systemImage: "person.2")
+          }
+        }
+
         Divider()
 
         Button {
@@ -2785,8 +2764,6 @@ struct AgentDetail: View {
         withAnimation(.easeOut(duration: 0.12)) { moreMenuHover = on }
       }
       .help("更多操作")
-
-      Spacer(minLength: 10)
 
       InspectorToggleButton(isOpen: $inspectorOpen)
     }
