@@ -1026,6 +1026,7 @@ enum HaiyinCLI {
     var project: String
     var task: String?
     var model: String?
+    var effort: String? = nil
     var path: String
     var branch: String?
     var worktreeAction: String?
@@ -1044,7 +1045,7 @@ enum HaiyinCLI {
   }
 
   private static func handleStart(_ args: [String]) throws {
-    let valueFlags: Set<String> = ["--project", "--task", "--account", "--model", "--role", "--name", "--id"]
+    let valueFlags: Set<String> = ["--project", "--task", "--account", "--model", "--effort", "--role", "--name", "--id"]
     if args.contains("--yolo") {
       // 站长 12-12 定：工人一律用各家默认权限，不开免批准模式（AI 开出来的 AI，危险操作照样要问人）
       throw HaiyinError.invalidArgument("--yolo 已取消（站长 12-12 定）：工人一律用固定的自动审核模式（不用人点批准），去掉 --yolo 重发即可")
@@ -1206,6 +1207,8 @@ enum HaiyinCLI {
     // 副本的 git 记录在主仓库 .git 里，Codex 沙盒默认只能写副本 → 把主仓库 .git 加成可写，git 合并/提交不再弹框
     let gitDir = plan != nil ? repo.map { $0.mainRoot + "/.git" } : nil
     let modelArg = values["--model"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawEffort = values["--effort"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let effortArg: String? = rawEffort.isEmpty ? nil : rawEffort
     let lmCfg = AccountManager.lmStudioConfig()
     let isOpenCodeLocal = tool == .opencode && accountArg?.lowercased() == LMStudioConfig.accountSelector
     let model: String? = {
@@ -1255,7 +1258,7 @@ enum HaiyinCLI {
     let initialId = pickId(existing)
     let command = WorkerLaunch.startCommand(
       executable: currentExecutablePath(), tool: tool,
-      account: accountArg, model: model, gitDir: gitDir, openingTask: openingTask,
+      account: accountArg, model: model, effort: effortArg, gitDir: gitDir, openingTask: openingTask,
       resumeID: restoring?.conversationId, lmContext: lmContext,
       memberId: RoleStore.isBrain(role) ? nil : initialId
     )
@@ -1268,6 +1271,7 @@ enum HaiyinCLI {
       project: projectName,
       task: task,
       model: model,
+      effort: effortArg,
       path: workDir,
       branch: branch,
       worktreeAction: plan?.action.rawValue,
@@ -1398,6 +1402,7 @@ enum HaiyinCLI {
       lines.append("  项目：\(projText)\(r.task.map { " · 任务 \($0)" } ?? "")")
     }
     if let m = r.model { lines.append("  模型：\(m)") }
+    if let e = r.effort { lines.append("  思考强度：\(e)") }
     lines.append("  目录：\(HaiyinPaths.pretty(r.path))\(r.branch.map { " · 分支 \($0)" } ?? "")")
     if let s = r.worktreeSummary { lines.append("  副本：\(s)") }
     if let sid = r.sessionId {

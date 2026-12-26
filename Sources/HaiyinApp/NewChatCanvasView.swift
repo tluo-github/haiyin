@@ -63,6 +63,7 @@ struct NewChatCanvasView: View {
   @State private var configStore = ConfigStore.shared
   @State private var presetStore = PresetStore.shared
   @State private var aiChooser = AIModelChooserState()
+  @State private var previewModelOverride = PreviewModelChooserOverride.shared
   @State private var cachedProfiles: [String: [Clix.Profile]] = [:]
 
   @State private var selectedProject: String? = nil
@@ -233,6 +234,9 @@ struct NewChatCanvasView: View {
         restoreAccountForCurrentTool()
       }
     }
+    .onChange(of: previewModelOverride.tool) { _, _ in applyPreviewModelOverrideIfNeeded() }
+    .onChange(of: previewModelOverride.model) { _, _ in applyPreviewModelOverrideIfNeeded() }
+    .onChange(of: previewModelOverride.effort) { _, _ in applyPreviewModelOverrideIfNeeded() }
     .task { await LiveQuota.shared.loop() }
   }
 
@@ -620,7 +624,9 @@ struct NewChatCanvasView: View {
 
       toolAccountMenu
 
-      if aiChooser.source == .local || aiChooser.source == .api {
+      if aiChooser.supportsCLIModelPicker {
+        CLIModelPickerButton(state: aiChooser, compact: true, arrowEdge: .top, previewTag: "chat")
+      } else if aiChooser.source == .local || aiChooser.source == .api {
         modelPickerMenu
       }
 
@@ -970,7 +976,10 @@ struct NewChatCanvasView: View {
       aiChooser.source = .cli
       aiChooser.tool = resolvedTool
       restoreAccountForCurrentTool()
+      aiChooser.restoreCLIModel()
     }
+
+    applyPreviewModelOverrideIfNeeded()
 
     let savedPreset = AILaunchPrefs.preferredPresetID(scope: sc)
     if let matched = availableRoles.first(where: { $0.id == savedPreset }) {
@@ -992,8 +1001,26 @@ struct NewChatCanvasView: View {
     aiChooser.tool = tool
     aiChooser.account = account
     aiChooser.previousCLI = nil
+    aiChooser.restoreCLIModel()
     if let preset = activePreset, !preset.supports(tool: tool) {
       selectedPresetId = ""
+    }
+  }
+
+  /// 隔离截图预览专用：在内存中覆盖工具/模型/强度展示，绝不改写 UserDefaults
+  private func applyPreviewModelOverrideIfNeeded() {
+    guard ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"] != nil else { return }
+    if let t = previewModelOverride.tool, !t.isEmpty {
+      aiChooser.source = .cli
+      aiChooser.tool = t
+      restoreAccountForCurrentTool()
+      aiChooser.restoreCLIModel()
+    }
+    if let m = previewModelOverride.model {
+      aiChooser.cliModel = m
+    }
+    if let e = previewModelOverride.effort {
+      aiChooser.cliEffort = e
     }
   }
 
@@ -1037,6 +1064,7 @@ struct NewChatCanvasView: View {
     switch aiChooser.source {
     case .cli:
       AILaunchPrefs.save(scope: sc, tool: aiChooser.tool, account: aiChooser.account, presetID: selectedPresetId)
+      AILaunchPrefs.saveCLIModel(scope: sc, tool: aiChooser.tool, model: aiChooser.cliModel, effort: aiChooser.cliEffort)
     case .local:
       AILaunchPrefs.savePresetID(scope: sc, presetID: selectedPresetId)
       if !aiChooser.effectiveLMStudioModel.isEmpty {
@@ -1058,6 +1086,7 @@ struct NewChatCanvasView: View {
       label: resolvedLabel,
       account: accountArg,
       model: aiChooser.selectedModel,
+      effort: aiChooser.selectedEffort,
       lmContext: aiChooser.lmContext,
       register: register,
       preset: preset,

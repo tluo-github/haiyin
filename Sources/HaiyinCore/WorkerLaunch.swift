@@ -29,6 +29,8 @@ public enum WorkerLaunch {
   ///   - executable: haiyin 的绝对路径
   ///   - model: 模型 ID，照传不校验（名字错了由各家 CLI 自己报错）；空或 nil 就不传，用各家默认模型；
   ///            OpenCode 支持 `lmstudio:<model>`（本地模型）或 `<provider>/<model>`（API 模型）
+  ///   - effort: 思考强度（如 low / medium / high / xhigh / max）；Claude Code 直接传 `--effort`；
+  ///             agy 仅当未指定模型或模型 ID 本身不带强度后缀时才追加 `--effort`
   ///   - gitDir: 副本对应的主仓库 `.git`（只有 Codex 用，加成可写目录）
   ///   - memberId: 可选，只对 Claude 生效：以环境变量 `HAIYIN_MEMBER_ID` 告诉会话自己的成员 ID（T181）
   ///   - lmContext: 可选，OpenCode 启动本机 LM Studio 模型时的上下文窗口长度
@@ -37,6 +39,7 @@ public enum WorkerLaunch {
     tool: AITool,
     account: String?,
     model: String? = nil,
+    effort: String? = nil,
     gitDir: String?,
     openingTask: String,
     resumeID: String? = nil,
@@ -45,6 +48,7 @@ public enum WorkerLaunch {
   ) -> String {
     let cleanResume = resumeID?.trimmingCharacters(in: .whitespacesAndNewlines)
     let mdl = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let eff = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if tool == .opencode {
       let quote = HaiyinPaths.shellQuote
       var parts: [String]
@@ -104,6 +108,19 @@ public enum WorkerLaunch {
       case .claude, .agy: parts += ["--model", HaiyinPaths.shellQuote(mdl)]
       case .codex: parts += ["-m", HaiyinPaths.shellQuote(mdl)]
       case .opencode, .unknown: break
+      }
+    }
+    // 思考强度（T240）：Claude Code 透传 --effort；agy 仅在未传模型或模型不带强度后缀时追加，避免冲突
+    if !eff.isEmpty {
+      switch tool {
+      case .claude:
+        parts += ["--effort", HaiyinPaths.shellQuote(eff)]
+      case .agy:
+        if mdl.isEmpty || !CLIModelCatalog.hasEffortSuffix(mdl) {
+          parts += ["--effort", HaiyinPaths.shellQuote(eff)]
+        }
+      case .codex, .opencode, .unknown:
+        break
       }
     }
     if let resume = cleanResume, !resume.isEmpty {

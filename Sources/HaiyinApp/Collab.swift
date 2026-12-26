@@ -1654,7 +1654,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
 
   func launchCLI(tool: String, role: AgentRole, path: String, project: String? = nil,
                  task: String? = nil,
-                 label: String? = nil, account: String? = nil, model: String? = nil, lmContext: Int? = nil, port: Int? = nil, register: Bool = false,
+                 label: String? = nil, account: String? = nil, model: String? = nil, effort: String? = nil, lmContext: Int? = nil, port: Int? = nil, register: Bool = false,
                  preset: LaunchPreset? = nil, extraPrompt: String? = nil, useDefaultPreset: Bool = true,
                  overrideDocs: [RuleDoc]? = nil, overrideCodexYolo: Bool? = nil) {
     let expanded = Paths.expand(path)
@@ -1676,7 +1676,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
       overrideDocs: overrideDocs,
       overrideCodexYolo: overrideCodexYolo,
       directory: expanded,
-      model: model, lmContext: lmContext
+      model: model, effort: effort, lmContext: lmContext
     )
     Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: account, directory: expanded)
 

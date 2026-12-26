@@ -66,8 +66,8 @@ struct RunSheet: View {
 
   private var sheetHeight: CGFloat {
     guard let a = action, a.isAI else { return 560 }
-    // 选 AI 组件比原来一行的工具账号条高：CLI 多出工具胶囊与账号胶囊，本地模型 / API 多出模型行
-    let chooserExtra: CGFloat = aiChooser.source == .cli ? 60 : 20
+    // 选 AI 组件比原来一行的工具账号条高：CLI 多出工具胶囊、账号胶囊与模型强度行，本地模型 / API 多出模型行
+    let chooserExtra: CGFloat = aiChooser.source == .cli ? (aiChooser.supportsCLIModelPicker ? 96 : 60) : 20
     if showAIAdvanced { return 610 + chooserExtra }
     let base: CGFloat = (!files.isEmpty || a.supportsFiles) ? 465 : 395
     return base + chooserExtra
@@ -482,6 +482,7 @@ struct RunSheet: View {
           preset: activePreset,
           directory: Paths.expand(a.cwd ?? "~"),
           model: aiChooser.selectedModel,
+          effort: aiChooser.selectedEffort,
           lmContext: aiChooser.lmContext,
           lmStudioConfig: aiChooser.launchLMStudioConfig
         )
@@ -516,6 +517,7 @@ struct RunSheet: View {
       aiChooser.previousCLI = nil
       aiChooser.tool = installed.contains(where: { $0.id == preferred }) ? preferred : (installed.first?.id ?? "claude")
       aiChooser.restoreAccount(in: collab)
+      aiChooser.restoreCLIModel(scope: a.id)
       let savedSource = desk.previewRunSource ?? AILaunchPrefs.preferredSource(scope: a.id)
       if savedSource == .api {
         let savedAPIModel = AILaunchPrefs.preferredAPIModel(scope: a.id)
@@ -542,6 +544,7 @@ struct RunSheet: View {
     if a.isAI {
       if aiChooser.source == .cli {
         AILaunchPrefs.save(scope: a.id, tool: aiTool, account: aiAccount, presetID: aiPresetID)
+        AILaunchPrefs.saveCLIModel(scope: a.id, tool: aiTool, model: aiChooser.cliModel, effort: aiChooser.cliEffort)
       } else {
         AILaunchPrefs.savePresetID(scope: a.id, presetID: aiPresetID)
       }
@@ -558,6 +561,7 @@ struct RunSheet: View {
         contextPrompt: aiContextPrompt,
         preset: activePreset,
         model: aiChooser.selectedModel,
+        effort: aiChooser.selectedEffort,
         lmContext: aiChooser.lmContext,
         lmStudioConfig: aiChooser.launchLMStudioConfig
       )
