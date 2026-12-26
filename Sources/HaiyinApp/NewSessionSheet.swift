@@ -273,6 +273,7 @@ struct NewSessionSheet: View {
     let acc = account.isEmpty ? nil : account
     let targetDir = effectiveDir
     let launchModel = selectedModel
+    let launchEffort = aiChooser.selectedEffort
     let lmCtx = aiChooser.lmContext
     if activePreset == nil && !rulesTouched {
       return Clix.promptLaunchCommand(
@@ -282,6 +283,7 @@ struct NewSessionSheet: View {
         preset: nil,
         directory: targetDir,
         model: launchModel,
+        effort: launchEffort,
         lmContext: lmCtx,
         lmStudioConfig: aiChooser.lmConfig
       )
@@ -311,6 +313,7 @@ struct NewSessionSheet: View {
       useDefaultRulesWhenNoPreset: false,
       directory: targetDir,
       model: launchModel,
+      effort: launchEffort,
       lmContext: lmCtx,
       lmStudioConfig: aiChooser.lmConfig
     )
@@ -354,7 +357,8 @@ struct NewSessionSheet: View {
       windowHeight: effectiveWindowHeight,
       screenVisibleHeight: currentScreenVisibleHeight
     )
-    return min(height + 58, NewSessionSheetLayout.maxAllowedHeight(
+    let modelRowExtra: CGFloat = aiChooser.supportsCLIModelPicker ? 38 : 0
+    return min(height + 58 + modelRowExtra, NewSessionSheetLayout.maxAllowedHeight(
       isPopover: isPopover, windowHeight: effectiveWindowHeight, screenVisibleHeight: currentScreenVisibleHeight))
   }
 
@@ -1060,12 +1064,15 @@ struct NewSessionSheet: View {
       if !registerTouched { register = Self.defaultRegister(for: activePreset) }
     }
 
-    // 隔离截图预览专用：允许预设展开「更多选项」或指定展示工具（平时不生效）
+    // 隔离截图预览专用：允许预设展开「更多选项」、指定展示工具或模型（平时不生效）
     if ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"] != nil {
-      if let previewTool = UserDefaults.standard.string(forKey: "newSessionPreviewTool"), !previewTool.isEmpty {
+      let ov = PreviewModelChooserOverride.shared
+      if let previewTool = ov.tool ?? UserDefaults.standard.string(forKey: "newSessionPreviewTool"), !previewTool.isEmpty {
         aiChooser.tool = previewTool
         syncAfterToolChange()
       }
+      if let m = ov.model { aiChooser.cliModel = m }
+      if let e = ov.effort { aiChooser.cliEffort = e }
       if UserDefaults.standard.bool(forKey: "newSessionPreviewShowMore") {
         showMore = true
       }
@@ -1079,6 +1086,7 @@ struct NewSessionSheet: View {
     switch source {
     case .cli:
       restoreAccount(scope: sc)
+      aiChooser.restoreCLIModel(scope: sc)
     case .local:
       aiChooser.account = ""
       aiChooser.lmModel = AILaunchPrefs.preferredLMStudioModel(scope: sc)
@@ -1102,7 +1110,9 @@ struct NewSessionSheet: View {
   }
 
   private func syncAfterToolChange() {
-    restoreAccount(scope: scopeKey())
+    let sc = scopeKey()
+    restoreAccount(scope: sc)
+    aiChooser.restoreCLIModel(scope: sc)
 
     if let p = activePreset, !p.supports(tool: tool) {
       selectedPresetId = ""
@@ -1148,7 +1158,9 @@ struct NewSessionSheet: View {
 
     // 记住本次在该工作区的选择，下次点 + 直接回车即可
     if aiChooser.source == .cli {
-      AILaunchPrefs.save(scope: scopeKey(), tool: tool, account: account, presetID: selectedPresetId)
+      let sc = scopeKey()
+      AILaunchPrefs.save(scope: sc, tool: tool, account: account, presetID: selectedPresetId)
+      AILaunchPrefs.saveCLIModel(scope: sc, tool: tool, model: aiChooser.cliModel, effort: aiChooser.cliEffort)
     }
     let launchModel = selectedModel
     if aiChooser.source == .local {
@@ -1195,6 +1207,7 @@ struct NewSessionSheet: View {
       label: resolvedLabel,
       account: acc,
       model: launchModel,
+      effort: aiChooser.selectedEffort,
       lmContext: aiChooser.lmContext,
       port: port,
       register: register,

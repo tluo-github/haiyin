@@ -571,7 +571,7 @@ enum HaiyinHelp {
       detail: """
       用法：
         haiyin start <claude|codex|agy|opencode> --project <项目名或路径> [--task <如 T9>] [--account <账号或邮箱>]
-                     [--model <模型ID>] [--role <角色ID|none>] [--name <显示名>] [--id <成员ID>]
+                     [--model <模型ID>] [--effort <强度>] [--role <角色ID|none>] [--name <显示名>] [--id <成员ID>]
                      [--iterm] [--dry-run] [--json] [--] ["<开场任务>"]
 
       一条命令开工人/大脑/验收员（建副本、默认后台 PTY 无窗口托管并登记）。
@@ -581,6 +581,7 @@ enum HaiyinHelp {
         --task <任务号>   自动建/复用副本 ~/.haiyin/worktrees/<项目>/<任务>-<工具>（分支 <工具>/<任务>）
         --account <账号>  指定多账号邮箱或档案名（可用 haiyin account list 查看）
         --model <模型ID>  照传给各家 CLI（Claude Code / agy 用 --model，Codex 用 -m），不联网校验；who 里显示「模型:<ID>」
+        --effort <强度>   思考强度（low / medium / high / xhigh / max）；Claude Code 透传 --effort，agy 仅在模型不带强度后缀时透传
         --role <身份>     worker（默认）/ brain / qa / none 或任意合法角色 ID（[a-z0-9_-]）；未给开场任务时按 roles 表守则与提示词生成开场白
         --name <显示名>   成员显示名
         --id <成员ID>     成员唯一 ID（缺省按工具与任务/项目自动生成）

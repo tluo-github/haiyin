@@ -899,6 +899,18 @@ struct MainView: View {
         } else if opt.hasPrefix("newsession-tool=") {
           let t = String(opt.dropFirst(16))
           UserDefaults.standard.set(t == "off" ? "" : t, forKey: "newSessionPreviewTool")
+        } else if opt.hasPrefix("cli-tool=") {
+          let t = String(opt.dropFirst(9))
+          PreviewModelChooserOverride.shared.tool = (t == "off" || t.isEmpty) ? nil : t
+        } else if opt.hasPrefix("cli-model=") {
+          let m = String(opt.dropFirst(10))
+          PreviewModelChooserOverride.shared.model = (m == "off") ? nil : m
+        } else if opt.hasPrefix("cli-effort=") {
+          let e = String(opt.dropFirst(11))
+          PreviewModelChooserOverride.shared.effort = (e == "off") ? nil : e
+        } else if opt.hasPrefix("model-popover=") {
+          let v = String(opt.dropFirst(14))
+          PreviewModelChooserOverride.shared.popoverTarget = (v == "off" || v.isEmpty) ? nil : (v == "on" ? "chat" : v)
         } else if opt == "newsession=off" {
           desk.newSessionTarget = nil
         } else if opt == "newsession" || opt.hasPrefix("newsession=") {

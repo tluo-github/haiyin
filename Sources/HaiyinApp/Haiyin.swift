@@ -432,7 +432,7 @@ struct RunRequest: Identifiable {
 
   func runAI(_ a: HaiyinAction, files: [String], tool: String, account: String?,
              prompt: String, contextPrompt: String? = nil, preset: LaunchPreset?,
-             model: String? = nil, lmContext: Int? = nil, lmStudioConfig: LMStudioConfig? = nil) {
+             model: String? = nil, effort: String? = nil, lmContext: Int? = nil, lmStudioConfig: LMStudioConfig? = nil) {
     let cwd = Paths.expand(a.cwd ?? "~")
     let groups: [[String]] = (a.perFile ?? false) && !files.isEmpty ? files.map { [$0] } : [files]
     let now = Date()
@@ -440,7 +440,7 @@ struct RunRequest: Identifiable {
     for g in groups {
       let fullPrompt = a.renderPrompt(userPrompt: prompt, files: g, contextOverride: contextPrompt)
       let plan = Clix.promptLaunchPlan(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd,
-                                       model: model, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
+                                       model: model, effort: effort, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
       Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: account, directory: cwd)
       let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
       let trimmedFullPrompt = fullPrompt.trimmingCharacters(in: .whitespacesAndNewlines)

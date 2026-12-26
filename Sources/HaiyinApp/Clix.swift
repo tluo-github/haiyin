@@ -101,6 +101,31 @@ enum Clix {
     _ = try? WorkspaceTrust.ensureClaudeWorkspaceTrust(directory: dir, profile: nil)
   }
 
+  /// 为 CLI 工具（claude / agy / codex）追加 `--model` / `-m` 与 `--effort` 参数（务必位于开关参数区、位置参数之前）
+  private static func appendCLIModelAndEffort(
+    to parts: inout [String],
+    tool: String,
+    model: String?,
+    effort: String?
+  ) {
+    let mdl = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let eff = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    switch tool {
+    case "claude":
+      if !mdl.isEmpty { parts += ["--model", shq(mdl)] }
+      if !eff.isEmpty { parts += ["--effort", shq(eff)] }
+    case "agy":
+      if !mdl.isEmpty { parts += ["--model", shq(mdl)] }
+      if !eff.isEmpty, mdl.isEmpty || !CLIModelCatalog.hasEffortSuffix(mdl) {
+        parts += ["--effort", shq(eff)]
+      }
+    case "codex":
+      if !mdl.isEmpty { parts += ["-m", shq(mdl)] }
+    default:
+      break
+    }
+  }
+
   /// 拼装新开启动计划：支持直接传角色预设（LaunchPreset）、临时微调守则（overrideDocs）与本次任务（extraPrompt）。
   /// 自由对话（无预设、无守则、无任务）时一字不加，直接空白启动；
   /// 有守则与本次任务时：Claude 守则/预设走 --append-system-prompt、本次任务作为位置参数；
@@ -112,6 +137,7 @@ enum Clix {
                          overrideCodexYolo: Bool? = nil,
                          directory: String? = nil,
                          model: String? = nil,
+                         effort: String? = nil,
                          lmContext: Int? = nil,
                          lmStudioConfig: LMStudioConfig? = nil) -> LaunchPlan {
     var parts = toolPrefix(tool: tool, account: account, model: model, directory: directory, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
@@ -145,6 +171,7 @@ enum Clix {
       let msg = buildInitialMessage(docs: docs, customText: text)
       if !msg.isEmpty { parts.append("--prompt=" + shq(msg)) }
     case "claude":
+      appendCLIModelAndEffort(to: &parts, tool: tool, model: model, effort: effort)
       if !docs.isEmpty || !presetText.isEmpty {
         parts.append("--append-system-prompt")
         if docs.isEmpty {
@@ -163,6 +190,7 @@ enum Clix {
     case "agy":
       // 避免 --mode auto 强制开启终端沙箱并覆盖 --sandbox=false
       parts.append("--dangerously-skip-permissions")
+      appendCLIModelAndEffort(to: &parts, tool: tool, model: model, effort: effort)
       let combined = [presetText, userTask].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combined)
       if !msg.isEmpty {
@@ -172,6 +200,7 @@ enum Clix {
       if enableCodexYolo {
         parts.append("--dangerously-bypass-approvals-and-sandbox")
       }
+      appendCLIModelAndEffort(to: &parts, tool: tool, model: model, effort: effort)
       let combined = [presetText, userTask].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combined)
       if !msg.isEmpty {
@@ -192,6 +221,7 @@ enum Clix {
                             overrideCodexYolo: Bool? = nil,
                             directory: String? = nil,
                             model: String? = nil,
+                            effort: String? = nil,
                             lmContext: Int? = nil,
                             lmStudioConfig: LMStudioConfig? = nil) -> String {
     launchPlan(
@@ -205,6 +235,7 @@ enum Clix {
       overrideCodexYolo: overrideCodexYolo,
       directory: directory,
       model: model,
+      effort: effort,
       lmContext: lmContext,
       lmStudioConfig: lmStudioConfig
     ).command
@@ -231,6 +262,7 @@ enum Clix {
                                preset: LaunchPreset? = nil,
                                directory: String? = nil,
                                model: String? = nil,
+                               effort: String? = nil,
                                lmContext: Int? = nil,
                                lmStudioConfig: LMStudioConfig? = nil) -> LaunchPlan {
     var parts = toolPrefix(tool: tool, account: account, model: model, directory: directory, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
@@ -246,6 +278,7 @@ enum Clix {
       let msg = buildInitialMessage(docs: docs, customText: text)
       if !msg.isEmpty { parts.append("--prompt=" + shq(msg)) }
     case "claude":
+      appendCLIModelAndEffort(to: &parts, tool: tool, model: model, effort: effort)
       if !docs.isEmpty || !presetText.isEmpty {
         parts.append("--append-system-prompt")
         if docs.isEmpty {
@@ -264,6 +297,7 @@ enum Clix {
     case "agy":
       // 避免 --mode auto 强制开启终端沙箱并覆盖 --sandbox=false
       parts.append("--dangerously-skip-permissions")
+      appendCLIModelAndEffort(to: &parts, tool: tool, model: model, effort: effort)
       let combinedCustom = [presetText, userPrompt].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combinedCustom)
       if !msg.isEmpty {
@@ -273,6 +307,7 @@ enum Clix {
       if preset?.codexYolo == true {
         parts.append("--dangerously-bypass-approvals-and-sandbox")
       }
+      appendCLIModelAndEffort(to: &parts, tool: tool, model: model, effort: effort)
       let combinedCustom = [presetText, userPrompt].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combinedCustom)
       if !msg.isEmpty {
@@ -290,6 +325,7 @@ enum Clix {
                                   preset: LaunchPreset? = nil,
                                   directory: String? = nil,
                                   model: String? = nil,
+                                  effort: String? = nil,
                                   lmContext: Int? = nil,
                                   lmStudioConfig: LMStudioConfig? = nil) -> String {
     promptLaunchPlan(
@@ -299,6 +335,7 @@ enum Clix {
       preset: preset,
       directory: directory,
       model: model,
+      effort: effort,
       lmContext: lmContext,
       lmStudioConfig: lmStudioConfig
     ).command
@@ -350,6 +387,34 @@ enum AILaunchPrefs {
   private static let globalLMStudioModelKey = "aiLaunch.lastLMStudioModel"
   private static func sourceKey(_ scope: String) -> String { "aiLaunch.source.\(scope)" }
   private static func apiModelKey(_ scope: String) -> String { "aiLaunch.apiModel.\(scope)" }
+  private static func cliModelKey(_ scope: String, _ tool: String) -> String { "aiLaunch.cliModel.\(scope).\(tool)" }
+  private static func globalCLIModelKey(_ tool: String) -> String { "aiLaunch.lastCLIModel.\(tool)" }
+  private static func cliEffortKey(_ scope: String, _ tool: String) -> String { "aiLaunch.cliEffort.\(scope).\(tool)" }
+  private static func globalCLIEffortKey(_ tool: String) -> String { "aiLaunch.lastCLIEffort.\(tool)" }
+
+  static func preferredCLIModel(scope: String, tool: String) -> String {
+    let key = cliModelKey(scope, tool)
+    if let saved = defaults.string(forKey: key) { return saved }
+    if let global = defaults.string(forKey: globalCLIModelKey(tool)) { return global }
+    return ""
+  }
+
+  static func preferredCLIEffort(scope: String, tool: String) -> String {
+    let key = cliEffortKey(scope, tool)
+    if let saved = defaults.string(forKey: key) { return saved }
+    if let global = defaults.string(forKey: globalCLIEffortKey(tool)) { return global }
+    return ""
+  }
+
+  /// 按 scope 与全局记住 CLI 模型与思考强度；允许传空串清空回「默认」，不忽略空值覆盖
+  static func saveCLIModel(scope: String, tool: String, model: String, effort: String) {
+    let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+    defaults.set(cleanModel, forKey: cliModelKey(scope, tool))
+    defaults.set(cleanModel, forKey: globalCLIModelKey(tool))
+    defaults.set(cleanEffort, forKey: cliEffortKey(scope, tool))
+    defaults.set(cleanEffort, forKey: globalCLIEffortKey(tool))
+  }
 
   static func preferredSource(scope: String) -> ModelSource {
     ModelSource(rawValue: defaults.string(forKey: sourceKey(scope)) ?? "cli") ?? .cli
