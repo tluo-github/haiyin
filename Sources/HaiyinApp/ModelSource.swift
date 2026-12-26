@@ -54,20 +54,24 @@ struct ModelSourcePicker: View {
           HStack(spacing: compact ? 6 : 10) {
             Image(systemName: source.icon)
               .font(.system(size: compact ? 13 : 16, weight: .medium))
-              .foregroundStyle(selected ? Color.accentColor : .secondary)
-            VStack(alignment: .leading, spacing: 3) {
-              Text(source.title).font(.callout.weight(.semibold))
-              Text(detail(source)).font(.caption).foregroundStyle(.secondary)
+              .foregroundStyle(selected ? .primary : .secondary)
+            VStack(alignment: .leading, spacing: 2.5) {
+              Text(source.title)
+                .font(.system(size: compact ? 12.5 : 13, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? .primary : .secondary)
+              Text(detail(source)).font(.caption).foregroundStyle(.tertiary)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.85)
           }
-          .padding(.horizontal, compact ? 5 : 14)
+          .padding(.horizontal, compact ? 6 : 14)
           .padding(.vertical, compact ? 7 : 12)
           .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
-          .background(selected ? DS.selectedFill : DS.surface, in: RoundedRectangle(cornerRadius: 9))
-          .overlay(RoundedRectangle(cornerRadius: 9)
-            .strokeBorder(selected ? Color.accentColor : DS.border, lineWidth: selected ? 1.4 : 0.75))
+          .background(selected ? DS.selectedFill : DS.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .strokeBorder(selected ? DS.selectedStroke : DS.border, lineWidth: selected ? 1 : 0.75)
+          )
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -112,8 +116,7 @@ struct OpenCodeInstallCard: View {
         Button(installing ? "重新打开安装终端" : "一键安装 OpenCode") {
           startInstall(plan: plan)
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
+        .buttonStyle(DSButtonStyle(.primary, size: .compact))
         Text(plan.displayCommand)
           .font(.system(.caption, design: .monospaced))
           .textSelection(.enabled)
@@ -125,8 +128,7 @@ struct OpenCodeInstallCard: View {
           NSPasteboard.general.setString(plan.displayCommand, forType: .string)
           copied = true
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(DSButtonStyle(.secondary, size: .compact))
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)

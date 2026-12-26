@@ -189,35 +189,34 @@ struct MainView: View {
   }
 
   private var newChatButton: some View {
-    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+    let emphasized = isNewChatHighlighted || hoverNewChat
     return Button {
       openNewChatFromSidebar()
     } label: {
       HStack(spacing: 8) {
         Image(systemName: "plus")
-          .font(.system(size: 12.5, weight: .semibold))
-          .foregroundStyle(isNewChatHighlighted ? Color.accentColor : .primary)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(.primary)
         Text("新建对话")
-          .font(.system(size: 13, weight: .medium))
+          .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(.primary)
         Spacer(minLength: 4)
         Text("⌘N")
           .font(.system(size: 10.5, weight: .medium))
           .foregroundStyle(.tertiary)
       }
-      .padding(.horizontal, 12)
-      .frame(height: 36)
+      .padding(.horizontal, 11)
+      .frame(height: 34)
       .frame(maxWidth: .infinity)
       .background(shape.fill(DS.surface))
       .overlay(
         shape.strokeBorder(
-          isNewChatHighlighted
-            ? Color.accentColor.opacity(0.45)
-            : (hoverNewChat ? DS.borderStrong : DS.border),
-          lineWidth: isNewChatHighlighted ? 1.2 : 1
+          emphasized ? DS.borderStrong : DS.border,
+          lineWidth: 1
         )
       )
-      .shadow(color: DS.shadow, radius: 4, y: 1)
+      .shadow(color: DS.shadow, radius: 2, y: 1)
       .contentShape(shape)
     }
     .buttonStyle(.plain)
@@ -244,12 +243,12 @@ struct MainView: View {
     } label: {
       HStack(spacing: 9) {
         Image(systemName: item.icon)
-          .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-          .foregroundStyle(active ? .primary : .secondary)
+          .font(.system(size: 13, weight: active ? .semibold : .regular))
+          .foregroundStyle(active ? .primary : (hovered ? .primary : .secondary))
           .frame(width: 18)
 
         Text(primaryNavTitle(for: item))
-          .font(.system(size: 13, weight: active ? .semibold : .regular))
+          .font(.system(size: 12.5, weight: active ? .semibold : .medium))
           .foregroundStyle(active ? .primary : (hovered ? .primary : .secondary))
           .lineLimit(1)
 
@@ -257,11 +256,11 @@ struct MainView: View {
 
         if item == .desk && desk.activeCount > 0 {
           Text("\(desk.activeCount)")
-            .font(.system(size: 10, weight: .bold).monospacedDigit())
-            .foregroundStyle(.white)
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .foregroundStyle(DS.primaryActionFg)
             .padding(.horizontal, 5.5)
             .padding(.vertical, 1.5)
-            .background(Capsule().fill(Color.accentColor))
+            .background(Capsule().fill(DS.primaryActionBg))
         } else if item == .projects && !desk.projects.isEmpty {
           Text("\(desk.projects.count)")
             .font(.system(size: 11).monospacedDigit())
@@ -269,7 +268,7 @@ struct MainView: View {
         }
       }
       .padding(.horizontal, 10)
-      .frame(height: 31)
+      .frame(height: 30)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -293,10 +292,10 @@ struct MainView: View {
         Button {
           desk.openSettingsTab(.general)
         } label: {
-          HStack(spacing: 6) {
+          HStack(spacing: 5.5) {
             ZStack(alignment: .topTrailing) {
               Image(systemName: "gearshape")
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(hoverSettings ? .primary : .secondary)
               if permissions.needsAttention {
                 Circle()
@@ -306,11 +305,11 @@ struct MainView: View {
               }
             }
             Text("设置")
-              .font(.system(size: 12.5, weight: .medium))
+              .font(.system(size: 12, weight: .medium))
               .foregroundStyle(hoverSettings ? .primary : .secondary)
           }
           .padding(.horizontal, 8)
-          .frame(height: 28)
+          .frame(height: 26)
           .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
               .fill(hoverSettings ? DS.hoverFill : Color.clear)
@@ -327,16 +326,16 @@ struct MainView: View {
         Button {
           desk.openSettingsTab(.general)
         } label: {
-          HStack(spacing: 4) {
+          HStack(spacing: 4.5) {
             Image(systemName: mode.icon)
-              .font(.system(size: 10, weight: .medium))
+              .font(.system(size: 10.5, weight: .medium))
             Text(mode.title)
               .font(.system(size: 11, weight: .medium))
               .lineLimit(1)
           }
           .foregroundStyle(hoverMode ? .primary : .secondary)
-          .padding(.horizontal, 8)
-          .frame(height: 24)
+          .padding(.horizontal, 9)
+          .frame(height: 26)
           .background(
             Capsule()
               .fill(hoverMode ? DS.selectedFill : DS.subtleFill)
@@ -461,15 +460,14 @@ struct MainView: View {
   private var deskCanvasHeader: some View {
     @Bindable var desk = desk
     return HStack(spacing: 10) {
-      Picker("", selection: $desk.workbenchTab) {
-        Text("技能与卡片").tag(WorkbenchSubTab.actions)
-        Text(desk.activeCount > 0 ? "运行队列 (\(desk.activeCount))" : "运行队列")
-          .tag(WorkbenchSubTab.queue)
+      DSSegmentedControl(options: WorkbenchSubTab.allCases, selection: $desk.workbenchTab) { tab in
+        switch tab {
+        case .actions:
+          return "技能与卡片"
+        case .queue:
+          return desk.activeCount > 0 ? "运行队列 (\(desk.activeCount))" : "运行队列"
+        }
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .controlSize(.small)
-      .frame(width: 204)
 
       Spacer()
 
@@ -486,8 +484,7 @@ struct MainView: View {
           }
         } else {
           Button("清除已结束") { desk.clearFinished() }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(DSButtonStyle(.secondary, size: .compact))
             .disabled(!desk.tasks.contains { !$0.status.isActive })
         }
       }
@@ -509,10 +506,8 @@ struct MainView: View {
         addWorkspaceFolder()
       } label: {
         Label("添加文件夹", systemImage: "folder.badge.plus")
-          .font(.caption.weight(.medium))
       }
-      .buttonStyle(.bordered)
-      .controlSize(.small)
+      .buttonStyle(DSButtonStyle(.secondary, size: .compact))
       canvasIconButton(symbol: "slider.horizontal.3", help: "管理工作区") {
         desk.openSettingsTab(.workspaces)
       }
@@ -1072,10 +1067,8 @@ struct WorkbenchView: View {
           handleAddSkill()
         } label: {
           Label("添加技能", systemImage: "plus")
-            .font(.caption.weight(.medium))
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
+        .buttonStyle(DSButtonStyle(.primary, size: .compact))
       }
 
       if let skillNotice {
@@ -1254,8 +1247,7 @@ struct WorkbenchView: View {
             skillNotice = res.notice
             skillError = res.error
           }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.small)
+          .buttonStyle(DSButtonStyle(.primary, size: .compact))
         } else {
           if item.status == .partial {
             Button("修复链接") {
@@ -1263,18 +1255,19 @@ struct WorkbenchView: View {
               skillNotice = res.notice
               skillError = res.error
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(DSButtonStyle(.secondary, size: .compact))
           }
           if item.sourceExists && item.skillFileExists {
             Button {
               desk.ask(HaiyinAction.fromSkill(item))
             } label: {
-              Label("开会话", systemImage: "play.fill")
-                .font(.caption.weight(.medium))
+              HStack(spacing: 5) {
+                Image(systemName: "play.fill")
+                  .font(.system(size: 9.5, weight: .semibold))
+                Text("开会话")
+              }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(DSButtonStyle(.secondary, size: .compact))
             .instantTooltip("带着「\(item.displayName ?? item.name)」技能打开 AI 会话", placement: .bottomTrailing)
           }
           if item.sourceExists {
@@ -1282,9 +1275,9 @@ struct WorkbenchView: View {
               Terminal.open(item.sourcePath)
             } label: {
               Image(systemName: "folder")
+                .font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(DSButtonStyle(.secondary, size: .compact, iconOnly: true))
             .instantTooltip("在访达打开技能项目文件夹", placement: .bottomTrailing)
           }
         }
@@ -1365,8 +1358,7 @@ struct WorkbenchView: View {
             configStore.restoreAllHiddenBuiltinCards()
             desk.reload()
           }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
+          .buttonStyle(DSButtonStyle(.secondary, size: .compact))
         }
       }
 
@@ -1396,11 +1388,10 @@ struct WorkbenchView: View {
             .frame(maxWidth: 420)
           HStack(spacing: 8) {
             Button("管理卡片分组…") { desk.openSettingsTab(.packs) }
-              .buttonStyle(.borderedProminent)
+              .buttonStyle(DSButtonStyle(.primary, size: .compact))
             Button("打开 cards 目录") { Terminal.open(Paths.packsDir) }
-              .buttonStyle(.bordered)
+              .buttonStyle(DSButtonStyle(.secondary, size: .compact))
           }
-          .controlSize(.small)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
@@ -1532,16 +1523,16 @@ struct WorkbenchView: View {
           .font(.caption.weight(isSelected ? .semibold : .medium))
         Text("\(count)")
           .font(.system(size: 10, weight: .semibold).monospacedDigit())
-          .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+          .foregroundStyle(isSelected ? .primary : .secondary)
           .padding(.horizontal, 5)
           .padding(.vertical, 1)
-          .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.14) : DS.subtleFill))
+          .background(Capsule().fill(DS.subtleFill))
       }
       .foregroundStyle(isSelected ? .primary : .secondary)
       .padding(.horizontal, 11)
       .padding(.vertical, 5.5)
       .background(Capsule().fill(isSelected ? DS.selectedFill : DS.surface))
-      .overlay(Capsule().strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : DS.border, lineWidth: isSelected ? 1 : 0.75))
+      .overlay(Capsule().strokeBorder(isSelected ? DS.selectedStroke : DS.border, lineWidth: isSelected ? 1 : 0.75))
     }
     .buttonStyle(.plain)
   }

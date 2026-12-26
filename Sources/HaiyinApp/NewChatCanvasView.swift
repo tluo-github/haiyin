@@ -320,10 +320,14 @@ struct NewChatCanvasView: View {
         .interpolation(.high)
         .frame(width: 64, height: 64)
         .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .shadow(color: DS.shadow, radius: 10, y: 4)
+        .overlay(
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(DS.border, lineWidth: 0.75)
+        )
+        .shadow(color: DS.shadow, radius: 4, y: 1.5)
     } else {
       IconTile(symbol: "sparkles", color: .desk, size: 64, solid: true)
-        .shadow(color: DS.shadow, radius: 10, y: 4)
+        .shadow(color: DS.shadow, radius: 4, y: 1.5)
     }
   }
 
@@ -636,8 +640,8 @@ struct NewChatCanvasView: View {
         Image(systemName: "arrow.up")
           .font(.system(size: 12, weight: .bold))
           .frame(width: 28, height: 28)
-          .background(Circle().fill(canSubmitNow ? Color.accentColor : DS.subtleFill))
-          .foregroundStyle(canSubmitNow ? Color.white : Color.secondary)
+          .background(Circle().fill(canSubmitNow ? DS.primaryActionBg : DS.subtleFill))
+          .foregroundStyle(canSubmitNow ? DS.primaryActionFg : Color.secondary)
       }
       .buttonStyle(.plain)
       .disabled(!canSubmitNow)

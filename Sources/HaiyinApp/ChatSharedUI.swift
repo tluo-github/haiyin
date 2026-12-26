@@ -263,18 +263,19 @@ struct MemberAvatar: View {
   }
 }
 
-/// 角色小标签：角色色字 + 角色色淡底
+/// 角色小标签：极淡低饱和轻胶囊（不与左栏行标题和状态点抢眼）
 struct RoleTag: View {
   var label: String
   var tint: Color
 
   var body: some View {
     Text(label)
-      .font(.system(size: 9.5, weight: .semibold))
-      .foregroundStyle(tint)
+      .font(.system(size: 9.5, weight: .medium))
+      .foregroundStyle(tint.opacity(0.85))
       .padding(.horizontal, 5)
       .padding(.vertical, 1)
-      .background(Capsule().fill(tint.opacity(0.13)))
+      .background(Capsule().fill(tint.opacity(0.08)))
+      .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.6))
   }
 }
 

@@ -1386,18 +1386,11 @@ private struct ProjectHeaderRow: View {
     ConfigStore.shared.config.workspaces.firstIndex(where: { $0.name == project })
   }
 
-  /// 工作区描述（如名字的《楞严经》出处），存在 config.json 的 note 字段
+  /// 工作区描述（如名字的《楞严经》出处），保留在 config.json 与悬停提示中，不在窄左栏行尾截断显示
   private var note: String? {
     guard let idx = workspaceIndex else { return nil }
     let n = ConfigStore.shared.config.workspaces[idx].note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return n.isEmpty ? nil : n
-  }
-
-  /// 左栏行内展示的单行描述（取第一行）
-  private var inlineNote: String? {
-    guard let n = note else { return nil }
-    let first = n.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-    return first.isEmpty ? nil : first
   }
 
   private func saveNote() {
@@ -1406,40 +1399,49 @@ private struct ProjectHeaderRow: View {
     desk.reload()
   }
 
-  /// 和群聊里同一个项目用同一个图标、同一个颜色
-  private var visual: MemberVisual {
-    if let ws = ConfigStore.shared.config.workspaces.first(where: { $0.name == project }) {
-      return MemberVisual(symbol: ws.icon ?? "folder.fill", tint: Color.named(ws.color ?? "indigo"))
+  /// 左栏工作区单色线性图标（收口左栏视觉噪声；群聊中的彩色项目标签不受影响）
+  private var linearSymbol: String {
+    let raw: String
+    if let ws = ConfigStore.shared.config.workspaces.first(where: { $0.name == project }),
+       let icon = ws.icon, !icon.isEmpty {
+      raw = icon
+    } else {
+      raw = "folder"
     }
-    return MemberVisual(symbol: "folder.fill", tint: .indigo)
+    if raw.hasSuffix(".fill") {
+      let stripped = String(raw.dropLast(5))
+      if NSImage(systemSymbolName: stripped, accessibilityDescription: nil) != nil {
+        return stripped
+      }
+    }
+    return raw
   }
 
   var body: some View {
     HStack(alignment: .center, spacing: 0) {
-      // 点击左侧箭头 + 文件夹 + 项目名 + 路径：默认收起 / 展开
+      // 点击左侧箭头 + 文件夹 + 项目名：默认收起 / 展开
       Button {
         if !focused { onToggleCollapse() }
       } label: {
         HStack(alignment: .center, spacing: 0) {
-          // 12-14 站长定：图标和颜色跟群聊里同一个项目一致；活跃工作区加粗，无在线会话的静止工作区压淡退为背景
+          // 单色线性图标 + 收敛活跃与静止对比度（静止工作区清晰不发灰）
           HStack(spacing: 3) {
             Image(systemName: collapsed ? "chevron.right" : "chevron.down")
               .font(.system(size: 8, weight: .bold))
               .foregroundStyle(.tertiary)
               .frame(width: 12, height: 24)
-              .opacity(focused ? 0 : (dimmed ? 0.55 : 1))
-            Image(systemName: visual.symbol)
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(visual.tint)
+              .opacity(focused ? 0 : 1)
+            Image(systemName: linearSymbol)
+              .font(.system(size: 12.5, weight: .regular))
+              .foregroundStyle(!isQuiet || hover || focused ? .primary : .secondary)
               .frame(width: 18, height: 24)
-              .opacity(dimmed ? 0.55 : 1)
           }
           .padding(.leading, 2)
 
           HStack(alignment: .center, spacing: 5) {
             Text(ProjectLabel.text(project))
               .font(.system(size: 12.5, weight: activityBadge != nil ? .semibold : .medium))
-              .foregroundStyle(dimmed ? .secondary : .primary)
+              .foregroundStyle(dimmed ? Color.primary.opacity(0.75) : Color.primary)
               .lineLimit(1)
               .truncationMode(.tail)
               .layoutPriority(1)
@@ -1447,15 +1449,6 @@ private struct ProjectHeaderRow: View {
               Circle()
                 .fill(AgentState.done.color)
                 .frame(width: 5, height: 5)
-            }
-            if let desc = inlineNote {
-              Text(desc)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .opacity(dimmed ? 0.72 : 1)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.leading, 2)
             }
             Spacer(minLength: 4)
           }
@@ -1467,25 +1460,25 @@ private struct ProjectHeaderRow: View {
       .disabled(focused)
       .help(note ?? (focused ? pathText : (collapsed ? "展开 \(project)" : "收起 \(project)")))
 
-      // 右侧：非 hover 时展示常驻紧凑活跃胶囊；hover 时切换为进入/计数/+ 按钮，互不挤压
+      // 右侧：非 hover 时展示极简状态点 + 克制小字（无厚重胶囊框）；hover 时切换为进入/计数/+ 按钮
       HStack(spacing: 4) {
         if !hover, let badge = activityBadge {
-          HStack(spacing: 3.5) {
+          let isOnlineKind: Bool = {
+            if case .online = badge.kind { return true }
+            return false
+          }()
+          HStack(spacing: 4) {
             if badge.isPulsing {
               PulsingStatusDot(color: badge.color, pulsing: true, size: 5)
             } else {
               Circle()
-                .fill(badge.color)
+                .fill(badge.color.opacity(isOnlineKind ? 0.85 : 1))
                 .frame(width: 5, height: 5)
             }
             Text(badge.text)
-              .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-              .foregroundStyle(badge.color)
+              .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+              .foregroundStyle(isOnlineKind ? Color.secondary : badge.color)
           }
-          .padding(.horizontal, 6)
-          .padding(.vertical, 2)
-          .background(Capsule().fill(badge.color.opacity(0.13)))
-          .overlay(Capsule().strokeBorder(badge.color.opacity(0.24), lineWidth: 0.6))
           .fixedSize()
         }
 
@@ -1701,15 +1694,8 @@ private struct AgentListRow: View {
     return lines.isEmpty ? row.title : lines.joined(separator: "\n")
   }
 
-  private var isActiveHighlight: Bool {
-    row.state == .working || row.state == .waiting
-  }
-
   private var rowBackgroundFill: Color {
     if selected { return DS.selectedFill }
-    if isActiveHighlight {
-      return row.state.color.opacity(hover ? 0.11 : 0.06)
-    }
     return hover ? DS.hoverFill : Color.clear
   }
 
@@ -1762,14 +1748,6 @@ private struct AgentListRow: View {
         RoundedRectangle(cornerRadius: 8, style: .continuous)
           .fill(rowBackgroundFill)
       )
-      .overlay(alignment: .leading) {
-        if isActiveHighlight && !selected {
-          Capsule()
-            .fill(row.state.color.opacity(0.85))
-            .frame(width: 2, height: 16)
-            .padding(.leading, 2)
-        }
-      }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

@@ -2004,11 +2004,34 @@ struct ThreadListRow: View {
   var onTap: () -> Void
   @State private var hover = false
 
+  /// 左栏群聊图标转单色线性风格，与极简单左栏统一
+  private var linearSymbol: String {
+    let raw = visual.symbol
+    if raw.hasSuffix(".fill") {
+      let stripped = String(raw.dropLast(5))
+      if NSImage(systemSymbolName: stripped, accessibilityDescription: nil) != nil {
+        return stripped
+      }
+    }
+    return raw
+  }
+
   var body: some View {
+    let iconShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
     Button(action: onTap) {
       HStack(alignment: .center, spacing: 9) {
         ZStack(alignment: .topTrailing) {
-          IconTile(symbol: visual.symbol, color: archived ? .secondary : visual.tint, size: iconSize)
+          iconShape
+            .fill(DS.subtleFill)
+            .frame(width: iconSize, height: iconSize)
+            .overlay(
+              Image(systemName: linearSymbol)
+                .font(.system(size: iconSize * 0.46, weight: .medium))
+                .foregroundStyle(archived ? .tertiary : ((selected || hover) ? .primary : .secondary))
+            )
+            .overlay(
+              iconShape.strokeBorder(DS.border, lineWidth: 0.75)
+            )
           if unread > 0 {
             Text(unread > 99 ? "99+" : "\(unread)")
               .font(.system(size: 9.5, weight: .bold).monospacedDigit())
@@ -2016,19 +2039,19 @@ struct ThreadListRow: View {
               .padding(.horizontal, 4.5)
               .frame(minWidth: 16, minHeight: 16)
               .background(Capsule().fill(Color.red))
-              .overlay(Capsule().stroke(DS.listBg, lineWidth: 1.5))
+              .overlay(Capsule().stroke(DS.windowChrome, lineWidth: 1.5))
               .offset(x: 6, y: -5)
           } else if hasError {
             Circle()
               .fill(AgentState.error.color)
               .frame(width: 8, height: 8)
-              .overlay(Circle().stroke(DS.listBg, lineWidth: 1.5))
+              .overlay(Circle().stroke(DS.windowChrome, lineWidth: 1.5))
               .offset(x: 3, y: -3)
           } else if hasWaiting {
             Circle()
               .fill(AgentState.waiting.color)
               .frame(width: 8, height: 8)
-              .overlay(Circle().stroke(DS.listBg, lineWidth: 1.5))
+              .overlay(Circle().stroke(DS.windowChrome, lineWidth: 1.5))
               .offset(x: 3, y: -3)
           }
         }

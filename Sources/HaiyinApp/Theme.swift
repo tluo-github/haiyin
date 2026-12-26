@@ -91,6 +91,21 @@ enum DS {
   /// 轻阴影
   static let shadow = adaptive(light: rgba(0, 0, 0, 0.045), dark: rgba(0, 0, 0, 0.25))
 
+  // 黑白极简主操作色与微强调色（T239：浅色深炭黑底白字，暗夜纯白底深炭黑字）
+  static let primaryActionBgNS = adaptiveNSColor(light: rgba(24, 25, 28), dark: rgba(244, 245, 247))
+  static let primaryActionHoverBgNS = adaptiveNSColor(light: rgba(42, 44, 49), dark: rgba(228, 230, 235))
+  static let primaryActionFgNS = adaptiveNSColor(light: rgba(255, 255, 255), dark: rgba(24, 25, 28))
+  static let selectedStrokeNS = adaptiveNSColor(light: rgba(0, 0, 0, 0.36), dark: rgba(255, 255, 255, 0.42))
+
+  /// 黑白极简主按钮底色
+  static let primaryActionBg = Color(nsColor: primaryActionBgNS)
+  /// 黑白极简主按钮悬停底色
+  static let primaryActionHoverBg = Color(nsColor: primaryActionHoverBgNS)
+  /// 黑白极简主按钮前景文字/图标色
+  static let primaryActionFg = Color(nsColor: primaryActionFgNS)
+  /// 统一克制中性选中态强调描边（替代混杂的高饱和系统蓝粗框）
+  static let selectedStroke = Color(nsColor: selectedStrokeNS)
+
   // 角色色（T20）：专给协作身份用，和状态色（橙 working、蓝 waiting、红 error、绿 done、灰 idle/off）错开色相
   /// 大脑＝玫红（rose）：浅色用深一点的玫红压得住白底，暗夜用亮一点的粉
   static let roleBrain = adaptive(light: rgba(214, 41, 118), dark: rgba(244, 114, 182))
