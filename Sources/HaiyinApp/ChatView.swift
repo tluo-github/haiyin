@@ -142,6 +142,14 @@ struct ChatView: View {
     tailRecheckTask = nil
   }
 
+  /// T236：对话区空态文案（仅离线且无记录文件时提示找不到文件，在线新会话显示温和引导）。
+  static func emptyStateText(for row: AgentRow) -> String {
+    if row.state == .missing && row.session == nil {
+      return "没找到这个会话的记录文件"
+    }
+    return "对话内容会显示在这里。"
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       Group {
@@ -154,7 +162,7 @@ struct ChatView: View {
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if items.isEmpty && pendingSends.isEmpty {
-          ContentUnavailableView(row.session == nil ? "没找到这个会话的记录文件" : "会话里还没有内容",
+          ContentUnavailableView(Self.emptyStateText(for: row),
                                  systemImage: "bubble.left.and.bubble.right")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -2666,10 +2674,51 @@ struct StatusFooterBar: View {
   var onOpenInTerminal: (() -> Void)? = nil
   var onInterrupt: (() -> Bool)? = nil
 
+  /// T236：底栏左侧状态模型，仅在 `waiting` / `error` 时渲染中文提示；其余状态静默隐藏。
+  struct FooterLeftStatus: Equatable {
+    enum Kind: Equatable {
+      case waiting
+      case error
+    }
+
+    var kind: Kind
+    var label: String
+    var detail: String?
+    var showTerminalAction: Bool
+  }
+
+  static func leftStatus(for row: AgentRow, hasActiveQuestion: Bool) -> FooterLeftStatus? {
+    switch row.state {
+    case .error:
+      let rawError = row.errorDetail?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let label = (rawError?.isEmpty == false) ? rawError! : "运行出错"
+      let detail: String? = row.paneSessionId == nil
+        ? "切回终端查看报错，或重发消息恢复"
+        : nil
+      return FooterLeftStatus(
+        kind: .error,
+        label: label,
+        detail: detail,
+        showTerminalAction: row.paneSessionId != nil
+      )
+    case .waiting:
+      let label = hasActiveQuestion ? "等你回答" : "等你批准"
+      let rawDetail = row.waitingDetail?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let detail = (rawDetail?.isEmpty == false) ? rawDetail : nil
+      return FooterLeftStatus(
+        kind: .waiting,
+        label: label,
+        detail: detail,
+        showTerminalAction: row.paneSessionId != nil
+      )
+    case .idle, .done, .working, .unknown, .missing:
+      return nil
+    }
+  }
+
   @State private var draft: String
   @State private var attachments: [String]
   @State private var composerHeight = ComposerTextView.minHeight
-  @State private var resumeHover = false
   @State private var terminalHover = false
 
   init(
@@ -2696,6 +2745,7 @@ struct StatusFooterBar: View {
   }
 
   var body: some View {
+    let leftStatus = Self.leftStatus(for: row, hasActiveQuestion: hasActiveQuestion)
     VStack(alignment: .leading, spacing: 6) {
       VStack(alignment: .leading, spacing: 8) {
         if !attachments.isEmpty {
@@ -2712,7 +2762,9 @@ struct StatusFooterBar: View {
       )
       .shadow(color: DS.shadow, radius: 8, y: 2)
 
-      footerInfoRow
+      if leftStatus != nil || hasTrailingMeta {
+        footerInfoRow(leftStatus: leftStatus)
+      }
     }
     .onAppear {
       let saved = ComposerDraftStore.shared.load(row.id)
@@ -2738,45 +2790,22 @@ struct StatusFooterBar: View {
     }
   }
 
-  /// 输入框下方单行 11pt 灰字：左边状态与详情（离线可点「在 iTerm 恢复」），右边模型 · 额度
-  private var footerInfoRow: some View {
-    let titleColor: Color = (row.state == .idle || row.state == .missing || row.state == .unknown) ? .secondary : row.state.color
-    return HStack(alignment: .center, spacing: 12) {
-      HStack(alignment: .center, spacing: 5) {
-        indicator
+  /// 输入框下方单行 11pt 信息栏：左侧仅在报错/等确认时显示中文提示，右侧展示模型 · 5h 额度；两侧都空时整行收起
+  private func footerInfoRow(leftStatus: FooterLeftStatus?) -> some View {
+    HStack(alignment: .center, spacing: 12) {
+      if let status = leftStatus {
+        let accent: Color = status.kind == .error ? DS.stateError : AgentState.waiting.color
+        HStack(alignment: .center, spacing: 5) {
+          Circle()
+            .fill(accent)
+            .frame(width: 6, height: 6)
 
-        Text(title)
-          .font(.system(size: 11, weight: .medium))
-          .wallpaperWarmText(titleColor, enabled: row.state == .working)
-          .fixedSize()
-
-        if row.state == .missing, let onResume {
-          Text("·")
-            .font(.system(size: 11))
-            .foregroundStyle(.tertiary)
+          Text(status.label)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(accent)
             .fixedSize()
-          Button(action: onResume) {
-            Text("后台恢复")
-              .font(.system(size: 11, weight: .medium))
-              .foregroundStyle(Color.accentColor)
-              .underline(resumeHover)
-          }
-          .buttonStyle(.plain)
-          .fixedSize()
-          .onHover { resumeHover = $0 }
-        }
 
-        if row.state != .working {
-          if row.delivered {
-            Text("已交付")
-              .font(.system(size: 10, weight: .semibold))
-              .foregroundStyle(.green)
-              .padding(.horizontal, 5)
-              .padding(.vertical, 0.5)
-              .background(Capsule().fill(Color.green.opacity(0.13)))
-              .fixedSize()
-          }
-          if needsTerminal, let id = row.paneSessionId {
+          if status.showTerminalAction, let id = row.paneSessionId {
             Text("·")
               .font(.system(size: 11))
               .foregroundStyle(.tertiary)
@@ -2790,24 +2819,25 @@ struct StatusFooterBar: View {
             } label: {
               Text(terminalActionLabel)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(row.state == .error ? DS.stateError : AgentState.waiting.color)
+                .foregroundStyle(accent)
                 .underline(terminalHover)
             }
             .buttonStyle(.plain)
             .fixedSize()
             .onHover { terminalHover = $0 }
           }
-          if let l = detailLine, !l.isEmpty {
-            Text("· \(l)")
+
+          if let detail = status.detail, !detail.isEmpty {
+            Text("· \(detail)")
               .font(.system(size: 11))
               .foregroundStyle(.secondary)
               .lineLimit(1)
               .truncationMode(.tail)
-              .help(l)
+              .help(detail)
           }
         }
+        .wallpaperPlate()
       }
-      .wallpaperPlate()
 
       Spacer(minLength: 10)
 
@@ -2856,9 +2886,6 @@ struct StatusFooterBar: View {
     default: .secondary
     }
   }
-
-  /// 等批准 / 报错要站长去 iTerm 操作
-  private var needsTerminal: Bool { row.state == .waiting || row.state == .error }
 
   private var composerRow: some View {
     HStack(alignment: .bottom, spacing: 8) {
@@ -3002,37 +3029,5 @@ struct StatusFooterBar: View {
     if row.state == .waiting, let wd = row.waitingDetail, !wd.isEmpty { return wd }
     if row.unrecognized { return row.unrecognizedHint }
     return row.lastLine
-  }
-
-  private var detailLine: String? { Self.detailLine(for: row) }
-
-  private var title: String {
-    switch row.state {
-    case .working: "working"
-    case .waiting: hasActiveQuestion ? "waiting · 等待回答" : "waiting · 等待批准"
-    case .error:
-      if let ed = row.errorDetail, !ed.isEmpty {
-        "error · \(ed)"
-      } else {
-        "error · 会话报错"
-      }
-    case .done: "done"
-    case .idle: row.unrecognized ? "未接入" : "idle"
-    case .unknown: "unknown"
-    case .missing: "已离线"
-    }
-  }
-
-  @ViewBuilder private var indicator: some View {
-    if row.state == .working {
-      ProgressView()
-        .controlSize(.mini)
-        .scaleEffect(0.65)
-        .frame(width: 11, height: 11)
-    } else {
-      Image(systemName: row.state.icon)
-        .font(.system(size: 10.5))
-        .foregroundStyle(row.state == .idle || row.state == .missing || row.state == .unknown ? .secondary : row.state.color)
-    }
   }
 }

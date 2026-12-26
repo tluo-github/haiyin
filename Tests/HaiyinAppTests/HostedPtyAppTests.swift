@@ -38,7 +38,10 @@ final class HostedPtyAppTests: XCTestCase {
     role: String? = nil,
     paneSessionId: String? = nil,
     state: AgentState = .idle,
-    hasSession: Bool = false
+    hasSession: Bool = false,
+    unrecognized: Bool = false,
+    waitingDetail: String? = nil,
+    errorDetail: String? = nil
   ) -> AgentRow {
     let conf: AgentConf? = role.map {
       AgentConf(id: id, tool: tool, role: $0, path: "/tmp/demo", project: "demo")
@@ -65,7 +68,10 @@ final class HostedPtyAppTests: XCTestCase {
       tool: tool,
       path: "/tmp/demo",
       project: "demo",
-      state: state
+      state: state,
+      unrecognized: unrecognized,
+      waitingDetail: waitingDetail,
+      errorDetail: errorDetail
     )
   }
 
@@ -486,5 +492,149 @@ final class HostedPtyAppTests: XCTestCase {
     XCTAssertEqual(openedTabs.last?.0, .terminalApp)
     now = 110.5
     XCTAssertEqual(invoke(sessionId: "pty-termapp", target: .terminalApp), .skipped)
+  }
+
+  // MARK: - 8. T236：单会话页顶栏极简策略（SessionHeaderPolicy）
+
+  func testSessionHeaderPolicyRolePillVisibility() {
+    // 开启多智能体协作：仅大脑/工人等非普通角色显示胶囊，普通会话隐藏
+    XCTAssertFalse(SessionHeaderPolicy.shouldShowRolePill(multiCollab: true, role: .none))
+    XCTAssertTrue(SessionHeaderPolicy.shouldShowRolePill(multiCollab: true, role: .brain))
+    XCTAssertTrue(SessionHeaderPolicy.shouldShowRolePill(multiCollab: true, role: .worker))
+    XCTAssertTrue(SessionHeaderPolicy.shouldShowRolePill(multiCollab: true, role: CollabRole("reviewer")))
+
+    // 关闭多智能体协作：一律隐藏角色胶囊
+    XCTAssertFalse(SessionHeaderPolicy.shouldShowRolePill(multiCollab: false, role: .none))
+    XCTAssertFalse(SessionHeaderPolicy.shouldShowRolePill(multiCollab: false, role: .brain))
+    XCTAssertFalse(SessionHeaderPolicy.shouldShowRolePill(multiCollab: false, role: .worker))
+  }
+
+  func testSessionHeaderPolicyInterruptButtonAndWorkingRingVisibility() {
+    let workingPty = makeRow(tool: "claude", paneSessionId: "pty-work1", state: .working)
+    XCTAssertTrue(SessionHeaderPolicy.shouldShowInterruptButton(row: workingPty, interruptFeedbackActive: false))
+    XCTAssertTrue(SessionHeaderPolicy.shouldShowWorkingRing(row: workingPty))
+
+    // 空闲 / 完成 / 等待 / 报错 / 未知 / 离线均隐藏打断按钮与运行中小转圈
+    let hiddenStates: [AgentState] = [.idle, .done, .waiting, .error, .unknown, .missing]
+    for state in hiddenStates {
+      let row = makeRow(tool: "agy", paneSessionId: state == .missing ? nil : "pty-1", state: state)
+      XCTAssertFalse(
+        SessionHeaderPolicy.shouldShowInterruptButton(row: row, interruptFeedbackActive: false),
+        "状态 \(state) 不应显示打断按钮"
+      )
+      XCTAssertFalse(
+        SessionHeaderPolicy.shouldShowWorkingRing(row: row),
+        "状态 \(state) 不应显示运行中小转圈"
+      )
+    }
+
+    // 刚发送打断的反馈态短暂保留打断按钮，即使状态已切换
+    let doneRow = makeRow(tool: "claude", paneSessionId: "pty-done", state: .done)
+    XCTAssertTrue(SessionHeaderPolicy.shouldShowInterruptButton(row: doneRow, interruptFeedbackActive: true))
+
+    // 普通终端 shell 即使处于 working 也不显示打断按钮与小转圈
+    let shellRow = makeRow(tool: "shell", paneSessionId: "pty-shell", state: .working)
+    XCTAssertFalse(SessionHeaderPolicy.shouldShowInterruptButton(row: shellRow, interruptFeedbackActive: false))
+    XCTAssertFalse(SessionHeaderPolicy.shouldShowWorkingRing(row: shellRow))
+
+    // 无活跃分屏时不显示打断按钮
+    let detachedWorking = makeRow(tool: "codex", paneSessionId: nil, state: .working)
+    XCTAssertFalse(SessionHeaderPolicy.shouldShowInterruptButton(row: detachedWorking, interruptFeedbackActive: false))
+  }
+
+  // MARK: - 9. T236：输入框下方底栏左侧极简策略（StatusFooterBar.leftStatus）
+
+  func testStatusFooterBarLeftStatusHidesEngineeringStatesAndShowsWaitingOrError() {
+    // idle（含未接入 hooks）、done、working、unknown、missing 全部静默返回 nil
+    let silentRows: [AgentRow] = [
+      makeRow(paneSessionId: "pty-1", state: .idle, unrecognized: false),
+      makeRow(paneSessionId: "pty-1", state: .idle, unrecognized: true),
+      makeRow(paneSessionId: "pty-1", state: .done),
+      makeRow(paneSessionId: "pty-1", state: .working),
+      makeRow(paneSessionId: "pty-1", state: .unknown),
+      makeRow(paneSessionId: nil, state: .missing, hasSession: true),
+    ]
+    for row in silentRows {
+      XCTAssertNil(
+        StatusFooterBar.leftStatus(for: row, hasActiveQuestion: false),
+        "状态 \(row.state)(unrecognized=\(row.unrecognized)) 底栏左侧应为空"
+      )
+    }
+
+    // waiting（等你批准）
+    let waitingApprove = makeRow(
+      paneSessionId: "pty-wait",
+      state: .waiting,
+      waitingDetail: "请求执行 rm -rf build"
+    )
+    XCTAssertEqual(
+      StatusFooterBar.leftStatus(for: waitingApprove, hasActiveQuestion: false),
+      StatusFooterBar.FooterLeftStatus(
+        kind: .waiting,
+        label: "等你批准",
+        detail: "请求执行 rm -rf build",
+        showTerminalAction: true
+      )
+    )
+
+    // waiting（等你回答 + 无分屏）
+    let waitingQuestion = makeRow(paneSessionId: nil, state: .waiting, waitingDetail: "   ")
+    XCTAssertEqual(
+      StatusFooterBar.leftStatus(for: waitingQuestion, hasActiveQuestion: true),
+      StatusFooterBar.FooterLeftStatus(
+        kind: .waiting,
+        label: "等你回答",
+        detail: nil,
+        showTerminalAction: false
+      )
+    )
+
+    // error（带自定义 errorDetail + 在线分屏）
+    let errorWithDetail = makeRow(
+      paneSessionId: "pty-err",
+      state: .error,
+      errorDetail: "额度已耗尽"
+    )
+    XCTAssertEqual(
+      StatusFooterBar.leftStatus(for: errorWithDetail, hasActiveQuestion: false),
+      StatusFooterBar.FooterLeftStatus(
+        kind: .error,
+        label: "额度已耗尽",
+        detail: nil,
+        showTerminalAction: true
+      )
+    )
+
+    // error（无 errorDetail + 无分屏：回退默认文案并给简短引导）
+    let errorFallback = makeRow(paneSessionId: nil, state: .error, errorDetail: nil)
+    XCTAssertEqual(
+      StatusFooterBar.leftStatus(for: errorFallback, hasActiveQuestion: false),
+      StatusFooterBar.FooterLeftStatus(
+        kind: .error,
+        label: "运行出错",
+        detail: "切回终端查看报错，或重发消息恢复",
+        showTerminalAction: false
+      )
+    )
+  }
+
+  // MARK: - 10. T236：对话区空态温和文案（ChatView.emptyStateText）
+
+  func testChatViewEmptyStateTextUsesGentleCopyForOnlineAndMissingOnlyWhenOfflineWithoutFile() {
+    // 在线新会话尚无记录文件 -> 温和引导
+    let onlineNew = makeRow(paneSessionId: "pty-new", state: .idle, hasSession: false)
+    XCTAssertEqual(ChatView.emptyStateText(for: onlineNew), "对话内容会显示在这里。")
+
+    // 在线且已有记录文件（内容为空）-> 温和引导
+    let onlineEmptyFile = makeRow(paneSessionId: "pty-open", state: .idle, hasSession: true)
+    XCTAssertEqual(ChatView.emptyStateText(for: onlineEmptyFile), "对话内容会显示在这里。")
+
+    // 离线但有记录文件 -> 温和引导
+    let offlineWithFile = makeRow(paneSessionId: nil, state: .missing, hasSession: true)
+    XCTAssertEqual(ChatView.emptyStateText(for: offlineWithFile), "对话内容会显示在这里。")
+
+    // 离线且无记录文件 -> 明确提示找不到记录文件
+    let offlineNoFile = makeRow(paneSessionId: nil, state: .missing, hasSession: false)
+    XCTAssertEqual(ChatView.emptyStateText(for: offlineNoFile), "没找到这个会话的记录文件")
   }
 }
