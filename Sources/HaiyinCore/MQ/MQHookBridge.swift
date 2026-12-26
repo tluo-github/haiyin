@@ -162,9 +162,16 @@ public enum MQHookBridge {
         delivered: inspection.delivered
       )
 
-      let dedupeKey: String? = finalState == .done
-        ? "state-done:\(agent.id):\(Int64(now.timeIntervalSince1970 * 1000))"
-        : nil
+      let dedupeKey: String? = {
+        if finalState == .done {
+          return "state-done:\(agent.id):\(Int64(now.timeIntervalSince1970 * 1000))"
+        }
+        if record.event == HookStore.startupErrorEvent {
+          let scope = (record.paneId?.isEmpty == false) ? record.paneId! : agent.id
+          return "startup-error:\(agent.id):\(scope)"
+        }
+        return nil
+      }()
 
       let input = MQEventInput(
         kind: .state,

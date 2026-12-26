@@ -1738,13 +1738,23 @@ enum CollabTab: String, CaseIterable, Identifiable {
         let memberId = bound?.id ?? ""
         if let deferredPrompt = plan.deferredAgyPrompt, !deferredPrompt.isEmpty {
           let outcome = await Task.detached(priority: .userInitiated) {
-            AgyStartupDelivery.deliverOpeningTask(
+            let res = AgyStartupDelivery.deliverOpeningTask(
               paneId: sessionId,
               memberId: memberId,
               sessionTitle: explicitTitle,
               openingTask: deferredPrompt,
               deadline: Date().addingTimeInterval(60)
             )
+            if let fatal = res.fatalError,
+               let record = HookStore.recordStartupError(
+                 tool: .agy,
+                 paneId: sessionId,
+                 cwd: expanded,
+                 errorDetail: fatal
+               ) {
+              _ = MQHookBridge.handleIngestedHook(record: record, previousState: nil)
+            }
+            return res
           }.value
           await refresh()
           let resolvedId = syncLaunchedSelectionIfUnchanged(
@@ -1758,13 +1768,23 @@ enum CollabTab: String, CaseIterable, Identifiable {
             : (Terminal.agyDeliveryFailureMessage(for: outcome) ?? "开场消息未能自动送达")
           finishOpening(resolvedId, failureReason)
           Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
-        } else if let explicitTitle {
-          await Task.detached(priority: .userInitiated) {
-            AgyStartupDelivery.applyTitleAfterStartup(
+        } else {
+          let fatalError = await Task.detached(priority: .userInitiated) { () -> String? in
+            let fatal = AgyStartupDelivery.applyTitleAfterStartup(
               paneId: sessionId,
               sessionTitle: explicitTitle,
               deadline: Date().addingTimeInterval(6)
             )
+            if let fatal,
+               let record = HookStore.recordStartupError(
+                 tool: .agy,
+                 paneId: sessionId,
+                 cwd: expanded,
+                 errorDetail: fatal
+               ) {
+              _ = MQHookBridge.handleIngestedHook(record: record, previousState: nil)
+            }
+            return fatal
           }.value
           await refresh()
           let resolvedId = syncLaunchedSelectionIfUnchanged(
@@ -1773,17 +1793,12 @@ enum CollabTab: String, CaseIterable, Identifiable {
             expectedProject: project,
             initialSelected: initialSelected
           )
-          finishOpening(resolvedId, nil)
-        } else {
-          try? await Task.sleep(for: .milliseconds(1500))
-          await refresh()
-          let resolvedId = syncLaunchedSelectionIfUnchanged(
-            paneSessionId: sessionId,
-            boundMemberId: bound?.id,
-            expectedProject: project,
-            initialSelected: initialSelected
-          )
-          finishOpening(resolvedId, nil)
+          finishOpening(resolvedId, fatalError)
+          if let fatalError {
+            Terminal.presentAgyDeliveryFailureIfNeeded(
+              AgyStartupDelivery.Outcome(delivered: false, warning: fatalError, fatalError: fatalError)
+            )
+          }
         }
       } else {
         try? await Task.sleep(for: .milliseconds(1500))
@@ -1875,13 +1890,23 @@ enum CollabTab: String, CaseIterable, Identifiable {
         )
         PendingSendStore.shared.add(pendingItem)
         let outcome = await Task.detached(priority: .userInitiated) {
-          AgyStartupDelivery.deliverOpeningTask(
+          let res = AgyStartupDelivery.deliverOpeningTask(
             paneId: sessionId,
             memberId: resolvedMemberId,
             sessionTitle: explicitTitle,
             openingTask: composed,
             deadline: Date().addingTimeInterval(60)
           )
+          if let fatal = res.fatalError,
+             let record = HookStore.recordStartupError(
+               tool: .agy,
+               paneId: sessionId,
+               cwd: expanded,
+               errorDetail: fatal
+             ) {
+            _ = MQHookBridge.handleIngestedHook(record: record, previousState: nil)
+          }
+          return res
         }.value
         await refresh()
         syncLaunchedSelectionIfUnchanged(

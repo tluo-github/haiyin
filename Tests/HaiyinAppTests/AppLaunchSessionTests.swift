@@ -607,5 +607,15 @@ final class AppLaunchSessionTests: XCTestCase {
 
     let fallbackFromBlank = Terminal.agyDeliveryFailureMessage(for: .init(delivered: false, warning: "   "))
     XCTAssertEqual(fallbackFromBlank, fallbackFromNil)
+
+    // 致命错误优先于 warning 展示
+    XCTAssertEqual(
+      Terminal.agyDeliveryFailureMessage(for: .init(
+        delivered: false,
+        warning: "普通警告",
+        fatalError: "账号不可用：location restricted"
+      )),
+      "账号不可用：location restricted"
+    )
   }
 }

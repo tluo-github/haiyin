@@ -103,7 +103,10 @@ public enum HaiyinCoordinator {
           tool: effectiveTool,
           processStartDate: procStart,
           hookRecords: hookRecords,
-          liveRecords: liveRecords
+          liveRecords: liveRecords,
+          agyFatalError: effectiveTool == .agy
+            ? AgyLog.fatalStartupError(pid: proc.pid, startDate: procStart)
+            : nil
         )
         let inspection = resolved.inspection
         let stateSource: String? = resolved.stateSource
@@ -165,7 +168,10 @@ public enum HaiyinCoordinator {
         tool: proc.tool,
         processStartDate: procStart,
         hookRecords: hookRecords,
-        liveRecords: liveRecords
+        liveRecords: liveRecords,
+        agyFatalError: proc.tool == .agy
+          ? AgyLog.fatalStartupError(pid: proc.pid, startDate: procStart)
+          : nil
       )
       let inspection = resolved.inspection
       let stateSource: String? = resolved.stateSource
@@ -389,7 +395,10 @@ public enum HaiyinCoordinator {
           tool: effectiveTool,
           processStartDate: procStart,
           hookRecords: hookRecords,
-          liveRecords: liveRecords
+          liveRecords: liveRecords,
+          agyFatalError: (effectiveTool == .agy && entry.pid != nil)
+            ? AgyLog.fatalStartupError(pid: entry.pid!, startDate: procStart)
+            : nil
         )
         inspection = resolved.inspection
         stateSource = resolved.stateSource
@@ -1583,14 +1592,16 @@ public enum HaiyinCoordinator {
   /// 统一在线 AI 会话状态判定优先级：
   /// 1. hooks 上报（最高精度：`working / done / waiting / error`）；
   /// 2. 本次进程启动后的 `live` MQ 报到（`stateSource = "mq-live"`，`unrecognized = false`）；
-  /// 3. 均未命中时显示 `unhooked`（未接入）。
+  /// 3. `agy` 未接入但启动日志存在致命错误（`agyFatalError` 非空）→ `.error`（`stateSource = "agy-log"`）；
+  /// 4. 均未命中时显示 `unhooked`（未接入）。
   static func resolveOnlineState(
     memberId: String?,
     paneId: String,
     tool: AITool,
     processStartDate: Date?,
     hookRecords: [HookStateRecord],
-    liveRecords: [MQLiveRecord]
+    liveRecords: [MQLiveRecord],
+    agyFatalError: @autoclosure () -> String? = nil
   ) -> (inspection: SessionInspection, stateSource: String) {
     if let hookRec = HookStore.matchRecord(
       paneId: paneId,
@@ -1619,6 +1630,11 @@ public enum HaiyinCoordinator {
         updatedAt: liveRec.updatedDate
       )
       return (inspection, "mq-live")
+    }
+    if tool == .agy,
+       let rawFatal = agyFatalError()?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !rawFatal.isEmpty {
+      return (SessionInspection(state: .error, unrecognized: false, errorDetail: rawFatal), "agy-log")
     }
     return (SessionInspection(state: .idle, unrecognized: true), "unhooked")
   }
@@ -1706,10 +1722,11 @@ public enum HaiyinCoordinator {
     }()
     let delivered = (finalState == .done) && SessionInspector.isDeliveredText(lastReply)
 
+    let conversationId: String? = (hook.event == HookStore.startupErrorEvent) ? nil : hook.sessionId
     return SessionInspection(
       state: finalState,
       sessionFile: sessionFile,
-      conversationId: hook.sessionId,
+      conversationId: conversationId,
       delivered: delivered,
       unrecognized: false,
       waitingDetail: waitingDetail,

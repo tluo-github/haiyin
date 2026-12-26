@@ -737,6 +737,10 @@ enum Terminal {
 
   /// 根据 `AgyStartupDelivery.Outcome` 判定是否需要向用户提示以及提示正文（纯函数，方便单测）。
   static func agyDeliveryFailureMessage(for outcome: AgyStartupDelivery.Outcome) -> String? {
+    let fatal = outcome.fatalError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !fatal.isEmpty {
+      return fatal
+    }
     let warning = outcome.warning?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if !warning.isEmpty {
       return warning
@@ -745,13 +749,14 @@ enum Terminal {
     return "agy 会话已打开，但开场消息未能自动送达，请切到对应 iTerm 分屏查看或手动重发。"
   }
 
-  /// agy 开场白延后投递失败或产生警告时，在主线程弹窗明确告知（不附带 AppleScript 自动化权限说明）。
+  /// agy 启动遇到致命错误或开场白延后投递失败/产生警告时，在主线程弹窗明确告知（不附带 AppleScript 自动化权限说明）。
   static func presentAgyDeliveryFailureIfNeeded(_ outcome: AgyStartupDelivery.Outcome) {
     guard let detail = agyDeliveryFailureMessage(for: outcome) else { return }
+    let isFatal = outcome.fatalError?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     DispatchQueue.main.async {
       let a = NSAlert()
-      a.alertStyle = .warning
-      a.messageText = "开场消息未能自动送达 agy"
+      a.alertStyle = isFatal ? .critical : .warning
+      a.messageText = isFatal ? "agy 启动失败" : "开场消息未能自动送达 agy"
       a.informativeText = detail
       a.runModal()
     }

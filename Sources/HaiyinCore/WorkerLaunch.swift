@@ -141,17 +141,20 @@ public enum AgyStartupDelivery {
     public var enterRetried: Bool
     public var resent: Bool
     public var warning: String?
+    public var fatalError: String?
 
     public init(
       delivered: Bool,
       enterRetried: Bool = false,
       resent: Bool = false,
-      warning: String? = nil
+      warning: String? = nil,
+      fatalError: String? = nil
     ) {
       self.delivered = delivered
       self.enterRetried = enterRetried
       self.resent = resent
       self.warning = warning
+      self.fatalError = fatalError
     }
   }
 
@@ -299,16 +302,24 @@ public enum AgyStartupDelivery {
     }
   }
 
-  /// 无开场白启动 `agy` 时：等进程启动并完成 TUI 最小预热后再设一次会话名，防止 agy 启动标题盖掉任务名。
+  /// 无开场白启动 `agy` 时：等进程启动并完成 TUI 最小预热后再设一次会话名，防止 agy 启动标题盖掉任务名；
+  /// 同时检测启动日志中的致命错误（如账号不可用 / 资格校验失败），命中时返回报错文案，无错返回 nil。
+  @discardableResult
   public static func applyTitleAfterStartup(
     paneId: String,
     sessionTitle: String?,
     deadline: Date,
     config: Config = Config(),
     env: Environment = Environment()
-  ) {
+  ) -> String? {
+    guard !paneId.isEmpty else { return nil }
     let cleanTitle = ITermBridge.normalizeTitle(sessionTitle)
-    guard !paneId.isEmpty, !cleanTitle.isEmpty else { return }
+
+    func applyTitle() {
+      guard !cleanTitle.isEmpty else { return }
+      let timeout = max(1.0, min(5.0, deadline.timeIntervalSince(env.now())))
+      try? env.setSessionTitle(paneId, cleanTitle, timeout)
+    }
 
     var agyProc: (pid: Int32, startDate: Date)?
     while env.now() < deadline {
@@ -319,16 +330,63 @@ public enum AgyStartupDelivery {
       let remaining = deadline.timeIntervalSince(env.now())
       if remaining > 0 { env.sleep(min(config.pollInterval, remaining)) }
     }
+
+    var logPath: String?
+    func checkLog() -> (fatal: String?, ready: Bool) {
+      guard let proc = agyProc else { return (nil, false) }
+      if logPath == nil {
+        logPath = AgyLog.findLog(pid: proc.pid, startDate: proc.startDate, dir: env.agyLogDir)
+      }
+      guard let path = logPath, let content = AgyLog.readLog(at: path) else {
+        return (nil, false)
+      }
+      if let fatal = AgyLog.fatalStartupError(logText: content) {
+        return (fatal, false)
+      }
+      return (nil, AgyLog.isReady(logText: content))
+    }
+
     if let proc = agyProc {
       let warmupEnd = min(proc.startDate.addingTimeInterval(config.minTuiWarmup), deadline)
       while env.now() < warmupEnd {
-        if !env.isProcessAlive(proc.pid) { return }
+        let status = checkLog()
+        if let fatal = status.fatal {
+          applyTitle()
+          return fatal
+        }
+        if !env.isProcessAlive(proc.pid) { return nil }
         let remaining = warmupEnd.timeIntervalSince(env.now())
         if remaining > 0 { env.sleep(min(config.pollInterval, remaining)) }
       }
     }
-    let timeout = max(1.0, min(5.0, deadline.timeIntervalSince(env.now())))
-    try? env.setSessionTitle(paneId, cleanTitle, timeout)
+
+    applyTitle()
+
+    // 若已定位到本次进程的启动日志，继续在剩余预算内等待就绪或致命错误（未找到日志时不额外阻塞）
+    let initial = checkLog()
+    if let fatal = initial.fatal {
+      return fatal
+    }
+    if initial.ready || logPath == nil {
+      return nil
+    }
+    if let proc = agyProc {
+      while env.now() < deadline {
+        let status = checkLog()
+        if let fatal = status.fatal {
+          applyTitle()
+          return fatal
+        }
+        if status.ready {
+          applyTitle()
+          return nil
+        }
+        if !env.isProcessAlive(proc.pid) { return nil }
+        let remaining = deadline.timeIntervalSince(env.now())
+        if remaining > 0 { env.sleep(min(config.pollInterval, remaining)) }
+      }
+    }
+    return checkLog().fatal
   }
 
   /// 往 agy 分屏投递一段文本并按启动日志确认送达（已在运行的 agy 也适用：进程、日志、就绪标记都会立即命中）。
@@ -398,18 +456,28 @@ public enum AgyStartupDelivery {
       )
     }
 
-    // 3. 等日志出现就绪标记行（Experiments refreshed after login）
+    // 3. 等日志出现就绪标记行（Experiments refreshed after login），优先拦截致命启动错误
     var ready = false
     while true {
+      if let content = AgyLog.readLog(at: logPath) {
+        if let fatal = AgyLog.fatalStartupError(logText: content) {
+          applySessionTitle()
+          return Outcome(
+            delivered: false,
+            warning: fatal,
+            fatalError: fatal
+          )
+        }
+        if AgyLog.isReady(logText: content) {
+          ready = true
+          break
+        }
+      }
       if !env.isProcessAlive(proc.pid) {
         return Outcome(
           delivered: false,
           warning: "agy 进程在等待就绪阶段已退出（日志：\(logPath)），未能投递\(label)"
         )
-      }
-      if let content = AgyLog.readLog(at: logPath), AgyLog.isReady(logText: content) {
-        ready = true
-        break
       }
       let remaining = deadline.timeIntervalSince(env.now())
       guard remaining > 0 else { break }
@@ -463,12 +531,19 @@ public enum AgyStartupDelivery {
       case confirmed(enterRetried: Bool)
       case unconfirmed(enterRetried: Bool)
       case processExited(enterRetried: Bool)
+      case fatalError(String, enterRetried: Bool)
       case sendFailed(Error)
     }
 
     // 4-6. 按 Esc -> 记录投递前日志输入条数 -> 投递 -> confirmTimeout 内轮询日志确认；
     //      超时未确认前先补按一次回车再看日志；仍未确认则重投，最多 3 次。
+    //      每次读取日志均优先检查致命启动错误，一旦命中立刻中止。
     func attemptSendAndConfirm(_ action: AttemptAction) -> AttemptResult {
+      if let preContent = AgyLog.readLog(at: logPath),
+         let fatal = AgyLog.fatalStartupError(logText: preContent) {
+        return .fatalError(fatal, enterRetried: false)
+      }
+
       let escTimeout = max(1.0, min(5.0, deadline.timeIntervalSince(env.now())))
       try? env.pressEscape(paneId, escTimeout)
       let escWait = min(config.escapeWait, max(0, deadline.timeIntervalSince(env.now())))
@@ -476,7 +551,11 @@ public enum AgyStartupDelivery {
         env.sleep(escWait)
       }
 
-      let beforeCount = AgyLog.readLog(at: logPath).map { AgyLog.receivedInputs(logText: $0).count } ?? 0
+      let beforeContent = AgyLog.readLog(at: logPath)
+      if let beforeContent, let fatal = AgyLog.fatalStartupError(logText: beforeContent) {
+        return .fatalError(fatal, enterRetried: false)
+      }
+      let beforeCount = beforeContent.map { AgyLog.receivedInputs(logText: $0).count } ?? 0
 
       let sendTimeout = max(2.0, min(15.0, deadline.timeIntervalSince(env.now())))
       do {
@@ -490,13 +569,23 @@ public enum AgyStartupDelivery {
         return .sendFailed(error)
       }
 
-      func hasNewMatchingInput() -> Bool {
-        guard let text = AgyLog.readLog(at: logPath) else { return false }
+      enum ConfirmProbe {
+        case fatal(String)
+        case matched
+        case waiting
+      }
+
+      func probeLog() -> ConfirmProbe {
+        guard let text = AgyLog.readLog(at: logPath) else { return .waiting }
+        if let fatal = AgyLog.fatalStartupError(logText: text) {
+          return .fatal(fatal)
+        }
         let inputs = AgyLog.receivedInputs(logText: text)
-        guard inputs.count > beforeCount else { return false }
-        return inputs.dropFirst(beforeCount).contains {
+        guard inputs.count > beforeCount else { return .waiting }
+        let hit = inputs.dropFirst(beforeCount).contains {
           AgyLog.matches(received: $0, sent: action.payload)
         }
+        return hit ? .matched : .waiting
       }
 
       let sentAt = env.now()
@@ -504,8 +593,13 @@ public enum AgyStartupDelivery {
       var retriedEnter = false
 
       while true {
-        if hasNewMatchingInput() {
+        switch probeLog() {
+        case .fatal(let err):
+          return .fatalError(err, enterRetried: retriedEnter)
+        case .matched:
           return .confirmed(enterRetried: retriedEnter)
+        case .waiting:
+          break
         }
         if !env.isProcessAlive(proc.pid) {
           return .processExited(enterRetried: retriedEnter)
@@ -517,8 +611,13 @@ public enum AgyStartupDelivery {
           retriedEnter = true
           let enterTimeout = max(1.0, min(5.0, confirmDeadline.timeIntervalSince(env.now())))
           try? env.pressEnter(paneId, enterTimeout)
-          if hasNewMatchingInput() {
+          switch probeLog() {
+          case .fatal(let err):
+            return .fatalError(err, enterRetried: retriedEnter)
+          case .matched:
             return .confirmed(enterRetried: retriedEnter)
+          case .waiting:
+            break
           }
         }
         let left = confirmDeadline.timeIntervalSince(env.now())
@@ -583,6 +682,16 @@ public enum AgyStartupDelivery {
           enterRetried: anyEnterRetried,
           resent: attempt > 1,
           warning: "第 \(attempt) 次向 agy 投递\(label)失败（日志：\(logPath)）：\(error.localizedDescription)"
+        )
+      case .fatalError(let err, let enterRetried):
+        anyEnterRetried = anyEnterRetried || enterRetried
+        applySessionTitle()
+        return Outcome(
+          delivered: false,
+          enterRetried: anyEnterRetried,
+          resent: attempt > 1,
+          warning: err,
+          fatalError: err
         )
       case .processExited(let enterRetried):
         anyEnterRetried = anyEnterRetried || enterRetried

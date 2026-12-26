@@ -174,4 +174,110 @@ final class AgyLogTests: XCTestCase {
     // 空白串不匹配
     XCTAssertFalse(AgyLog.matches(received: "   \n", sent: "   "))
   }
+
+  // MARK: - T241：fatalStartupError 与 pid -> logPath 缓存
+
+  func testFatalStartupErrorDetectsIneligibleAndEligibilityFailed() {
+    let ineligibleLog = """
+    I1226 17:48:54.100 646 ls.go:42] Starting language server process with pid 8888
+    W1226 17:48:55.852531 646 server_oauth.go:259] Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.
+    I1226 17:48:56.010 646 experiment_manager.go:93] Experiments refreshed after login
+    I1226 17:48:57.000 646 input_loop.go:145] HandleUserInput called with text: "开工"
+    """
+    XCTAssertEqual(
+      AgyLog.fatalStartupError(logText: ineligibleLog),
+      "账号不可用：Your current account is not eligible for Antigravity, because it is not currently available in your location."
+    )
+
+    let failedLog = """
+    I1226 17:48:54.100 646 ls.go:42] Starting language server process with pid 8889
+    W1226 17:48:55.900 646 server_oauth.go:265] Eligibility check failed: permission denied
+    """
+    XCTAssertEqual(
+      AgyLog.fatalStartupError(logText: failedLog),
+      "账号资格校验失败：permission denied"
+    )
+  }
+
+  func testFatalStartupErrorIgnoresUserInputQuotes() {
+    let log = """
+    I1226 17:48:54.100 646 ls.go:42] Starting language server process with pid 8890
+    I1226 17:48:55.000 646 experiment_manager.go:93] Experiments refreshed after login
+    I1226 17:48:56.000 646 input_loop.go:145] HandleUserInput called with text: "请修复 Account ineligible: Your current account is not eligible 和 Eligibility check failed: x"
+    """
+    XCTAssertNil(AgyLog.fatalStartupError(logText: log))
+  }
+
+  func testFatalStartupErrorClearsAfterConversationCreatedOrStreaming() {
+    let recoveredCreated = """
+    W1226 17:48:55.852 646 server_oauth.go:259] Account ineligible: not eligible
+    I1226 17:49:10.000 646 chat.go:88] Created conversation conv-12345 (backend=default)
+    """
+    XCTAssertNil(AgyLog.fatalStartupError(logText: recoveredCreated))
+
+    let recoveredStreaming = """
+    W1226 17:48:55.852 646 server_oauth.go:259] Eligibility check failed: geo blocked
+    I1226 17:49:12.000 646 chat.go:95] Streaming conversation conv-67890
+    """
+    XCTAssertNil(AgyLog.fatalStartupError(logText: recoveredStreaming))
+
+    // 恢复后再次报错仍能重新识别
+    let failedAgain = recoveredCreated + "\nW1226 17:49:20.000 646 server_oauth.go:259] Account ineligible: revoked\n"
+    XCTAssertEqual(AgyLog.fatalStartupError(logText: failedAgain), "账号不可用：revoked")
+  }
+
+  func testFatalStartupErrorByPidUsesLogPathCacheAndRevalidatesOnRemoval() throws {
+    let dir = try makeTempDir("fatal-cache")
+    defer {
+      AgyLog.clearLogPathCache()
+      try? FileManager.default.removeItem(atPath: dir)
+    }
+    AgyLog.clearLogPathCache()
+
+    let startDate = Date(timeIntervalSince1970: 1_800_000_000)
+    let pid: Int32 = 9123
+    let logPath = try writeFile(
+      dir: dir,
+      name: "cli-20261226_174855.log",
+      content: """
+      I1226 17:48:54.100 9123 ls.go:42] Starting language server process with pid 9123
+      I1226 17:48:55.000 9123 auth.go:10] Logging in
+      """,
+      mtime: startDate
+    )
+
+    // 首次扫描命中 pid 并写入缓存，但此时尚无报错
+    XCTAssertNil(AgyLog.fatalStartupError(pid: pid, startDate: startDate, dir: dir))
+
+    // 把文件 mtime 故意改早（超过 findLog 容差）并追加报错行：若命中缓存仍可直接读出报错
+    let updated = """
+    I1226 17:48:54.100 9123 ls.go:42] Starting language server process with pid 9123
+    W1226 17:48:55.852 9123 server_oauth.go:259] Account ineligible: location restricted
+    """
+    try Data(updated.utf8).write(to: URL(fileURLWithPath: logPath))
+    try FileManager.default.setAttributes(
+      [.modificationDate: startDate.addingTimeInterval(-3600)],
+      ofItemAtPath: logPath
+    )
+    XCTAssertEqual(
+      AgyLog.fatalStartupError(pid: pid, startDate: startDate, dir: dir),
+      "账号不可用：location restricted"
+    )
+
+    // 删除旧日志后缓存自动失效，重新 findLog 找到新文件
+    try FileManager.default.removeItem(atPath: logPath)
+    try writeFile(
+      dir: dir,
+      name: "cli-20261226_174900.log",
+      content: """
+      I1226 17:49:00.100 9123 ls.go:42] Starting language server process with pid 9123
+      W1226 17:49:01.000 9123 server_oauth.go:259] Eligibility check failed: quota disabled
+      """,
+      mtime: startDate.addingTimeInterval(5)
+    )
+    XCTAssertEqual(
+      AgyLog.fatalStartupError(pid: pid, startDate: startDate, dir: dir),
+      "账号资格校验失败：quota disabled"
+    )
+  }
 }
