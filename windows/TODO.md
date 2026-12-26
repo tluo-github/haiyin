@@ -66,3 +66,4 @@
 | W23 | Claude 步骤清单提醒开关（`CLAUDE.md` 标记段）+ 停掉无用后台每日 Token 索引降耗 + agy 忙时续发与排队展示 | W22 | 已完成 | `tasks/W23.md` |
 | W24 | 开机自启动开关（`HKCU\...\Run` + `--minimized` 静默进托盘）+ 新建会话可选模型（默认留空） | W21 | 已完成 | `tasks/W24.md` |
 | W25 | 1.6.0 发版前真机收口核验（导出/导入、Toast 点击跳转、无 WT 退路）+ 产出并实机覆盖安装最终 `1.6.0` 安装包 | W22, W23, W24 | 进行中 | `tasks/W25.md` |
+| W26 | 对齐 Mac T241：修复 agy 启动资格校验失败（`Account ineligible:` / `Eligibility check failed:`）被漏报、误判送达与卡死在未接入/idle（同步补 `AgyStartupLog.cs` 日志致命错误识别、启动投递拦截、无 hook 巡检转 `error` 与错误态上报） | W22, W24a | 待办 | 参考 `../docs/tasks/T241.md` |
