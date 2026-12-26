@@ -179,14 +179,7 @@ struct SessionNotificationPolicy {
   }
 
   func currentContext() -> SessionNotificationContext {
-    let appInForeground: Bool
-    if let app = NSApp {
-      appInForeground = app.isActive && app.windows.contains {
-        $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.titled) && $0.frame.width >= 600
-      }
-    } else {
-      appInForeground = false
-    }
+    let appInForeground = (NSApp?.isActive ?? false) && Collab.hasVisibleMainWindow()
 
     let desk = Haiyin.shared
     let viewingSessionId: String? = (desk.pane == .collab && desk.chatThread == nil && !desk.showingAsks)

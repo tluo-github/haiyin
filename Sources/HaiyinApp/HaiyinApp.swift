@@ -118,18 +118,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     PermissionModel.shared.refresh()
   }
 
-  /// 主窗口关闭时也维持菜单栏图标状态刷新（只读本地文件与进程，零联网）
+  /// 主窗口不可见（关闭、最小化、被完全遮挡或位于其他桌面 Space）时维持后台刷新，与 `Collab.loop()` 严格互补（只读本地文件与进程，零联网）
   private func startMenuBarBackgroundSync() {
     menuBarSyncTask?.cancel()
     menuBarSyncTask = Task { @MainActor in
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(8))
         if Task.isCancelled { break }
-        let mainVisible = NSApp.windows.contains {
-          $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.titled) && $0.frame.width >= 600
-        }
-        if !mainVisible {
-          await Collab.shared.refresh()
+        if !Collab.hasVisibleMainWindow() {
+          await Collab.shared.refresh(silent: true)
           await ChatThreadsModel.shared.refresh(force: false)
         }
       }

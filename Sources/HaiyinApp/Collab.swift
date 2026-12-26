@@ -1145,7 +1145,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
   func loop() async {
     var first = true
     while !Task.isCancelled {
-      if first || Collab.windowVisible() { await refresh(silent: !first) }
+      if first || Collab.hasVisibleMainWindow() { await refresh(silent: !first) }
       first = false
       try? await Task.sleep(for: .seconds(5))
     }
@@ -1277,10 +1277,28 @@ enum CollabTab: String, CaseIterable, Identifiable {
     return report.accounts.first { $0.profile == profile?.name }?.primarySummary(for: t)
   }
 
-  private static func windowVisible() -> Bool {
-    NSApp.windows.contains {
-      $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)
-        && $0.styleMask.contains(.titled) && $0.frame.width >= 600
+  /// 判定单个窗口是否为当前实际可见的主窗口（纯函数，便于单测）
+  nonisolated static func isMainWindowVisible(
+    isVisible: Bool,
+    isMiniaturized: Bool,
+    isOccludedVisible: Bool,
+    isTitled: Bool,
+    width: CGFloat
+  ) -> Bool {
+    isVisible && !isMiniaturized && isOccludedVisible && isTitled && width >= 600
+  }
+
+  /// 是否存在当前实际可见的主窗口（未隐藏、未最小化、未被完全遮挡/位于当前桌面 Space、带标题栏且宽度 >= 600）。
+  /// 前台轮询、后台补刷与通知前台判定共用此口径，避免遮挡/跨桌面死区。
+  @MainActor static func hasVisibleMainWindow() -> Bool {
+    (NSApp?.windows ?? []).contains {
+      isMainWindowVisible(
+        isVisible: $0.isVisible,
+        isMiniaturized: $0.isMiniaturized,
+        isOccludedVisible: $0.occlusionState.contains(.visible),
+        isTitled: $0.styleMask.contains(.titled),
+        width: $0.frame.width
+      )
     }
   }
 
