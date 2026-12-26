@@ -6,4 +6,3 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
-| T240 | CLI 模型与思考强度（Thinking effort）二级选择器（agy / Claude Code 直聊页、新建会话与卡片弹窗 + `--model`/`--effort` 全链路透传） | agy | 进行中 |
