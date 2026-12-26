@@ -187,3 +187,10 @@
   - 装完由安装程序直接拉起的海印读不了目录联接（技能、副账号都受影响；`JunctionTests` 时好时坏也是它）：Inno Setup 6.7 起默认开 RedirectionGuard，免管理员安装时会传给子进程。安装脚本设 `RedirectionGuard=no`；`Services/RedirectionGuard` 启动时发现带着它就经资源管理器重开一次。
   - agy 首次进一个文件夹会弹信任确认，把首条消息吃掉：同 Mac 端，经 `--settings` 传本次会话的 `trustedWorkspaces`，不改 agy 设置。
 - **验证**：从桌面环境跑单测 451 个全过；agy 角色在全新文件夹实测；Claude 副账号用未登录的假账号测到启动、隔离与共享。没测：真的登录第二个 Claude 账号、换账号续聊、删除副账号（只有单测）、退出登录、agy 重登。
+
+### Mac 端 2026-12-26 迭代交接（T237–T242，供 Windows W26–W29 对齐参考）
+- **T241 → W26（agy 启动资格校验失败防漏报）**：`agy` 在 `Account ineligible:` / `Eligibility check failed:` 拦截后仍会输出 `Experiments refreshed after login` 和 `HandleUserInput`，但不建会话、不触发 hook。Mac 端在 `AgyLog` 识别致命启动报错（忽略 `HandleUserInput` 引文，后续出现 `Created/Streaming conversation` 自动清除），阻断 `AgyStartupDelivery` 误判送达，并在无 hook 巡检时转为 `.error`、记 `StartupError` 与推高优 MQ 告警。Windows 端对应改造点为 `Hosting/AgyStartupLog.cs` 及启动投递 / 在线状态检测。
+- **T237 / T238a–c / T242 → W27（Antigravity 极简主骨架、双模式与直聊页）**：取消最左细图标栏，改可折叠单左栏（约 256pt）+ 右侧悬浮圆角主画布；居中圆角设置浮窗内置「知识工作 / 软件工程」双模式卡片；点 `+ 新建对话` 直接进入主画布直聊页（底部一体化输入框与单会话阅读列等宽，零切页宽度跳动；直聊与技能卡片启动首帧即渲染开场气泡消除空白等待）。
+- **T239 → W28（黑白极简基础控件与单左栏精修）**：统一封装黑白极简反色主按钮（浅色深炭黑底白字 / 暗夜纯白底黑字）、扁平细边框次按钮、30pt 紧凑分段条替换原生控件；左栏工作区统一单色线性图标、移除行尾截断备注（保留在悬停与管理页）、收敛在线亮绿厚胶囊为轻量微点、去掉非选中会话整行彩底与左竖线；统一弹窗选中态规范。
+- **T240 → W29（CLI 模型与思考强度二级选择器）**：支持 `agy`（解析 `agy models` 输出，按基名合并 `Low/Medium/High/XHigh` 变体，单选保留 `Orchestrator`，内置列表兜底 + 手动调本机 CLI 刷新缓存）与 `claude`（`Opus/Sonnet/Haiku` + `--effort`），`agy` 已含强度后缀的 `--model` 不重复加 `--effort`；直聊底栏、新建会话与卡片弹窗共用双栏「模型 + 思考强度」弹窗并按工具记住偏好。
+- **版本约定**：Mac 端本轮本地发版同步升至 `1.6.0`（构建号 `14`），与 Windows 端版本号保持一致。
