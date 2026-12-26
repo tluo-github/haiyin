@@ -39,6 +39,8 @@ enum DS {
 
   /// 主画布（工作台、看板、项目底色）
   static let canvas = adaptive(light: rgba(246, 246, 248), dark: rgba(22, 22, 25))
+  /// 单左栏与整窗外圈底板（与右侧悬浮大圆角主画布 DS.readingPane 拉开层级）
+  static let windowChrome = adaptive(light: rgba(243, 244, 246), dark: rgba(20, 21, 24))
   /// 左侧列表底色（平铺清爽，不套面包片）
   static let listBg = adaptive(light: rgba(247, 247, 249), dark: rgba(24, 24, 27))
   /// 主表面（工作台卡片等）
@@ -150,6 +152,12 @@ struct Themed: ViewModifier {
   }
 }
 
+/// 隔离预览专用内存开关：仅在内存中临时屏蔽背景图，绝不改写 UserDefaults 里的 wallpaperPath
+@Observable final class PreviewWallpaperOverride {
+  static let shared = PreviewWallpaperOverride()
+  var disabled = false
+}
+
 /// 主窗口自定义背景图（只存本地路径，图片原地读取，不复制不上传）
 /// T162：照片铺满整个主窗口（fill、偏下对齐），会话页 / 群聊页的栏位和卡片改成窗口内毛玻璃透出照片；
 /// 会话页空闲时仍完整、清楚地显示原图（T159）。
@@ -177,12 +185,18 @@ enum Wallpaper {
     return (trimmed as NSString).expandingTildeInPath
   }
 
-  /// 路径非空且文件真实存在（目录不算）
+  /// 路径非空且文件真实存在（目录不算）；供设置页校验文件存在与否
   static func isActive(_ raw: String) -> Bool {
     let p = resolvedPath(raw)
     guard !p.isEmpty else { return false }
     var isDir: ObjCBool = false
     return FileManager.default.fileExists(atPath: p, isDirectory: &isDir) && !isDir.boolValue
+  }
+
+  /// 画布渲染层是否展示背景图：预览模式临时屏蔽（`wallpaper=off`）时返回 false，不影响真实磁盘校验
+  static func isRenderActive(_ raw: String) -> Bool {
+    if PreviewWallpaperOverride.shared.disabled { return false }
+    return isActive(raw)
   }
 
   /// 按路径缓存 NSImage，文件修改时间变了才重新读盘
@@ -249,7 +263,7 @@ struct WallpaperCardBackground<S: Shape>: ViewModifier {
   @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
-    if Wallpaper.isActive(path) {
+    if Wallpaper.isRenderActive(path) {
       content.background(solid.opacity(Wallpaper.cardOpacity(strength: strength, dark: scheme == .dark)), in: shape)
     } else {
       content.background(solid, in: shape)
@@ -277,7 +291,7 @@ struct WallpaperPlate: ViewModifier {
 
   func body(content: Content) -> some View {
     content.background {
-      if visible && Wallpaper.isActive(path) {
+      if visible && Wallpaper.isRenderActive(path) {
         Capsule()
           .fill(DS.surface.opacity(Wallpaper.cardOpacity(strength: strength, dark: scheme == .dark)))
           .padding(.horizontal, -7)
@@ -301,7 +315,7 @@ struct WallpaperWarmText: ViewModifier {
   private static let deepOrange = Color(nsColor: NSColor(srgbRed: 158 / 255, green: 72 / 255, blue: 0, alpha: 1))
 
   func body(content: Content) -> some View {
-    content.foregroundStyle(enabled && Wallpaper.isActive(path) && scheme == .light ? Self.deepOrange : base)
+    content.foregroundStyle(enabled && Wallpaper.isRenderActive(path) && scheme == .light ? Self.deepOrange : base)
   }
 }
 
@@ -382,7 +396,7 @@ struct WallpaperChatBackdrop: View {
   @AppStorage(Wallpaper.strengthKey) private var strength = Wallpaper.defaultStrength
 
   var body: some View {
-    if Wallpaper.isActive(path), let image = Wallpaper.loadImage(path) {
+    if Wallpaper.isRenderActive(path), let image = Wallpaper.loadImage(path) {
       WallpaperPhotoLayer(image: image, wash: Wallpaper.wash(strength: strength))
     } else {
       DS.canvas

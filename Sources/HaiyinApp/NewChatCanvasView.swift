@@ -86,7 +86,7 @@ struct NewChatCanvasView: View {
   // MARK: - 计算属性
 
   private var wallpaperImage: NSImage? {
-    guard Wallpaper.isActive(wallpaperPath) else { return nil }
+    guard Wallpaper.isRenderActive(wallpaperPath) else { return nil }
     return Wallpaper.loadImage(wallpaperPath)
   }
 
@@ -241,7 +241,7 @@ struct NewChatCanvasView: View {
     if let img = wallpaperImage {
       WallpaperIdleView(image: img, ambient: Wallpaper.ambientImage(wallpaperPath))
     } else {
-      DS.canvas
+      DS.readingPane
     }
   }
 
@@ -294,9 +294,27 @@ struct NewChatCanvasView: View {
     .frame(maxWidth: 640)
   }
 
+  /// 正式 .app 包直接使用应用图标；裸二进制预览运行时回退读取本地 AppIcon.icns，避免显示系统默认通用图标
+  private static func resolvedAppIcon() -> NSImage? {
+    if Bundle.main.bundleURL.pathExtension == "app",
+       let icon = (NSApp as NSApplication?)?.applicationIconImage {
+      return icon
+    }
+    let candidates = [
+      FileManager.default.currentDirectoryPath + "/app/AppIcon.icns",
+      "/Applications/海印.app/Contents/Resources/AppIcon.icns",
+    ]
+    for path in candidates where FileManager.default.fileExists(atPath: path) {
+      if let img = NSImage(contentsOfFile: path) {
+        return img
+      }
+    }
+    return (NSApp as NSApplication?)?.applicationIconImage
+  }
+
   @ViewBuilder
   private var appIconView: some View {
-    if let icon = (NSApp as NSApplication?)?.applicationIconImage {
+    if let icon = Self.resolvedAppIcon() {
       Image(nsImage: icon)
         .resizable()
         .interpolation(.high)

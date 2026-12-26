@@ -1580,6 +1580,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
     expectedProject: String? = nil
   ) -> String? {
     Haiyin.shared.pane = .collab
+    Haiyin.shared.showingNewChat = false
     Haiyin.shared.chatThread = nil
     Haiyin.shared.showingAsks = false
     view = .live
@@ -1610,6 +1611,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
   @MainActor
   func focusSessionFromNotification(sessionId: String) {
     Haiyin.shared.pane = .collab
+    Haiyin.shared.showingNewChat = false
     Haiyin.shared.chatThread = nil
     Haiyin.shared.showingAsks = false
     view = .live

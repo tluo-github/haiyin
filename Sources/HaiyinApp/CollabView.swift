@@ -223,21 +223,175 @@ struct SessionPages {
   }
 }
 
+/// 挂在主窗口容器上的协作会话生命周期与确认弹窗（跨页也能响应右键关闭会话与群聊跳转）
+struct CollabSessionLifecycleModifier: ViewModifier {
+  @Environment(Collab.self) private var collab
+  @Environment(Haiyin.self) private var desk
+  @State private var configStore = ConfigStore.shared
+  private var chats: ChatThreadsModel { ChatThreadsModel.shared }
+
+  private var recentRows: [AgentRow] {
+    if let p = collab.focusedProject {
+      return collab.sortedRows.filter { $0.project == p }
+    }
+    return collab.sortedRows
+  }
+
+  /// 当前有会话行且属于已配置（若配置了工作区）、未被隐藏的工作区，用于持久化常驻左栏
+  private var projectsToRemember: [String] {
+    let active = Set(collab.rows.map(\.project).filter { !$0.isEmpty })
+    let hidden = Set(configStore.config.hiddenProjects)
+    let configured = Set(configStore.config.workspaces.map(\.name))
+    return collab.projects.filter { p in
+      active.contains(p) && !hidden.contains(p) && (configured.isEmpty || configured.contains(p))
+    }
+  }
+
+  func body(content: Content) -> some View {
+    content
+      // 每 10 秒读一次本地额度文件（只读，不联网）
+      .task { await LiveQuota.shared.loop() }
+      .alert(
+        collab.pendingSessionClose?.title ?? "关闭会话（关终端）",
+        isPresented: Binding(
+          get: { collab.pendingSessionClose != nil },
+          set: { if !$0 { collab.pendingSessionClose = nil } }
+        ),
+        presenting: collab.pendingSessionClose
+      ) { _ in
+        Button("确认关闭", role: .destructive) { collab.confirmPendingSessionClose() }
+        Button("取消", role: .cancel) {}
+      } message: { pending in
+        Text(pending.message)
+      }
+      .alert(
+        "关闭会话失败",
+        isPresented: Binding(
+          get: { collab.closeSessionError != nil },
+          set: { if !$0 { collab.closeSessionError = nil } }
+        )
+      ) {
+        Button("好", role: .cancel) {}
+      } message: {
+        Text(collab.closeSessionError ?? "")
+      }
+      // 时间线「到 AI 讨论里看」：先选中项目群，定位消息交给群聊自己做
+      .onChange(of: desk.pendingChatJump, initial: true) { _, _ in openPendingChat() }
+      .onChange(of: chats.version) { _, _ in openPendingChat() }
+      .onChange(of: collab.rows.map(\.id), initial: true) { _, ids in
+        // 若聚焦的项目已无任何成员，自动退回全部项目
+        if let fp = collab.focusedProject, !collab.projects.contains(fp) && !ids.isEmpty {
+          collab.focusedProject = nil
+        }
+        if let sel = collab.selected, ids.contains(sel) { return }
+        collab.selected = recentRows.first?.id
+      }
+      .onChange(of: projectsToRemember, initial: true) { _, names in
+        guard !names.isEmpty else { return }
+        configStore.rememberSidebarProjects(names)
+      }
+  }
+
+  private func openPendingChat() {
+    guard let req = desk.pendingChatJump, !chats.isLoading else { return }
+    let target: ChatStore.ChatThread? = {
+      if let mid = req.messageID, mid.hasPrefix("group|\(ChatStore.globalRoomName)|") {
+        return chats.globalThread
+      }
+      if ChatStore.isGlobalRoomAlias(req.project) {
+        return chats.globalThread
+      }
+      if ChatStore.isWechatflowRoom(req.project) {
+        return chats.wechatflowThread
+      }
+      return chats.projectThread(req.project)
+        ?? chats.threads.first(where: { $0.title == req.project })
+        ?? chats.globalThread
+    }()
+    guard let target else {
+      desk.pendingChatJump = nil
+      return
+    }
+    desk.showingNewChat = false
+    if desk.chatThread != target.id { desk.chatThread = target.id }
+  }
+}
+
+/// 右侧悬浮大圆角主画布内的会话详情区（接入 NewChatCanvasView 与背景图原图展示）
+struct CollabDetailCanvas: View {
+  @Environment(Collab.self) private var collab
+  @Environment(Haiyin.self) private var desk
+
+  var body: some View {
+    Group {
+      if desk.showingAsks {
+        PendingAsksView()
+      } else if desk.showingNewChat {
+        NewChatCanvasView(
+          initialProject: desk.newChatProject,
+          initialPath: desk.newChatPath,
+          onOpenAdvanced: { project, path in
+            desk.openNewSession(project: project, path: path)
+          }
+        )
+      } else if desk.chatThread != nil {
+        GroupChatView()
+      } else if let r = collab.row {
+        AgentDetail(row: r).id(r.id)
+      } else {
+        NewChatCanvasView(
+          initialProject: desk.newChatProject,
+          initialPath: desk.newChatPath,
+          onOpenAdvanced: { project, path in
+            desk.openNewSession(project: project, path: path)
+          }
+        )
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(DS.readingPane)
+  }
+}
+
+/// 兼容既有引用的双栏封装（主窗口已直接使用 CollabSessionSidebar + CollabDetailCanvas）
 struct CollabLiveView: View {
+  var body: some View {
+    HSplitView {
+      CollabSessionSidebar()
+        .background(DS.windowChrome)
+        .frame(
+          minWidth: ChatLayout.sidebarMinWidth,
+          idealWidth: ChatLayout.sidebarIdealWidth,
+          maxWidth: ChatLayout.sidebarMaxWidth
+        )
+
+      CollabDetailCanvas()
+        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .modifier(CollabSessionLifecycleModifier())
+  }
+}
+
+/// 嵌入全局单左栏的会话列表区：
+/// - 知识工作模式（multiAgentCollab == false）：清爽极简「最近对话」单列列表（默认 8 条 + 再显示 5 项）
+/// - 软件工程模式（multiAgentCollab == true）：等你拍板 + AI 群 + 工作区折叠分组会话 + 归档群
+struct CollabSessionSidebar: View {
   @Environment(Collab.self) private var collab
   @Environment(Haiyin.self) private var desk
   @State private var configStore = ConfigStore.shared
   @State private var pages = SessionPages()
+  /// 知识工作模式「最近对话」当前显示条数（默认 8 条，每次点「再显示 5 项」+5）
+  @State private var knowledgeLimit = 8
   /// 顶部状态栏可点击「战时筛选」（局部状态，不持久化，默认看全部工作区）
   @State private var activityFilter: SidebarActivityFilter = .all
-  @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
   /// 左栏底部「归档群 (N)」折叠开关（默认折叠）
   @State private var archivedChatsExpanded = false
-  /// 群聊列表（T102：顶部「AI 群」只列全局「AI 群」与独立「微信流」，旧群折叠到底部「归档群 (N)」）
   private var chats: ChatThreadsModel { ChatThreadsModel.shared }
   /// 右键「删除群…」后等确认的群
   @State private var pendingDelete: ChatStore.ChatThread?
   @State private var deleteError: String?
+
+  private var multiCollab: Bool { configStore.config.multiAgentCollab }
 
   /// 左栏顶部「AI 群」：只列全局「AI 群」和独立「微信流」
   private var chatList: [ChatStore.ChatThread] {
@@ -266,51 +420,55 @@ struct CollabLiveView: View {
     return collab.sortedRows
   }
 
+  /// 知识工作模式：按最近活动时间倒序排列的全部会话
+  private var knowledgeRows: [AgentRow] {
+    collab.sortedRows.sorted { a, b in
+      if a.lastActivity != b.lastActivity {
+        return a.lastActivity > b.lastActivity
+      }
+      return a.id < b.id
+    }
+  }
+
   /// 跨项目全局大脑（仅多 AI 协作模式且不归属任何具体工作区时才单列在顶部）
   private func globalBrains(in ordered: [AgentRow]) -> [AgentRow] {
-    guard configStore.config.multiAgentCollab else { return [] }
+    guard multiCollab else { return [] }
     return ordered.filter { $0.isBrain && $0.project.isEmpty }
   }
+
   /// 不在已配置工作区下且不是全局大脑的其他 iTerm 分屏
   private func otherSessions(in ordered: [AgentRow]) -> [AgentRow] {
-    if configStore.config.multiAgentCollab {
+    if multiCollab {
       return ordered.filter { !$0.isBrain && $0.conf == nil && $0.project.isEmpty }
     }
     return ordered.filter { $0.project.isEmpty }
   }
-  /// 当前视图范围内的所有成员（聚焦单项目时只统计该项目）
-  private var visibleRows: [AgentRow] { recentRows }
-
-  /// 当前有会话行且属于已配置（若配置了工作区）、未被隐藏的工作区，用于持久化常驻左栏
-  private var projectsToRemember: [String] {
-    let active = Set(collab.rows.map(\.project).filter { !$0.isEmpty })
-    let hidden = Set(configStore.config.hiddenProjects)
-    let configured = Set(configStore.config.workspaces.map(\.name))
-    return collab.projects.filter { p in
-      active.contains(p) && !hidden.contains(p) && (configured.isEmpty || configured.contains(p))
-    }
-  }
 
   var body: some View {
-    HSplitView {
-      leftList
-        .frame(
-          minWidth: ChatLayout.sidebarMinWidth,
-          idealWidth: ChatLayout.sidebarIdealWidth,
-          maxWidth: ChatLayout.sidebarMaxWidth
-        )
-
-      rightDetail
-        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+    Group {
+      if multiCollab {
+        engineeringSidebar
+      } else {
+        knowledgeSidebar
+      }
     }
-    // 每 10 秒读一次本地额度文件（只读，不联网）
-    .task { await LiveQuota.shared.loop() }
     .task { await previewSidebarHookLoop() }
     .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
       syncPreviewState()
     }
     .onAppear {
       syncPreviewState()
+    }
+    .onChange(of: desk.chatThread) { _, tid in
+      guard let tid,
+            let target = chats.threads.first(where: { $0.id == tid }),
+            target.isArchived else { return }
+      archivedChatsExpanded = true
+    }
+    .onChange(of: collab.sidebarFilterResetNonce) { _, _ in
+      if activityFilter == .waiting || activityFilter == .error {
+        activityFilter = .all
+      }
     }
     .alert(
       "删除群「\(pendingDelete?.title ?? "")」？",
@@ -329,50 +487,6 @@ struct CollabLiveView: View {
       Button("好", role: .cancel) {}
     } message: {
       Text(deleteError ?? "")
-    }
-    .alert(
-      collab.pendingSessionClose?.title ?? "关闭会话（关终端）",
-      isPresented: Binding(
-        get: { collab.pendingSessionClose != nil },
-        set: { if !$0 { collab.pendingSessionClose = nil } }
-      ),
-      presenting: collab.pendingSessionClose
-    ) { _ in
-      Button("确认关闭", role: .destructive) { collab.confirmPendingSessionClose() }
-      Button("取消", role: .cancel) {}
-    } message: { pending in
-      Text(pending.message)
-    }
-    .alert(
-      "关闭会话失败",
-      isPresented: Binding(
-        get: { collab.closeSessionError != nil },
-        set: { if !$0 { collab.closeSessionError = nil } }
-      )
-    ) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(collab.closeSessionError ?? "")
-    }
-    // 时间线「到 AI 讨论里看」：先选中项目群，定位消息交给群聊自己做
-    .onChange(of: desk.pendingChatJump, initial: true) { _, _ in openPendingChat() }
-    .onChange(of: chats.version) { _, _ in openPendingChat() }
-    .onChange(of: collab.rows.map(\.id), initial: true) { _, ids in
-      // 若聚焦的项目已无任何成员，自动退回全部项目
-      if let fp = collab.focusedProject, !collab.projects.contains(fp) && !ids.isEmpty {
-        collab.focusedProject = nil
-      }
-      if let sel = collab.selected, ids.contains(sel) { return }
-      collab.selected = recentRows.first?.id
-    }
-    .onChange(of: collab.sidebarFilterResetNonce) { _, _ in
-      if activityFilter == .waiting || activityFilter == .error {
-        activityFilter = .all
-      }
-    }
-    .onChange(of: projectsToRemember, initial: true) { _, names in
-      guard !names.isEmpty else { return }
-      configStore.rememberSidebarProjects(names)
     }
   }
 
@@ -409,327 +523,265 @@ struct CollabLiveView: View {
     }
   }
 
-  private var leftList: some View {
-    let orderedRows = recentRows
-    let brains = globalBrains(in: orderedRows)
-    let miscRows = otherSessions(in: orderedRows)
-    return VStack(spacing: 0) {
-      summaryHeader(orderedRows)
-        .zIndex(30)
+  // MARK: - 知识工作模式：极简最近对话列表
 
-      // 顶部极简「新建 AI 会话」入口（对齐 Codex / ChatGPT 桌面端左侧「新聊天」）
-      Button {
-        let p = collab.focusedProject ?? collab.projects.first
-        let dir = p.map { collab.projectDirectory(for: $0) }
-          ?? configStore.config.workspaces.first?.fullPath
-          ?? Paths.home
-        desk.openNewSession(project: p, path: dir)
-      } label: {
-        HStack(spacing: 8) {
-          Image(systemName: "square.and.pencil")
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.secondary)
-          Text("新建 AI 会话")
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.primary)
+  private var knowledgeSidebar: some View {
+    let all = knowledgeRows
+    let visible = Array(all.prefix(knowledgeLimit))
+    let remaining = max(0, all.count - visible.count)
+
+    return ScrollView {
+      VStack(alignment: .leading, spacing: 2) {
+        HStack {
+          Text("最近对话")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.tertiary)
           Spacer()
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.subtleFill))
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .padding(.horizontal, 10)
-      .padding(.bottom, 8)
+        .padding(.top, 2)
+        .padding(.bottom, 4)
 
-      Rectangle().fill(DS.divider).frame(height: 1)
-
-      ScrollView {
-        VStack(alignment: .leading, spacing: 6) {
-          if !chats.pendingAsks.isEmpty {
-            Button {
-              desk.chatThread = nil
-              desk.showingAsks = true
-            } label: {
-              HStack(spacing: 9) {
-                Image(systemName: "questionmark.bubble.fill").foregroundStyle(Color.accentColor)
-                Text("等你拍板").font(.headline)
-                Spacer()
-                Text("\(chats.pendingAsks.count)").font(.caption.bold())
-                  .foregroundStyle(Color.accentColor)
-                  .padding(.horizontal, 7).padding(.vertical, 2)
-                  .background(Color.accentColor.opacity(0.13), in: Capsule())
-              }
-              .padding(10)
-              .background(desk.showingAsks ? Color.accentColor.opacity(0.1) : Color.clear,
-                          in: RoundedRectangle(cornerRadius: 9))
-              .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-          }
-          if let e = collab.data.snapError { Banner(text: e) }
-
-          if collab.lastRefresh == nil && collab.rows.isEmpty {
-            HStack(spacing: 8) {
-              ProgressView().controlSize(.small)
-              Text("正在读取 iTerm 分屏…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 4)
-          }
-
-          if let fp = collab.focusedProject {
-            // 单工作区聚焦视图：顶上是这个项目的群，下面是它的会话
-            if showChatSection {
-              chatGroupSection
-              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
-            }
-            projectSection(fp, members: orderedRows, focused: true)
-          } else {
-            if !brains.isEmpty {
-              flatGroup(title: "全局调度", subtitle: nil, icon: "brain.head.profile", iconColor: .orange, members: brains)
-            }
-
-            if showChatSection {
-              if !brains.isEmpty {
-                Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
-              }
-              chatGroupSection
-              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
-            }
-
-            let groups = Dictionary(grouping: orderedRows, by: \.project)
-            let allProjects = Self.projectOrder(
-              Self.sidebarVisibleProjects(
-                active: collab.projects.filter { groups[$0] != nil },
-                remembered: configStore.config.sidebarProjects,
-                hidden: configStore.config.hiddenProjects
-              ),
-              manual: configStore.config.sidebarOrder,
-              displayName: { configStore.config.projectLabel($0) }
-            )
-            let isFiltered = activityFilter != .all
-            let projects = CollabView.filterSidebarProjects(allProjects, groups: groups, filter: activityFilter)
-            workspaceSectionHeader(currentSidebar: Set(allProjects))
-            if isFiltered && projects.isEmpty {
-              VStack(spacing: 8) {
-                Text("当前没有「\(activityFilter.title)」工作区")
-                  .font(.system(size: 12))
-                  .foregroundStyle(.secondary)
-                Button {
-                  withAnimation(.easeInOut(duration: 0.16)) { activityFilter = .all }
-                } label: {
-                  Text("返回全部工作区")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                      Capsule()
-                        .fill(Color.accentColor.opacity(0.1))
-                    )
-                    .overlay(
-                      Capsule()
-                        .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.75)
-                    )
-                }
-                .buttonStyle(.plain)
-              }
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 14)
-              .padding(.horizontal, 8)
-            } else if allProjects.isEmpty {
-              Button {
-                addWorkspaceFolder()
-              } label: {
-                HStack(spacing: 6) {
-                  Image(systemName: "folder.badge.plus")
-                    .font(.system(size: 12, weight: .medium))
-                  Text("添加工作区文件夹")
-                    .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(Color.accentColor)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background(
-                  RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.08))
-                )
-                .overlay(
-                  RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-              }
-              .buttonStyle(.plain)
-              .padding(.horizontal, 6)
-              .padding(.vertical, 4)
-            } else {
-              VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(projects.enumerated()), id: \.element) { idx, p in
-                  projectSection(
-                    p,
-                    members: groups[p] ?? [],
-                    focused: false,
-                    order: isFiltered ? [] : projects,
-                    index: idx
-                  )
-                }
-              }
-            }
-
-            let filteredMiscRows = CollabView.filterMiscRows(miscRows, filter: activityFilter)
-            if !filteredMiscRows.isEmpty {
-              if !projects.isEmpty || !brains.isEmpty {
-                Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
-              }
-              flatGroup(title: "其他会话", subtitle: nil, icon: "terminal", iconColor: .secondary, members: filteredMiscRows)
-            }
-
-            if !archivedChatList.isEmpty {
-              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
-              archivedGroupSection
-            }
-          }
+        if let e = collab.data.snapError {
+          Banner(text: e)
+            .padding(.horizontal, 4)
+            .padding(.bottom, 4)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-      }
-    }
-    .background(DS.listBg)
-  }
 
-  private func toggleActivityFilter(_ target: SidebarActivityFilter) {
-    withAnimation(.easeInOut(duration: 0.16)) {
-      if collab.focusedProject != nil {
-        collab.focusProject(nil)
-      }
-      activityFilter = (activityFilter == target) ? .all : target
-    }
-  }
-
-  private func summaryHeader(_ rows: [AgentRow]) -> some View {
-    var onlineCount = 0
-    var errorCount = 0
-    var workingCount = 0
-    var waitingCount = 0
-    var doneCount = 0
-    for r in rows {
-      if r.state != .missing { onlineCount += 1 }
-      switch r.state {
-      case .error: errorCount += 1
-      case .working: workingCount += 1
-      case .waiting: waitingCount += 1
-      case .done: doneCount += 1
-      default: break
-      }
-    }
-    let showErrorChip = errorCount > 0 || activityFilter == .error
-    let showOnlineChip = onlineCount > 0 || activityFilter == .online
-    let showWaitingChip = waitingCount > 0 || activityFilter == .waiting
-    let hasAnyIndicator = showErrorChip || showOnlineChip || showWaitingChip
-    let onlineChipColor: Color = AgentState.done.color
-    let onlineDetailTooltip: String? = onlineCount > 0
-      ? "其中 \(workingCount) 在跑 · \(doneCount) 刚完成"
-      : nil
-
-    return HStack(spacing: 6) {
-      if collab.focusedProject != nil {
-        Button {
-          withAnimation(.easeInOut(duration: 0.16)) { collab.focusProject(nil) }
-        } label: {
-          HStack(spacing: 3) {
-            Image(systemName: "chevron.left")
-              .font(.system(size: 10.5, weight: .semibold))
-            Text("全部工作区")
-              .font(.caption.weight(.medium))
-          }
-          .foregroundStyle(Color.accentColor)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help("返回全部工作区列表")
-
-        Rectangle().fill(DS.divider).frame(width: 1, height: 12)
-      }
-
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 5) {
-          if showErrorChip {
-            SidebarFilterChip(
-              label: "\(errorCount) 个出错",
-              color: AgentState.error.color,
-              active: activityFilter == .error,
-              pulsing: false
-            ) {
-              toggleActivityFilter(.error)
-            }
-          }
-          if showOnlineChip {
-            SidebarFilterChip(
-              label: "\(onlineCount) 在线",
-              color: onlineChipColor,
-              active: activityFilter == .online,
-              pulsing: workingCount > 0,
-              detailTooltip: onlineDetailTooltip
-            ) {
-              toggleActivityFilter(.online)
-            }
-          }
-          if showWaitingChip {
-            SidebarFilterChip(
-              label: "\(waitingCount) 等回复",
-              color: AgentState.waiting.color,
-              active: activityFilter == .waiting,
-              pulsing: false
-            ) {
-              toggleActivityFilter(.waiting)
-            }
-          }
-          if !hasAnyIndicator {
-            Text(rows.isEmpty ? "无活动标签" : "无在线会话")
+        if collab.lastRefresh == nil && all.isEmpty {
+          HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("正在读取会话…")
               .font(.caption)
               .foregroundStyle(.secondary)
           }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+        } else if visible.isEmpty {
+          Text("点上方「新建对话」开始第一次聊天")
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        } else {
+          ForEach(visible) { row in
+            KnowledgeSessionRow(row: row)
+          }
+
+          if remaining > 0 {
+            Button {
+              withAnimation(.easeInOut(duration: 0.16)) {
+                knowledgeLimit += 5
+              }
+            } label: {
+              HStack(spacing: 5) {
+                Image(systemName: "chevron.down")
+                  .font(.system(size: 9, weight: .semibold))
+                Text(remaining >= 5 ? "再显示 5 项" : "再显示 \(remaining) 项")
+                  .font(.caption)
+                Spacer()
+              }
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 7)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          }
         }
-        .padding(.vertical, 1)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-
-      if let t = collab.lastRefresh {
-        Text(t.formatted(date: .omitted, time: .shortened))
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.tertiary)
-          .fixedSize()
-          .help("读于 \(t.formatted(date: .omitted, time: .standard)) · 窗口开着每 5 秒刷新")
-      }
-
-      Button {
-        configStore.config.onlyShowConfiguredWorkspaces.toggle()
-        configStore.save()
-        collab.rebuildVisibleRows()
-      } label: {
-        Image(systemName: configStore.config.onlyShowConfiguredWorkspaces ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-          .font(.system(size: 12.5))
-          .foregroundStyle(configStore.config.onlyShowConfiguredWorkspaces ? Color.accentColor : .secondary)
-          .frame(width: 20, height: 20)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .instantTooltip(
-        configStore.config.onlyShowConfiguredWorkspaces
-          ? "只看已添加工作区（点击显示全部）"
-          : "显示全部会话（点击只看已添加工作区）",
-        placement: .bottomTrailing
-      )
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
     }
-    .padding(.horizontal, 12)
-    .padding(.top, 10)
-    .padding(.bottom, 8)
-    .background(DS.listBg)
+  }
+
+  // MARK: - 软件工程模式：完整协作侧栏
+
+  private var engineeringSidebar: some View {
+    let orderedRows = recentRows
+    let brains = globalBrains(in: orderedRows)
+    let miscRows = otherSessions(in: orderedRows)
+
+    return ScrollView {
+      VStack(alignment: .leading, spacing: 6) {
+        if collab.focusedProject != nil {
+          HStack(spacing: 6) {
+            Button {
+              withAnimation(.easeInOut(duration: 0.16)) { collab.focusProject(nil) }
+            } label: {
+              HStack(spacing: 3) {
+                Image(systemName: "chevron.left")
+                  .font(.system(size: 10.5, weight: .semibold))
+                Text("全部工作区")
+                  .font(.caption.weight(.medium))
+              }
+              .foregroundStyle(Color.accentColor)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("返回全部工作区列表")
+            Spacer()
+          }
+          .padding(.horizontal, 10)
+          .padding(.top, 2)
+        }
+
+        if !chats.pendingAsks.isEmpty {
+          Button {
+            desk.pane = .collab
+            desk.showingNewChat = false
+            desk.chatThread = nil
+            desk.showingAsks = true
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: "questionmark.bubble.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(Color.accentColor)
+              Text("等你拍板")
+                .font(.system(size: 13, weight: .semibold))
+              Spacer()
+              Text("\(chats.pendingAsks.count)")
+                .font(.caption.bold().monospacedDigit())
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.13), in: Capsule())
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+              (desk.pane == .collab && desk.showingAsks) ? Color.accentColor.opacity(0.11) : Color.clear,
+              in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
+
+        if let e = collab.data.snapError { Banner(text: e) }
+
+        if collab.lastRefresh == nil && collab.rows.isEmpty {
+          HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("正在读取会话…")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 10)
+          .padding(.top, 4)
+        }
+
+        if let fp = collab.focusedProject {
+          // 单工作区聚焦视图：顶上是这个项目的群，下面是它的会话
+          if showChatSection {
+            chatGroupSection
+            Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+          }
+          projectSection(fp, members: orderedRows, focused: true)
+        } else {
+          if !brains.isEmpty {
+            flatGroup(title: "全局调度", subtitle: nil, icon: "brain.head.profile", iconColor: .orange, members: brains)
+          }
+
+          if showChatSection {
+            if !brains.isEmpty {
+              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+            }
+            chatGroupSection
+            Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+          }
+
+          let groups = Dictionary(grouping: orderedRows, by: \.project)
+          let allProjects = CollabLiveView.projectOrder(
+            CollabLiveView.sidebarVisibleProjects(
+              active: collab.projects.filter { groups[$0] != nil },
+              remembered: configStore.config.sidebarProjects,
+              hidden: configStore.config.hiddenProjects
+            ),
+            manual: configStore.config.sidebarOrder,
+            displayName: { configStore.config.projectLabel($0) }
+          )
+          let isFiltered = activityFilter != .all
+          let projects = CollabView.filterSidebarProjects(allProjects, groups: groups, filter: activityFilter)
+          workspaceSectionHeader(currentSidebar: Set(allProjects))
+          if isFiltered && projects.isEmpty {
+            VStack(spacing: 8) {
+              Text("当前没有「\(activityFilter.title)」工作区")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+              Button {
+                withAnimation(.easeInOut(duration: 0.16)) { activityFilter = .all }
+              } label: {
+                Text("返回全部工作区")
+                  .font(.system(size: 11.5, weight: .medium))
+                  .foregroundStyle(Color.accentColor)
+                  .padding(.horizontal, 10)
+                  .padding(.vertical, 5)
+                  .background(Capsule().fill(Color.accentColor.opacity(0.1)))
+                  .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.75))
+              }
+              .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .padding(.horizontal, 8)
+          } else if allProjects.isEmpty {
+            Button {
+              addWorkspaceFolder()
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: "folder.badge.plus")
+                  .font(.system(size: 12, weight: .medium))
+                Text("添加工作区文件夹")
+                  .font(.system(size: 12, weight: .medium))
+              }
+              .foregroundStyle(Color.accentColor)
+              .frame(maxWidth: .infinity)
+              .padding(.vertical, 9)
+              .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                  .fill(Color.accentColor.opacity(0.08))
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                  .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+              )
+              .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+          } else {
+            VStack(alignment: .leading, spacing: 2) {
+              ForEach(Array(projects.enumerated()), id: \.element) { idx, p in
+                projectSection(
+                  p,
+                  members: groups[p] ?? [],
+                  focused: false,
+                  order: isFiltered ? [] : projects,
+                  index: idx
+                )
+              }
+            }
+          }
+
+          let filteredMiscRows = CollabView.filterMiscRows(miscRows, filter: activityFilter)
+          if !filteredMiscRows.isEmpty {
+            if !projects.isEmpty || !brains.isEmpty {
+              Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+            }
+            flatGroup(title: "其他会话", subtitle: nil, icon: "terminal", iconColor: .secondary, members: filteredMiscRows)
+          }
+
+          if !archivedChatList.isEmpty {
+            Rectangle().fill(DS.divider).frame(height: 1).padding(.horizontal, 10)
+            archivedGroupSection
+          }
+        }
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+    }
   }
 
   private func projectSection(
@@ -1059,7 +1111,7 @@ struct CollabLiveView: View {
   }
 
   private func threadRow(_ t: ChatStore.ChatThread, title: String? = nil, archived: Bool = false) -> some View {
-    let showing = desk.chatThread == t.id
+    let showing = desk.pane == .collab && !desk.showingNewChat && !desk.showingAsks && desk.chatThread == t.id
     let flags = archived ? (hasError: false, hasWaiting: false) : chats.threadAlertFlags(of: t, in: collab)
     return ThreadListRow(
       thread: t,
@@ -1073,10 +1125,15 @@ struct CollabLiveView: View {
       archived: archived,
       iconSize: 26
     ) {
+      desk.pane = .collab
+      desk.showingNewChat = false
+      desk.showingAsks = false
       desk.chatThread = t.id
     }
     .contextMenu {
       Button("导出为 Markdown", systemImage: "square.and.arrow.up") {
+        desk.pane = .collab
+        desk.showingNewChat = false
         desk.chatThread = t.id
         chats.export(t)
       }
@@ -1092,49 +1149,141 @@ struct CollabLiveView: View {
       if let err = await chats.trash(t) { deleteError = err.localizedDescription }
     }
   }
+}
 
-  private func openPendingChat() {
-    guard let req = desk.pendingChatJump, !chats.isLoading else { return }
-    let target: ChatStore.ChatThread? = {
-      if let mid = req.messageID, mid.hasPrefix("group|\(ChatStore.globalRoomName)|") {
-        return chats.globalThread
-      }
-      if ChatStore.isGlobalRoomAlias(req.project) {
-        return chats.globalThread
-      }
-      if ChatStore.isWechatflowRoom(req.project) {
-        return chats.wechatflowThread
-      }
-      return chats.projectThread(req.project)
-        ?? chats.threads.first(where: { $0.title == req.project })
-        ?? chats.globalThread
-    }()
-    guard let target else {
-      desk.pendingChatJump = nil
-      return
-    }
-    if target.isArchived { archivedChatsExpanded = true }
-    if desk.chatThread != target.id { desk.chatThread = target.id }
+/// 知识工作模式下的极简最近对话行（只显状态点 + 标题 + 相对时间）
+private struct KnowledgeSessionRow: View {
+  @Environment(Collab.self) private var collab
+  @Environment(Haiyin.self) private var desk
+  var row: AgentRow
+  @State private var hover = false
+  @State private var closeHover = false
+
+  private var selected: Bool {
+    desk.pane == .collab
+      && !desk.showingNewChat
+      && !desk.showingAsks
+      && desk.chatThread == nil
+      && collab.selected == row.id
   }
 
-  private var rightDetail: some View {
-    Group {
-      if desk.showingAsks {
-        PendingAsksView()
-      } else if desk.chatThread != nil {
-        GroupChatView()
-      } else if let r = collab.row {
-        AgentDetail(row: r).id(r.id)
-      } else if Wallpaper.isActive(wallpaperPath), let image = Wallpaper.loadImage(wallpaperPath) {
-        // T159：空闲时详情区完整、清楚地显示原图
-        WallpaperIdleView(image: image, ambient: Wallpaper.ambientImage(wallpaperPath))
-      } else {
-        ContentUnavailableView("选择一个会话", systemImage: "bubble.left.and.bubble.right",
-                               description: Text("在左侧点击任意会话查看对话与交付内容"))
+  private var isOffline: Bool { row.state == .missing }
+
+  private var relativeTimeText: String? {
+    guard row.lastActivity != .distantPast else { return nil }
+    let elapsed = Date().timeIntervalSince(row.lastActivity)
+    if elapsed < 60 { return "刚刚" }
+    if elapsed < 3600 { return "\(Int(elapsed / 60))分前" }
+    return ChatTime.short(row.lastActivity)
+  }
+
+  var body: some View {
+    Button {
+      desk.pane = .collab
+      desk.showingNewChat = false
+      desk.chatThread = nil
+      desk.showingAsks = false
+      collab.selected = row.id
+      collab.sessionMemberCard = false
+    } label: {
+      HStack(spacing: 8) {
+        statusIndicator
+          .frame(width: 12, height: 12)
+
+        Text(row.title)
+          .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+          .foregroundStyle(isOffline ? .secondary : .primary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+
+        Spacer(minLength: 6)
+
+        if collab.isClosingSession(row) {
+          ProgressView()
+            .controlSize(.mini)
+            .scaleEffect(0.72)
+            .frame(width: 16, height: 16)
+        } else if hover && SessionClosePolicy.canClose(row) {
+          Button {
+            collab.requestCloseOnlineSession(row)
+          } label: {
+            Image(systemName: "xmark")
+              .font(.system(size: 8.5, weight: .bold))
+              .foregroundStyle(closeHover ? .primary : .secondary)
+              .frame(width: 18, height: 18)
+              .background(Circle().fill(closeHover ? DS.hoverFill : Color.clear))
+              .contentShape(Circle())
+          }
+          .buttonStyle(.plain)
+          .onHover { closeHover = $0 }
+          .help(row.isHostedPty ? "关闭会话（结束后台）" : "关闭会话（关终端）")
+        } else if let timeText = relativeTimeText {
+          Text(timeText)
+            .font(.system(size: 10.5).monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .fixedSize()
+        }
+      }
+      .padding(.horizontal, 10)
+      .frame(height: 30)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(selected ? DS.selectedFill : (hover ? DS.hoverFill : Color.clear))
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { on in
+      hover = on
+      if !on { closeHover = false }
+    }
+    .contextMenu {
+      if row.session != nil {
+        Button {
+          Task { _ = await collab.resumeHostedSession(row) }
+        } label: { Label("恢复会话", systemImage: "arrow.counterclockwise") }
+      }
+      if !row.path.isEmpty {
+        Button { Terminal.open(row.path) } label: { Label("在访达打开目录", systemImage: "folder") }
+      }
+      if SessionClosePolicy.canClose(row) {
+        Divider()
+        Button(role: .destructive) {
+          collab.requestCloseOnlineSession(row)
+        } label: {
+          Label(row.isHostedPty ? "关闭会话（结束后台）" : "关闭会话（关终端）", systemImage: "xmark.circle")
+        }
+        .disabled(collab.isClosingSession(row))
+      } else if row.canRemoveFromList {
+        Divider()
+        Button(role: .destructive) { collab.removeOffline(row) } label: {
+          Label("从列表移除", systemImage: "trash")
+        }
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(DS.readingPane)
+  }
+
+  @ViewBuilder
+  private var statusIndicator: some View {
+    switch row.state {
+    case .error:
+      PulsingStatusDot(color: AgentState.error.color, pulsing: false, size: 6)
+    case .working:
+      PulsingStatusDot(color: AgentState.working.color, pulsing: true, size: 6)
+    case .waiting:
+      PulsingStatusDot(color: AgentState.waiting.color, pulsing: true, size: 6)
+    case .done:
+      PulsingStatusDot(color: AgentState.done.color, pulsing: false, size: 6)
+    case .idle, .unknown:
+      Circle()
+        .fill(Color.secondary.opacity(0.45))
+        .frame(width: 5.5, height: 5.5)
+    case .missing:
+      Circle()
+        .fill(Color.secondary.opacity(0.2))
+        .frame(width: 5, height: 5)
+    }
   }
 }
 
@@ -1197,57 +1346,6 @@ private struct PulsingStatusDot: View {
     withTransaction(tx) {
       expanding = false
     }
-  }
-}
-
-/// 顶部状态栏可点击战时筛选胶囊（点击只看对应状态工作区，再点还原）
-private struct SidebarFilterChip: View {
-  var label: String
-  var color: Color
-  var active: Bool
-  var pulsing: Bool
-  var detailTooltip: String? = nil
-  var action: () -> Void
-  @State private var hover = false
-
-  private var helpText: String {
-    let base = active
-      ? "正在筛选「\(label)」 · 再次点击显示全部工作区"
-      : "点击只看「\(label)」的工作区"
-    guard let detailTooltip, !detailTooltip.isEmpty else { return base }
-    return "\(detailTooltip)\n\(base)"
-  }
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 4) {
-        if pulsing {
-          PulsingStatusDot(color: color, pulsing: true, size: 5.5)
-        } else {
-          Circle()
-            .fill(color)
-            .frame(width: 5.5, height: 5.5)
-        }
-        Text(label)
-          .font(.system(size: 11, weight: active ? .semibold : .medium).monospacedDigit())
-          .foregroundStyle(color)
-      }
-      .padding(.horizontal, 6.5)
-      .padding(.vertical, 2.5)
-      .background(
-        Capsule()
-          .fill(color.opacity(active ? 0.17 : (hover ? 0.13 : 0.08)))
-      )
-      .overlay(
-        Capsule()
-          .strokeBorder(color.opacity(active ? 0.50 : (hover ? 0.28 : 0.16)), lineWidth: active ? 1 : 0.6)
-      )
-      .contentShape(Capsule())
-    }
-    .buttonStyle(.plain)
-    .fixedSize()
-    .onHover { hover = $0 }
-    .help(helpText)
   }
 }
 
@@ -1487,7 +1585,13 @@ private struct AgentListRow: View {
 
   private var multiCollab: Bool { configStore.config.multiAgentCollab }
 
-  private var selected: Bool { collab.selected == row.id && desk.chatThread == nil && !desk.showingAsks }
+  private var selected: Bool {
+    desk.pane == .collab
+      && !desk.showingNewChat
+      && !desk.showingAsks
+      && desk.chatThread == nil
+      && collab.selected == row.id
+  }
   private var cardOpen: Bool { selected && collab.sessionMemberCard && inspectorOpen }
 
   /// 右栏换成这个人的成员信息卡（T28）；已经开着就收回会话概览
@@ -1496,8 +1600,11 @@ private struct AgentListRow: View {
       if cardOpen {
         collab.sessionMemberCard = false
       } else {
-        collab.selected = row.id
+        desk.pane = .collab
+        desk.showingNewChat = false
+        desk.showingAsks = false
         desk.chatThread = nil
+        collab.selected = row.id
         collab.sessionMemberCard = true
         inspectorOpen = true
       }
@@ -1616,8 +1723,11 @@ private struct AgentListRow: View {
       if selected {
         toggleCard()
       } else {
-        collab.selected = row.id
+        desk.pane = .collab
+        desk.showingNewChat = false
+        desk.showingAsks = false
         desk.chatThread = nil
+        collab.selected = row.id
       }
     } label: {
       HStack(alignment: .center, spacing: 7) {

@@ -182,7 +182,7 @@ struct SessionNotificationPolicy {
     let appInForeground = (NSApp?.isActive ?? false) && Collab.hasVisibleMainWindow()
 
     let desk = Haiyin.shared
-    let viewingSessionId: String? = (desk.pane == .collab && desk.chatThread == nil && !desk.showingAsks)
+    let viewingSessionId: String? = (desk.pane == .collab && !desk.showingNewChat && desk.chatThread == nil && !desk.showingAsks)
       ? Collab.shared.selected
       : nil
 

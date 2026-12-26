@@ -157,6 +157,8 @@ enum MemberLabel {
 
   var config: HaiyinConfig = HaiyinConfig()
   var packs: [ActionPackInfo] = []
+  /// 隔离预览专用内存覆盖：设置后在 `reload()` 时自动保持该布局模式，绝不写盘污染 ~/.haiyin/config.json
+  @ObservationIgnored var previewMultiAgentCollabOverride: Bool? = nil
 
   let firstLaunch = !FileManager.default.fileExists(atPath: ConfigStore.filePath)
 
@@ -173,6 +175,9 @@ enum MemberLabel {
     }
     if let raw = UserDefaults.standard.string(forKey: "previewMultiCollab") {
       config.multiAgentCollab = (raw.lowercased() == "yes" || raw == "1" || raw.lowercased() == "true")
+    }
+    if let override = previewMultiAgentCollabOverride {
+      config.multiAgentCollab = override
     }
     reloadPacksList()
   }
