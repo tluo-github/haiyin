@@ -5,6 +5,8 @@ import Observation
 /// T176：输入框回车后立刻显示的「待送达」消息，真实消息进会话文件后移除
 struct PendingSend: Identifiable, Equatable {
   enum Status: Equatable {
+    /// T237：AI CLI 启动中，就绪后自动送达开场消息
+    case starting
     case sending
     case delivered
     case queued
@@ -21,6 +23,8 @@ struct PendingSend: Identifiable, Equatable {
   var deliveredAt: Date?
   /// 排队时的 MQ 序号，「立即发送」成功后靠它销掉排队事件
   var mqSeq: UInt64?
+  /// T237：实际送给 AI 的完整提示词（含技能模板等），仅用于与真实会话消息去重匹配；气泡 UI 仍展示简洁 `text`
+  var matchText: String? = nil
 
   /// 能否「立即发送」：没有序号就没法销掉排队事件，会重复送达；
   /// 对方等批准时投递自带的回车会进批准弹窗，可能误选
@@ -94,6 +98,41 @@ final class PendingSendStore {
 
   func add(_ send: PendingSend) {
     pending[send.memberId, default: []].append(send)
+  }
+
+  /// T237：新会话带开场白启动时立刻挂起一条 `.starting` 开场气泡，消除 CLI 就绪前的空白期
+  @discardableResult
+  func addOpening(
+    memberId: String,
+    displayText: String,
+    attachments: [String] = [],
+    matchText: String? = nil,
+    now: Date = Date()
+  ) -> UUID {
+    let trimmedMatch = matchText?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let item = PendingSend(
+      memberId: memberId,
+      text: displayText,
+      attachments: attachments,
+      sentAt: now,
+      status: .starting,
+      matchText: (trimmedMatch?.isEmpty == false) ? trimmedMatch : nil
+    )
+    add(item)
+    return item.id
+  }
+
+  /// T237：二次刷新后会话行 ID 从临时 `paneSessionId` 升级为正式成员 ID 时，将挂起记录迁移至新 ID
+  func migrate(from oldMemberId: String, to newMemberId: String) {
+    guard !oldMemberId.isEmpty, !newMemberId.isEmpty, oldMemberId != newMemberId else { return }
+    guard var moved = pending.removeValue(forKey: oldMemberId), !moved.isEmpty else { return }
+    for i in moved.indices {
+      moved[i].memberId = newMemberId
+    }
+    pending[newMemberId, default: []].append(contentsOf: moved)
+    if let oldConsumed = consumed.removeValue(forKey: oldMemberId), !oldConsumed.isEmpty {
+      consumed[newMemberId, default: []].formUnion(oldConsumed)
+    }
   }
 
   func update(_ id: UUID, memberId: String, status: PendingSend.Status, mqSeq: UInt64? = nil, now: Date = Date()) {
@@ -249,16 +288,26 @@ final class PendingSendStore {
       return ("\(item.id)|\(date.timeIntervalSince1970)", date, squash(plain))
     }
     for send in sends {
-      let needle = String(squash(send.text).prefix(matchPrefixLength))
+      var needles: [String] = []
+      let textNeedle = String(squash(send.text).prefix(matchPrefixLength))
+      if !textNeedle.isEmpty {
+        needles.append(textNeedle)
+      }
+      if let rawMatch = send.matchText {
+        let matchNeedle = String(squash(rawMatch).prefix(matchPrefixLength))
+        if !matchNeedle.isEmpty && !needles.contains(matchNeedle) {
+          needles.append(matchNeedle)
+        }
+      }
       let earliest = send.sentAt.addingTimeInterval(-clockSlack)
       let hit = users.first { user in
         guard user.date >= earliest, !used.contains(user.key) else { return false }
-        if needle.isEmpty {
+        if needles.isEmpty {
           // 只有图片：对第一条；发送失败的不能这样猜，否则会丢掉没发出去的图
           if case .failed = send.status { return false }
           return true
         }
-        return user.text.contains(needle)
+        return needles.contains { user.text.contains($0) }
       }
       if let hit {
         used.insert(hit.key)

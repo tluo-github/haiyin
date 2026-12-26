@@ -124,12 +124,12 @@ struct RunSheet: View {
         } else if let c = action?.confirm {
           Label(c, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
         } else if action?.isAI == true {
-          Text("按回车 ↩ 或 ⌘↩ 立即在 iTerm 打开").font(.caption).foregroundStyle(.secondary)
+          Text("按回车 ↩ 或 ⌘↩ 立即启动 AI 处理").font(.caption).foregroundStyle(.secondary)
         }
         Spacer()
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
         if action?.isAI == true {
-          Button("在 iTerm 打开") { run() }
+          Button("开始处理") { run() }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(problem != nil)
@@ -270,7 +270,7 @@ struct RunSheet: View {
       }
 
       TextField(
-        a.promptPlaceholder ?? "输入你想让 AI 做的事，按回车立刻在 iTerm 打开",
+        a.promptPlaceholder ?? "输入你想让 AI 做的事，按回车立即开始处理",
         text: $aiPrompt,
         axis: .vertical
       )

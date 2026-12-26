@@ -376,11 +376,13 @@ struct ChatView: View {
     return latest.questionPrompt?.isResolved == false
   }
 
-  /// 底部输入区：步骤清单条（如有）+ 运行中「正在」条（working 时）+ 输入框与状态行
+  /// 底部输入区：步骤清单条（如有）+ 运行中「正在」条（working 时）或启动中提示条 + 输入框与状态行
   @ViewBuilder
   private var composerDock: some View {
     let hasSteps = ChatStepsStrip.shouldShow(steps)
     let activeQuestion = hasActiveQuestion
+    let showWorkingBar = row.state == .working && !activeQuestion
+    let showStartingBar = !showWorkingBar && !activeQuestion && pendingSends.contains(where: { $0.status == .starting })
     if hasSteps, let steps {
       ChatStepsStrip(plan: steps)
         .frame(maxWidth: ChatLayout.readingMaxWidth)
@@ -390,7 +392,7 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
-    if row.state == .working && !activeQuestion {
+    if showWorkingBar {
       let workingActivity = ToolStep.workingActivity(from: items)
       WorkingNowBar(
         activity: workingActivity,
@@ -404,6 +406,13 @@ struct ChatView: View {
       .padding(.top, hasSteps ? 0 : 8)
       .padding(.bottom, 6)
       .frame(maxWidth: .infinity)
+    } else if showStartingBar {
+      StartingNowBar()
+        .frame(maxWidth: ChatLayout.readingMaxWidth, alignment: .leading)
+        .padding(.horizontal, ChatLayout.readingHorizontalMargin)
+        .padding(.top, hasSteps ? 0 : 8)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
     }
 
     StatusFooterBar(
@@ -420,7 +429,7 @@ struct ChatView: View {
     .frame(maxWidth: ChatLayout.readingMaxWidth)
     .padding(.horizontal, ChatLayout.readingHorizontalMargin)
     .padding(.bottom, 10)
-    .padding(.top, (row.state == .working && !activeQuestion) ? 0 : 8)
+    .padding(.top, (showWorkingBar || showStartingBar) ? 0 : 8)
     .frame(maxWidth: .infinity)
   }
 }
@@ -517,6 +526,16 @@ private struct PendingUserBubble: View {
 
   @ViewBuilder private var statusLine: some View {
     switch send.status {
+    case .starting:
+      HStack(spacing: 4) {
+        ProgressView()
+          .controlSize(.mini)
+          .scaleEffect(0.6)
+          .frame(width: 10, height: 10)
+        Text("正在启动 AI · 就绪后马上送达")
+          .foregroundStyle(.secondary)
+      }
+      .wallpaperPlate()
     case .sending:
       Text("发送中…").foregroundStyle(.tertiary).wallpaperPlate()
     case .delivered:
@@ -2620,6 +2639,34 @@ private struct WorkingNowBar: View {
           .padding(.leading, 23)
           .help(fullCommand)
       }
+    }
+    .wallpaperPlate()
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .fill(AgentState.working.color.opacity(0.08))
+    )
+  }
+}
+
+/// T237：新会话带开场白启动中，在输入框正上方显示的轻量启动状态条（样式与 `WorkingNowBar` 对齐）
+private struct StartingNowBar: View {
+  var body: some View {
+    HStack(alignment: .center, spacing: 7) {
+      ProgressView()
+        .controlSize(.small)
+        .tint(AgentState.working.color)
+        .frame(width: 16, height: 16)
+
+      Text("正在启动 AI，就绪后自动送达…")
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .truncationMode(.tail)
+
+      Spacer(minLength: 8)
     }
     .wallpaperPlate()
     .padding(.horizontal, 10)
