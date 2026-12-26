@@ -4,7 +4,69 @@ import HaiyinCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum SettingsSection: String, CaseIterable, Identifiable {
+/// 界面布局模式：与 Config.multiAgentCollab 一一对应，一键在极简日常界面与完整多智能体调度界面间切换。
+enum InterfaceLayoutMode: String, CaseIterable, Identifiable, Sendable {
+  case knowledge
+  case engineering
+
+  var id: String { rawValue }
+
+  init(multiAgentCollab: Bool) {
+    self = multiAgentCollab ? .engineering : .knowledge
+  }
+
+  var enablesMultiAgentCollab: Bool {
+    self == .engineering
+  }
+
+  var title: String {
+    switch self {
+    case .knowledge: "知识工作"
+    case .engineering: "软件工程"
+    }
+  }
+
+  var subtitle: String {
+    switch self {
+    case .knowledge: "用于研究、写作与日常任务的极简界面（隐藏多智能体协作与全景看板）。"
+    case .engineering: "用于编程、开发者工具与多智能体调度的完整界面（开启 AI 群、全景与角色）。"
+    }
+  }
+
+  var icon: String {
+    switch self {
+    case .knowledge: "briefcase"
+    case .engineering: "wrench.and.screwdriver"
+    }
+  }
+}
+
+/// 设置左侧三大分组
+enum SettingsCategory: String, CaseIterable, Identifiable, Sendable {
+  case preferences
+  case agents
+  case system
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .preferences: "偏好设置"
+    case .agents: "智能体与协作"
+    case .system: "工作区与系统"
+    }
+  }
+
+  var sections: [SettingsSection] {
+    switch self {
+    case .preferences: [.general, .shot]
+    case .agents: [.accounts, .presets, .packs, .permissions]
+    case .system: [.workspaces]
+    }
+  }
+}
+
+enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
   case presets
   case accounts
   case workspaces
@@ -22,7 +84,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .packs: "技能"
     case .shot: "海印截图"
     case .permissions: "权限"
-    case .general: "通用"
+    case .general: "常规"
     }
   }
   var icon: String {
@@ -36,116 +98,522 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case .general: "slider.horizontal.3"
     }
   }
+
+  var category: SettingsCategory {
+    switch self {
+    case .general, .shot: .preferences
+    case .accounts, .presets, .packs, .permissions: .agents
+    case .workspaces: .system
+    }
+  }
+
+  var searchKeywords: [String] {
+    switch self {
+    case .general:
+      [
+        "常规", "通用", "界面布局", "布局", "知识工作", "软件工程", "多智能体",
+        "外观", "主题", "浅色", "暗夜", "默认工具", "背景图", "壁纸",
+        "通知", "桌面通知", "同步", "翻译", "本机翻译", "更新", "检查更新",
+        "数据迁移", "导入", "导出", "引导", "向导", "数据目录",
+      ]
+    case .shot:
+      ["海印截图", "截图", "截屏", "快捷键", "标注", "shot"]
+    case .accounts:
+      [
+        "账号与模型源", "账号", "登录", "额度", "代理", "模型", "模型源",
+        "本地模型", "lm studio", "api", "claude", "codex", "agy", "opencode",
+      ]
+    case .presets:
+      ["角色", "预设", "大脑", "工人", "守则", "提示词", "模板", "身份", "yolo"]
+    case .packs:
+      ["技能", "skill", "快捷卡片", "卡片", "软链接"]
+    case .permissions:
+      ["权限", "授权", "自动化", "屏幕录制", "hooks", "cli", "命令行"]
+    case .workspaces:
+      ["工作区", "目录", "项目", "仓库", "副本", "worktree", "关于我"]
+    }
+  }
+
+  /// 按查询词过滤分组后的设置项：空查询返回完整三分组；有查询时按标题与关键词大小写不敏感匹配并隐藏空分组。
+  static func filteredSections(
+    query: String,
+    includeAccounts: Bool = true
+  ) -> [(category: SettingsCategory, items: [SettingsSection])] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return SettingsCategory.allCases.compactMap { category in
+      var items = category.sections
+      if !includeAccounts {
+        items.removeAll { $0 == .accounts }
+      }
+      if !trimmed.isEmpty {
+        items = items.filter { section in
+          section.title.lowercased().contains(trimmed)
+            || section.rawValue.lowercased().contains(trimmed)
+            || section.searchKeywords.contains { $0.lowercased().contains(trimmed) }
+        }
+      }
+      guard !items.isEmpty else { return nil }
+      return (category: category, items: items)
+    }
+  }
 }
 
-/// 设置视图：既可作为独立设置窗口（⌘,），也可无缝嵌入主窗口右侧直接浏览编辑。
+/// Antigravity 风格居中圆角设置浮窗：挂在主窗口顶层，支持点击蒙层、Esc 或右上角 × 关闭。
+struct SettingsModalOverlay: View {
+  var initialTab: SettingsSection? = nil
+  var onClose: () -> Void
+
+  var body: some View {
+    GeometryReader { geo in
+      let cardWidth = min(max(780, geo.size.width - 120), 960)
+      let cardHeight = min(max(540, geo.size.height - 96), 700)
+
+      ZStack {
+        Color.black.opacity(0.38)
+          .ignoresSafeArea()
+          .contentShape(Rectangle())
+          .onTapGesture { onClose() }
+
+        SettingsView(
+          embedded: false,
+          modal: true,
+          initialTab: initialTab,
+          onClose: onClose
+        )
+        .frame(width: cardWidth, height: cardHeight)
+        .background(DS.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(DS.border, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.24), radius: 28, y: 12)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .onExitCommand { onClose() }
+    .background {
+      // 焦点不在文本输入时也能通过 Esc 关闭浮窗
+      Button("") { onClose() }
+        .keyboardShortcut(.cancelAction)
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+  }
+}
+
+/// 设置视图：支持居中圆角浮窗（modal）、独立设置窗口（⌘,）与旧嵌入式主窗口右侧浏览。
 struct SettingsView: View {
   var embedded: Bool = false
+  var modal: Bool = false
+  var initialTab: SettingsSection? = nil
+  var onClose: (() -> Void)? = nil
+
   @State private var desk = Haiyin.shared
-  @State private var section: SettingsSection = {
-    if let raw = UserDefaults.standard.string(forKey: "openSettingsTab"),
-       let s = SettingsSection(rawValue: raw) {
-      return s
+  @State private var configStore = ConfigStore.shared
+  @State private var collab = Collab.shared
+  @State private var permissions = PermissionModel.shared
+  @State private var section: SettingsSection
+  @State private var searchQuery = ""
+  @State private var hoveredSection: SettingsSection?
+  @State private var closeHovered = false
+  @State private var accountCardHovered = false
+  @State private var cachedProfiles: [String: [Clix.Profile]] = [:]
+
+  init(
+    embedded: Bool = false,
+    modal: Bool = false,
+    initialTab: SettingsSection? = nil,
+    onClose: (() -> Void)? = nil
+  ) {
+    self.embedded = embedded
+    self.modal = modal
+    self.initialTab = initialTab
+    self.onClose = onClose
+    _section = State(initialValue: Self.resolveInitialSection(initialTab: initialTab))
+  }
+
+  static func resolveInitialSection(
+    initialTab: SettingsSection? = nil,
+    savedRaw: String? = UserDefaults.standard.string(forKey: "openSettingsTab")
+  ) -> SettingsSection {
+    if let initialTab { return initialTab }
+    if let savedRaw, let parsed = SettingsSection(rawValue: savedRaw) {
+      return parsed
     }
-    return .presets
-  }()
-  private var visibleSections: [SettingsSection] {
-    embedded ? SettingsSection.allCases.filter { $0 != .accounts } : SettingsSection.allCases
+    return .general
+  }
+
+  private var includeAccounts: Bool {
+    modal || !embedded
+  }
+
+  private var filteredGroups: [(category: SettingsCategory, items: [SettingsSection])] {
+    SettingsSection.filteredSections(query: searchQuery, includeAccounts: includeAccounts)
   }
 
   var body: some View {
     HStack(spacing: 0) {
       sidebar
       Rectangle().fill(DS.divider).frame(width: 1)
-      Group {
-        switch section {
-        case .presets:
-          PresetsSettingsPane()
-        case .accounts:
-          AccountsSettingsPane()
-        case .workspaces:
-          WorkspacesSettingsPane()
-        case .packs:
-          PacksSettingsPane()
-        case .shot:
-          ShotSettingsPane()
-        case .permissions:
-          PermissionsPane()
-        case .general:
-          GeneralSettingsPane()
+      VStack(spacing: 0) {
+        if let onClose {
+          modalTopBar(onClose: onClose)
         }
+        Group {
+          switch section {
+          case .presets:
+            PresetsSettingsPane()
+          case .accounts:
+            AccountsSettingsPane()
+          case .workspaces:
+            WorkspacesSettingsPane()
+          case .packs:
+            PacksSettingsPane()
+          case .shot:
+            ShotSettingsPane()
+          case .permissions:
+            PermissionsPane()
+          case .general:
+            GeneralSettingsPane()
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(DS.canvas)
     }
-    .frame(minWidth: embedded ? 600 : 940, minHeight: embedded ? 480 : 620)
-    .modifier(SettingsFrameModifier(embedded: embedded))
+    .modifier(SettingsFrameModifier(embedded: embedded, modal: modal))
     .background(DS.canvas)
     .onAppear {
-      if embedded {
-        section = desk.settingsTab == .accounts ? .presets : desk.settingsTab
+      if modal {
+        if let initialTab {
+          section = initialTab
+        }
+      } else if embedded {
+        section = desk.settingsTab == .accounts ? .general : desk.settingsTab
       }
+      loadSidebarAccountsIfNeeded()
     }
     .onChange(of: desk.settingsTab) { _, next in
-      if embedded && next != .accounts {
+      if modal || !embedded {
         section = next
+      } else if next != .accounts {
+        section = next
+      }
+    }
+    .task {
+      guard includeAccounts else { return }
+      await LiveQuota.shared.loop()
+    }
+  }
+
+  private func modalTopBar(onClose: @escaping () -> Void) -> some View {
+    HStack(spacing: 8) {
+      Text("\(section.category.title) / \(section.title)")
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(.tertiary)
+      Spacer()
+      Button(action: onClose) {
+        Image(systemName: "xmark")
+          .font(.system(size: 11.5, weight: .semibold))
+          .foregroundStyle(closeHovered ? .primary : .secondary)
+          .frame(width: 26, height: 26)
+          .background(
+            Circle()
+              .fill(closeHovered ? DS.hoverFill : Color.clear)
+          )
+          .contentShape(Circle())
+      }
+      .buttonStyle(.plain)
+      .onHover { closeHovered = $0 }
+      .help("关闭（Esc）")
+    }
+    .padding(.horizontal, 18)
+    .padding(.top, 12)
+    .padding(.bottom, 2)
+  }
+
+  private var sidebar: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      searchField
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          if filteredGroups.isEmpty {
+            Text("没有匹配的设置项")
+              .font(.caption)
+              .foregroundStyle(.tertiary)
+              .frame(maxWidth: .infinity, alignment: .center)
+              .padding(.vertical, 24)
+          } else {
+            ForEach(filteredGroups, id: \.category.id) { group in
+              VStack(alignment: .leading, spacing: 3) {
+                Text(group.category.title)
+                  .font(.system(size: 11, weight: .medium))
+                  .foregroundStyle(.tertiary)
+                  .padding(.horizontal, 10)
+                  .padding(.bottom, 2)
+
+                ForEach(group.items) { item in
+                  sidebarRow(item)
+                }
+              }
+            }
+          }
+        }
+        .padding(.vertical, 2)
+      }
+
+      if includeAccounts {
+        sidebarAccountCard
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.top, 14)
+    .padding(.bottom, 12)
+    .frame(width: 224)
+    .background(DS.listBg)
+  }
+
+  private var searchField: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 12))
+        .foregroundStyle(.tertiary)
+      TextField("搜索设置", text: $searchQuery)
+        .textFieldStyle(.plain)
+        .font(.system(size: 12.5))
+      if !searchQuery.isEmpty {
+        Button {
+          searchQuery = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 12))
+            .foregroundStyle(.tertiary)
+        }
+        .buttonStyle(.plain)
+        .help("清除搜索")
+      }
+    }
+    .padding(.horizontal, 9)
+    .padding(.vertical, 7)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(DS.subtleFill)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .strokeBorder(DS.border, lineWidth: 1)
+    )
+  }
+
+  private func sidebarRow(_ item: SettingsSection) -> some View {
+    let active = section == item
+    let hovered = hoveredSection == item
+    return Button {
+      withAnimation(.easeInOut(duration: 0.14)) {
+        section = item
+        if embedded || modal { desk.settingsTab = item }
+      }
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: item.icon)
+          .font(.system(size: 13, weight: active ? .semibold : .regular))
+          .foregroundStyle(active ? .primary : .secondary)
+          .frame(width: 18)
+        Text(item.title)
+          .font(.system(size: 13, weight: active ? .semibold : .regular))
+          .foregroundStyle(active ? .primary : .secondary)
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        if item == .permissions && permissions.needsAttention {
+          Circle()
+            .fill(DS.stateError)
+            .frame(width: 6, height: 6)
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 7)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(active ? DS.selectedFill : (hovered ? DS.hoverFill : Color.clear))
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { isOver in
+      hoveredSection = isOver ? item : (hoveredSection == item ? nil : hoveredSection)
+    }
+  }
+
+  private struct ActiveAccountSummary {
+    var tool: AccountTool
+    var name: String
+    var initial: String
+    var quotaText: String
+    var tint: Color
+  }
+
+  private var activeAccountSummary: ActiveAccountSummary? {
+    let byTool = collab.clixProfiles.isEmpty ? cachedProfiles : collab.clixProfiles
+    var order: [AccountTool] = []
+    if let preferred = AccountTool(rawValue: configStore.config.defaultTool) {
+      order.append(preferred)
+    }
+    for fallback in [AccountTool.agy, .claude, .codex] where !order.contains(fallback) {
+      order.append(fallback)
+    }
+
+    for tool in order {
+      let list = byTool[tool.rawValue] ?? []
+      let loggedIn = list.filter { $0.loginEmail != nil || $0.email != nil }
+      guard let profile = loggedIn.first(where: \.isDefault) ?? loggedIn.first else { continue }
+      let displayName = profile.displayName(in: list)
+      let initial = displayName.trimmingCharacters(in: .whitespacesAndNewlines).first.map {
+        String($0).uppercased()
+      } ?? "?"
+      let cached = collab.cachedUsage[tool]?.accounts.first { $0.profile == profile.name }
+      let quotaInfo = LiveQuota.shared.info(tool: tool, profile: profile, fallback: cached)
+      let quotaText = formatQuotaSummary(info: quotaInfo, tool: tool, plan: profile.plan)
+      return ActiveAccountSummary(
+        tool: tool,
+        name: displayName,
+        initial: initial,
+        quotaText: quotaText,
+        tint: toolTint(tool)
+      )
+    }
+    return nil
+  }
+
+  private func toolTint(_ tool: AccountTool) -> Color {
+    switch tool {
+    case .claude: DS.toolClaude
+    case .codex: DS.toolCodex
+    case .agy: DS.toolAgy
+    }
+  }
+
+  private func formatQuotaSummary(info: QuotaInfo?, tool: AccountTool, plan: String?) -> String {
+    if let info {
+      let windows = LiveQuota.primaryWindows(from: info.windows, tool: tool.rawValue)
+      let five = windows.first { $0.kind == .fiveHour }
+      let week = windows.first { $0.kind == .week }
+      let fiveRem = five.map { Int(min(max(100 - $0.usedPercent, 0), 100).rounded()) }
+      let weekRem = week.map { Int(min(max(100 - $0.usedPercent, 0), 100).rounded()) }
+      switch (fiveRem, weekRem) {
+      case let (f?, w?): return "5h \(f)% · 周 \(w)%"
+      case let (f?, nil): return "5h \(f)%"
+      case let (nil, w?): return "周 \(w)%"
+      case (nil, nil): break
+      }
+    }
+    if let plan, !plan.isEmpty {
+      return "\(tool.rawValue) · \(plan)"
+    }
+    return "\(tool.rawValue) · 查看额度"
+  }
+
+  private func loadSidebarAccountsIfNeeded() {
+    guard includeAccounts else { return }
+    LiveQuota.shared.reloadNow()
+    if collab.clixProfiles.isEmpty && cachedProfiles.isEmpty {
+      Task.detached(priority: .utility) {
+        let loaded = Clix.loadProfiles()
+        await MainActor.run {
+          cachedProfiles = loaded
+        }
       }
     }
   }
 
-  private var sidebar: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      if embedded {
-        Text("偏好与配置")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, 10)
-          .padding(.bottom, 6)
+  private var sidebarAccountCard: some View {
+    Button {
+      withAnimation(.easeInOut(duration: 0.14)) {
+        searchQuery = ""
+        section = .accounts
+        if embedded || modal { desk.settingsTab = .accounts }
       }
-      ForEach(visibleSections) { item in
-        let active = section == item
-        Button {
-          withAnimation(.easeInOut(duration: 0.14)) {
-            section = item
-            if embedded { desk.settingsTab = item }
+    } label: {
+      HStack(spacing: 9) {
+        if let summary = activeAccountSummary {
+          Circle()
+            .fill(summary.tint)
+            .frame(width: 28, height: 28)
+            .overlay(
+              Text(summary.initial)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+            )
+          VStack(alignment: .leading, spacing: 2) {
+            Text(summary.name)
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+            Text(summary.quotaText)
+              .font(.system(size: 10.5).monospacedDigit())
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
           }
-        } label: {
-          HStack(spacing: 9) {
-            Image(systemName: item.icon)
-              .font(.system(size: 13, weight: active ? .semibold : .regular))
-              .foregroundStyle(active ? Color.green : .secondary)
-              .frame(width: 18)
-            Text(item.title)
-              .font(.system(size: 13, weight: active ? .semibold : .regular))
-              .foregroundStyle(active ? .primary : .secondary)
-            Spacer()
+        } else {
+          Circle()
+            .fill(DS.subtleFill)
+            .frame(width: 28, height: 28)
+            .overlay(
+              Image(systemName: "person")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            )
+          VStack(alignment: .leading, spacing: 2) {
+            Text("未登录账号")
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+            Text("点此配置")
+              .font(.system(size: 10.5))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
           }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 8)
-          .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .fill(active ? Color.green.opacity(0.13) : Color.clear)
-          )
-          .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        Spacer(minLength: 4)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.tertiary)
       }
-      Spacer()
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+      .background(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .fill(section == .accounts ? DS.selectedFill : (accountCardHovered ? DS.hoverFill : DS.surface))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .strokeBorder(DS.border, lineWidth: 1)
+      )
+      .contentShape(Rectangle())
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 16)
-    .frame(width: 168)
-    .background(DS.listBg)
+    .buttonStyle(.plain)
+    .onHover { accountCardHovered = $0 }
+    .help("查看账号与额度")
   }
 }
 
 private struct SettingsFrameModifier: ViewModifier {
   var embedded: Bool
+  var modal: Bool
   func body(content: Content) -> some View {
-    if embedded {
+    if modal {
       content.frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if embedded {
+      content
+        .frame(minWidth: 600, minHeight: 480)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
-      content.frame(width: 1080, height: 710)
+      content
+        .frame(minWidth: 940, minHeight: 620)
+        .frame(width: 1080, height: 710)
     }
   }
 }
@@ -2733,7 +3201,7 @@ private struct AISkillLinksSection: View {
   }
 }
 
-// MARK: - 六、通用设置
+// MARK: - 六、常规设置
 
 private struct GeneralSettingsPane: View {
   @AppStorage(Theme.key) private var theme: Theme = .light
@@ -2742,6 +3210,11 @@ private struct GeneralSettingsPane: View {
   @AppStorage(SessionNotifier.enabledKey) private var sessionNotificationsEnabled = true
   @State private var store = ConfigStore.shared
   @State private var updater = AppUpdater.shared
+  @State private var hoveredLayoutMode: InterfaceLayoutMode?
+
+  private var currentLayoutMode: InterfaceLayoutMode {
+    InterfaceLayoutMode(multiAgentCollab: store.config.multiAgentCollab)
+  }
 
   private var versionTitle: String {
     let info = Bundle.main.infoDictionary
@@ -2757,222 +3230,303 @@ private struct GeneralSettingsPane: View {
 
   var body: some View {
     ScrollViewReader { scrollProxy in
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        VStack(alignment: .leading, spacing: 4) {
-          Text("通用")
-            .font(.system(size: 22, weight: .bold))
-          Text("外观主题、窗口背景图、默认 AI、多 AI 协作模式与本地数据目录。")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-
-        VStack(alignment: .leading, spacing: 14) {
-          HStack {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("外观主题").font(.callout.weight(.semibold))
-              Text("全局同步主窗口、设置窗口与菜单栏面板。").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Picker("", selection: $theme) {
-              ForEach(Theme.allCases) { t in Text(t.title).tag(t) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 150)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("常规")
+              .font(.system(size: 22, weight: .bold))
+            Text("配置界面布局、外观主题、通知行为与应用偏好。")
+              .font(.callout)
+              .foregroundStyle(.secondary)
           }
 
-          Rectangle().fill(DS.divider).frame(height: 1)
-
-          HStack {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("默认 AI 工具").font(.callout.weight(.semibold))
-              Text("点击「自由对话」和新建会话时的首选工具。").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Picker("", selection: Binding(
-              get: { store.config.defaultTool },
-              set: { v in store.config.defaultTool = v; store.save() }
-            )) {
-              ForEach(LaunchPreset.installedTools, id: \.id) { Text($0.name).tag($0.id) }
-            }
-            .labelsHidden()
-            .frame(width: 150)
-          }
-        }
-        .padding(16)
-        .surfaceCard(radius: 12)
-
-        wallpaperCard
-
-        VStack(alignment: .leading, spacing: 14) {
-          Toggle(isOn: Binding(
-            get: { store.config.multiAgentCollab },
-            set: { v in store.config.multiAgentCollab = v; store.save() }
-          )) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("多 AI 协作模式").font(.callout.weight(.semibold))
-              Text("开启后显示协作身份、TODO.md 导线任务看板与开发端口；关闭时界面清爽，所有会话平等显示。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-          }
-          .toggleStyle(.switch)
-
-          Rectangle().fill(DS.divider).frame(height: 1)
-
-          Toggle(isOn: Binding(
-            get: { store.config.onlyShowConfiguredWorkspaces },
-            set: { v in
-              store.config.onlyShowConfiguredWorkspaces = v
-              store.save()
-              Collab.shared.rebuildVisibleRows()
-            }
-          )) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("只同步已添加的工作区下的 AI 会话").font(.callout.weight(.semibold))
-              Text("开启后只在左侧显示你在「工作区」里添加过的目录（及其副本）下的 AI 会话，不在 ~/Code 等目录随手开临时会话时自动冒出。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-          }
-          .toggleStyle(.switch)
-
-          Rectangle().fill(DS.divider).frame(height: 1)
-
-          Toggle(isOn: Binding(
-            get: { store.config.showUsageInSidebar },
-            set: { v in store.config.showUsageInSidebar = v; store.save() }
-          )) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("侧栏会话也显示剩余额度").font(.callout.weight(.semibold))
-              Text("会话详情顶栏总会显示；这里控制侧栏列表要不要也显示。优先读知量（Quotlet）写出的实时估算，没有就读本地官方缓存，只读文件、绝不联网。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-          }
-          .toggleStyle(.switch)
-
-          Rectangle().fill(DS.divider).frame(height: 1)
-
-          Toggle(isOn: $sessionNotificationsEnabled) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("会话桌面通知").font(.callout.weight(.semibold))
-              Text("AI 会话回复完成、等你确认或出错时，在后台或未查看该会话时弹出系统横幅通知。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-          }
-          .toggleStyle(.switch)
-        }
-        .padding(16)
-        .surfaceCard(radius: 12)
-
-        DataTransferSection()
-
-        VStack(alignment: .leading, spacing: 12) {
-          HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(versionTitle).font(.callout.weight(.semibold))
-              Text("手动检查 GitHub 上的新版，走海印代理；有新版时下载、校验后替换并重启。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("检查更新") {
-              Task { await updater.check() }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(updater.isBusy)
-          }
-
-          if case .downloading(let progress) = updater.phase {
-            HStack(spacing: 8) {
-              if let progress {
-                ProgressView(value: progress)
-                  .progressViewStyle(.linear)
-                  .frame(maxWidth: 220)
-              } else {
-                ProgressView()
-                  .controlSize(.mini)
-              }
-              if let text = updater.statusText {
-                Text(text)
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
+          // 顶部：界面布局双大圆角选择卡（知识工作 vs 软件工程）
+          VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("界面布局")
+            HStack(alignment: .top, spacing: 12) {
+              ForEach(InterfaceLayoutMode.allCases) { mode in
+                layoutModeCard(mode)
               }
             }
-          } else if let text = updater.statusText {
-            HStack(spacing: 6) {
-              if updater.isBusy {
-                ProgressView()
-                  .controlSize(.mini)
+          }
+
+          // 外观与默认
+          VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("外观与默认")
+
+            VStack(alignment: .leading, spacing: 14) {
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("外观主题").font(.callout.weight(.semibold))
+                  Text("全局同步主窗口、设置窗口与菜单栏面板。").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("", selection: $theme) {
+                  ForEach(Theme.allCases) { t in Text(t.title).tag(t) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
               }
-              Text(text)
-                .font(.caption)
-                .foregroundStyle(isUpdaterFailed ? DS.stateError : Color.secondary)
-                .lineLimit(2)
+
+              Rectangle().fill(DS.divider).frame(height: 1)
+
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("默认 AI 工具").font(.callout.weight(.semibold))
+                  Text("点击「自由对话」和新建会话时的首选工具。").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("", selection: Binding(
+                  get: { store.config.defaultTool },
+                  set: { v in store.config.defaultTool = v; store.save() }
+                )) {
+                  ForEach(LaunchPreset.installedTools, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                .labelsHidden()
+                .frame(width: 150)
+              }
             }
+            .padding(16)
+            .surfaceCard(radius: 12)
+
+            wallpaperCard
+          }
+
+          // 对话与同步
+          VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("对话与同步")
+
+            VStack(alignment: .leading, spacing: 14) {
+              Toggle(isOn: Binding(
+                get: { store.config.onlyShowConfiguredWorkspaces },
+                set: { v in
+                  store.config.onlyShowConfiguredWorkspaces = v
+                  store.save()
+                  Collab.shared.rebuildVisibleRows()
+                }
+              )) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("只同步已添加的工作区下的 AI 会话").font(.callout.weight(.semibold))
+                  Text("开启后只在左侧显示你在「工作区」里添加过的目录（及其副本）下的 AI 会话，不在 ~/Code 等目录随手开临时会话时自动冒出。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+              }
+              .toggleStyle(.switch)
+
+              Rectangle().fill(DS.divider).frame(height: 1)
+
+              Toggle(isOn: Binding(
+                get: { store.config.showUsageInSidebar },
+                set: { v in store.config.showUsageInSidebar = v; store.save() }
+              )) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("侧栏会话也显示剩余额度").font(.callout.weight(.semibold))
+                  Text("会话详情顶栏总会显示；这里控制侧栏列表要不要也显示。优先读知量（Quotlet）写出的实时估算，没有就读本地官方缓存，只读文件、绝不联网。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+              }
+              .toggleStyle(.switch)
+
+              Rectangle().fill(DS.divider).frame(height: 1)
+
+              Toggle(isOn: $sessionNotificationsEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("会话桌面通知").font(.callout.weight(.semibold))
+                  Text("AI 会话回复完成、等你确认或出错时，在后台或未查看该会话时弹出系统横幅通知。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+              }
+              .toggleStyle(.switch)
+            }
+            .padding(16)
+            .surfaceCard(radius: 12)
+
+            ServeSettingsCard()
+          }
+
+          // 数据与更新
+          VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("数据与更新")
+
+            DataTransferSection()
+
+            VStack(alignment: .leading, spacing: 12) {
+              HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(versionTitle).font(.callout.weight(.semibold))
+                  Text("手动检查 GitHub 上的新版，走海印代理；有新版时下载、校验后替换并重启。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("检查更新") {
+                  Task { await updater.check() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(updater.isBusy)
+              }
+
+              if case .downloading(let progress) = updater.phase {
+                HStack(spacing: 8) {
+                  if let progress {
+                    ProgressView(value: progress)
+                      .progressViewStyle(.linear)
+                      .frame(maxWidth: 220)
+                  } else {
+                    ProgressView()
+                      .controlSize(.mini)
+                  }
+                  if let text = updater.statusText {
+                    Text(text)
+                      .font(.caption)
+                      .foregroundStyle(.secondary)
+                  }
+                }
+              } else if let text = updater.statusText {
+                HStack(spacing: 6) {
+                  if updater.isBusy {
+                    ProgressView()
+                      .controlSize(.mini)
+                  }
+                  Text(text)
+                    .font(.caption)
+                    .foregroundStyle(isUpdaterFailed ? DS.stateError : Color.secondary)
+                    .lineLimit(2)
+                }
+              }
+            }
+            .padding(16)
+            .surfaceCard(radius: 12)
+            .id("versionUpdateCard")
+
+            VStack(alignment: .leading, spacing: 12) {
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("首次使用引导").font(.callout.weight(.semibold))
+                  Text("重新检测 iTerm2 与本机 AI 命令行环境、切换办公/开发场景，或快速添加常用工作区与「关于我.md」。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("重新打开向导…") {
+                  Haiyin.shared.showOnboarding = true
+                  Haiyin.shared.showMain()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
+            }
+            .padding(16)
+            .surfaceCard(radius: 12)
+
+            VStack(alignment: .leading, spacing: 12) {
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("本地数据目录").font(.callout.weight(.semibold))
+                  Text("全部本机数据统一存放在 ~/.haiyin/；核心配置与记录在 haiyin.sqlite，可通过导出/导入跨机迁移。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("在访达打开") { Terminal.open(AgentPaths.base) }
+                  .buttonStyle(.bordered)
+                  .controlSize(.small)
+              }
+            }
+            .padding(16)
+            .surfaceCard(radius: 12)
           }
         }
-        .padding(16)
-        .surfaceCard(radius: 12)
-        .id("versionUpdateCard")
-
-        ServeSettingsCard()
-
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("首次使用引导").font(.callout.weight(.semibold))
-              Text("重新检测 iTerm2 与本机 AI 命令行环境、切换办公/开发场景，或快速添加常用工作区与「关于我.md」。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("重新打开向导…") {
-              Haiyin.shared.showOnboarding = true
-              Haiyin.shared.showMain()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-          }
-        }
-        .padding(16)
-        .surfaceCard(radius: 12)
-
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            VStack(alignment: .leading, spacing: 2) {
-              Text("本地数据目录").font(.callout.weight(.semibold))
-              Text("全部本机数据统一存放在 ~/.haiyin/；核心配置与记录在 haiyin.sqlite，可通过导出/导入跨机迁移。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("在访达打开") { Terminal.open(AgentPaths.base) }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-          }
-        }
-        .padding(16)
-        .surfaceCard(radius: 12)
+        .padding(22)
       }
-      .padding(22)
-    }
-    .onAppear {
-      store.reload()
-      if UserDefaults.standard.bool(forKey: "scrollToServeCard") {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-          scrollProxy.scrollTo("serveSettingsCard", anchor: .center)
-        }
-      } else if UserDefaults.standard.bool(forKey: "scrollToVersionCard") {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-          scrollProxy.scrollTo("versionUpdateCard", anchor: .center)
+      .onAppear {
+        store.reload()
+        if UserDefaults.standard.bool(forKey: "scrollToServeCard") {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            scrollProxy.scrollTo("serveSettingsCard", anchor: .center)
+          }
+        } else if UserDefaults.standard.bool(forKey: "scrollToVersionCard") {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            scrollProxy.scrollTo("versionUpdateCard", anchor: .center)
+          }
         }
       }
     }
+  }
+
+  private func sectionHeader(_ title: String) -> some View {
+    Text(title)
+      .font(.system(size: 12, weight: .semibold))
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 2)
+  }
+
+  private func layoutModeCard(_ mode: InterfaceLayoutMode) -> some View {
+    let selected = currentLayoutMode == mode
+    let hovered = hoveredLayoutMode == mode
+    return Button {
+      withAnimation(.easeInOut(duration: 0.14)) {
+        store.config.multiAgentCollab = mode.enablesMultiAgentCollab
+        store.save()
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 10) {
+          RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(selected ? Color.accentColor.opacity(0.16) : DS.subtleFill)
+            .frame(width: 34, height: 34)
+            .overlay(
+              Image(systemName: mode.icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(selected ? Color.accentColor : .secondary)
+            )
+
+          Text(mode.title)
+            .font(.system(size: 14.5, weight: .semibold))
+            .foregroundStyle(.primary)
+
+          Spacer(minLength: 4)
+
+          Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 16, weight: selected ? .semibold : .regular))
+            .foregroundStyle(selected ? Color.accentColor : .secondary.opacity(0.45))
+        }
+
+        Text(mode.subtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+      .background(
+        ZStack {
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(DS.surface)
+          if selected {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+              .fill(Color.accentColor.opacity(0.08))
+          }
+        }
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .strokeBorder(
+            selected ? Color.accentColor : (hovered ? DS.borderStrong : DS.border),
+            lineWidth: selected ? 1.5 : 1
+          )
+      )
+      .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+    .buttonStyle(.plain)
+    .onHover { isOver in
+      hoveredLayoutMode = isOver ? mode : (hoveredLayoutMode == mode ? nil : hoveredLayoutMode)
     }
   }
 
