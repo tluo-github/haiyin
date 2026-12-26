@@ -270,8 +270,7 @@ struct AIModelChooser: View {
         let plan = ToolInstaller.plan(for: .opencode)
         Terminal.run(plan.terminalCommand, in: Paths.home)
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.small)
+      .buttonStyle(DSButtonStyle(.primary, size: .compact))
     }
   }
 
@@ -339,7 +338,7 @@ struct AIModelChooser: View {
         }
       }
 
-      // AI 工具横排大胶囊
+      // AI 工具横排大胶囊（统一极简中性选中态）
       HStack(spacing: 8) {
         ForEach(Self.installedTools, id: \.id) { item in
           let active = state.tool == item.id
@@ -351,18 +350,18 @@ struct AIModelChooser: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(active ? toolTint(item.id) : .secondary)
               Text(shortToolName(item.id))
-                .font(.callout.weight(active ? .semibold : .medium))
+                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? .primary : .secondary)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
             .background(
               RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(active ? DS.surface : DS.subtleFill)
+                .fill(active ? DS.selectedFill : DS.surface)
             )
             .overlay(
               RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(active ? toolTint(item.id).opacity(0.75) : DS.border, lineWidth: active ? 1.4 : 0.75)
+                .strokeBorder(active ? DS.selectedStroke : DS.border, lineWidth: active ? 1 : 0.75)
             )
             .contentShape(Rectangle())
           }
@@ -439,12 +438,12 @@ struct AIModelChooser: View {
       state.account = name
     } label: {
       HStack(spacing: 5) {
-        Image(systemName: active ? "largecircle.fill.circle" : "circle")
-          .font(.system(size: 10.5))
-          .foregroundStyle(active ? Color.accentColor : .secondary)
+        Image(systemName: active ? "checkmark.circle.fill" : "circle")
+          .font(.system(size: 11))
+          .foregroundStyle(active ? .primary : .secondary)
         Text(title)
           .font(.caption.weight(active ? .semibold : .medium))
-          .foregroundStyle(.primary)
+          .foregroundStyle(active ? .primary : .secondary)
         if let usage {
           Text(usage.text)
             .font(.system(size: 10, weight: .medium).monospacedDigit())
@@ -459,8 +458,9 @@ struct AIModelChooser: View {
       )
       .overlay(
         RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .strokeBorder(active ? Color.accentColor.opacity(0.6) : DS.border, lineWidth: active ? 1 : 0.75)
+          .strokeBorder(active ? DS.selectedStroke : DS.border, lineWidth: active ? 1 : 0.75)
       )
+      .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
     .buttonStyle(.plain)
     .help(usage?.tooltip ?? profileName.map { "内部档案：\($0)" } ?? title)
@@ -476,11 +476,6 @@ struct AIModelChooser: View {
   }
 
   private func toolTint(_ id: String) -> Color {
-    switch id {
-    case "claude": .orange
-    case "agy": .blue
-    case "codex": .green
-    default: .accentColor
-    }
+    MemberVisual.toolTint(id)
   }
 }

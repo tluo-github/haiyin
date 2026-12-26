@@ -426,9 +426,9 @@ struct NewSessionSheet: View {
 
   private var topFolderBar: some View {
     HStack(spacing: 8) {
-      Image(systemName: "folder.fill")
-        .font(.system(size: 13))
-        .foregroundStyle(Color.accentColor)
+      Image(systemName: "folder")
+        .font(.system(size: 13.5, weight: .medium))
+        .foregroundStyle(.secondary)
 
       VStack(alignment: .leading, spacing: 1) {
         Text(project.isEmpty ? URL(fileURLWithPath: Paths.expand(path)).lastPathComponent : project)
@@ -512,8 +512,8 @@ struct NewSessionSheet: View {
             Image(systemName: "slider.horizontal.3").font(.system(size: 9.5))
             Text("管理角色")
           }
-          .font(.caption2)
-          .foregroundStyle(Color.accentColor)
+          .font(.caption2.weight(.medium))
+          .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
       }
@@ -553,26 +553,27 @@ struct NewSessionSheet: View {
       if !workplaceTouched { workplace = defaultWorkplace }
       if !registerTouched { register = Self.defaultRegister(for: activePreset) }
     } label: {
-      HStack(spacing: 4.5) {
+      HStack(spacing: 5) {
         Image(systemName: icon)
-          .font(.system(size: 10.5))
-          .foregroundStyle(active ? tint : tint.opacity(0.75))
+          .font(.system(size: 10.5, weight: .medium))
+          .foregroundStyle(active ? (id.isEmpty ? Color.primary : tint) : .secondary)
         Text(title)
-          .font(.caption.weight(active ? .semibold : .regular))
+          .font(.caption.weight(active ? .semibold : .medium))
           .foregroundStyle(active ? .primary : .secondary)
         if let projectTag {
           Text(projectTag)
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 4)
+            .font(.system(size: 9, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4.5)
             .padding(.vertical, 0.5)
-            .background(Capsule().fill(tint.opacity(0.14)))
+            .background(Capsule().fill(DS.subtleFill))
         }
       }
-      .padding(.horizontal, 9)
-      .padding(.vertical, 5)
-      .background(Capsule().fill(active ? tint.opacity(0.14) : DS.surface))
-      .overlay(Capsule().strokeBorder(active ? tint.opacity(0.6) : DS.border, lineWidth: active ? 1 : 0.75))
+      .padding(.horizontal, 9.5)
+      .padding(.vertical, 5.5)
+      .background(Capsule().fill(active ? DS.selectedFill : DS.surface))
+      .overlay(Capsule().strokeBorder(active ? DS.selectedStroke : DS.border, lineWidth: active ? 1 : 0.75))
+      .contentShape(Capsule())
     }
     .buttonStyle(.plain)
   }
@@ -591,23 +592,23 @@ struct NewSessionSheet: View {
         }
       }
 
-      Picker("", selection: Binding(
-        get: { workplace },
-        set: { newValue in
-          workplace = newValue
-          workplaceTouched = true
-          launchError = nil
-          if newValue == .existing, selectedWorktreePath.isEmpty {
-            selectedWorktreePath = linkedWorktrees.first?.path ?? ""
+      DSSegmentedControl(
+        options: Workplace.allCases,
+        selection: Binding(
+          get: { workplace },
+          set: { newValue in
+            workplace = newValue
+            workplaceTouched = true
+            launchError = nil
+            if newValue == .existing, selectedWorktreePath.isEmpty {
+              selectedWorktreePath = linkedWorktrees.first?.path ?? ""
+            }
           }
-        }
-      )) {
-        ForEach(Workplace.allCases) { w in
-          Text(w == .existing && !linkedWorktrees.isEmpty ? "\(w.title)（\(linkedWorktrees.count)）" : w.title).tag(w)
-        }
+        ),
+        fillWidth: true
+      ) { w in
+        w == .existing && !linkedWorktrees.isEmpty ? "\(w.title)（\(linkedWorktrees.count)）" : w.title
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
 
       switch workplace {
       case .main:
@@ -670,9 +671,9 @@ struct NewSessionSheet: View {
             workplaceTouched = true
           } label: {
             HStack(spacing: 7) {
-              Image(systemName: active ? "largecircle.fill.circle" : "circle")
-                .font(.system(size: 10.5))
-                .foregroundStyle(active ? Color.accentColor : .secondary)
+              Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 11))
+                .foregroundStyle(active ? .primary : .secondary)
               Image(systemName: "arrow.triangle.branch")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
@@ -891,13 +892,15 @@ struct NewSessionSheet: View {
                 HStack(spacing: 3.5) {
                   Image(systemName: on ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 10))
-                    .foregroundStyle(on ? Color.green : .secondary)
-                  Text(doc.title).font(.caption2)
+                    .foregroundStyle(on ? .primary : .secondary)
+                  Text(doc.title)
+                    .font(.caption2.weight(on ? .semibold : .regular))
+                    .foregroundStyle(on ? .primary : .secondary)
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Color.green.opacity(0.1) : DS.surface))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(on ? Color.green.opacity(0.45) : DS.border, lineWidth: 0.75))
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? DS.selectedFill : DS.surface))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(on ? DS.selectedStroke : DS.border, lineWidth: on ? 1 : 0.75))
               }
               .buttonStyle(.plain)
             }
@@ -989,17 +992,16 @@ struct NewSessionSheet: View {
       Spacer()
 
       Button("取消") { dismiss() }
+        .buttonStyle(DSButtonStyle(.secondary, size: .regular))
         .keyboardShortcut(.cancelAction)
-        .controlSize(.small)
 
       if launching {
         ProgressView().controlSize(.small)
       }
 
       Button(repo != nil && workplace == .new && (currentPlan?.action == .createBranch || currentPlan?.action == .attachBranch) ? "建副本并打开" : "打开") { launch() }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(DSButtonStyle(.primary, size: .regular))
         .keyboardShortcut(.defaultAction)
-        .controlSize(.small)
         .disabled(!canLaunch)
     }
   }

@@ -120,8 +120,7 @@ struct WorkspacesView: View {
       } label: {
         Label("添加常用文件夹…", systemImage: "plus")
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.regular)
+      .buttonStyle(DSButtonStyle(.primary, size: .regular))
       .padding(.top, 4)
     }
     .frame(maxWidth: .infinity)
@@ -522,6 +521,7 @@ struct WorkspaceButtons: View {
           Label("新会话", systemImage: "sparkles")
         }
       }
+      .buttonStyle(DSButtonStyle(.primary, size: .compact, iconOnly: compact))
       .help("打开三步新建会话，预填此工作区目录（可选自由对话或角色预设）")
 
       ForEach(installedTools, id: \.id) { tool in
@@ -529,19 +529,20 @@ struct WorkspaceButtons: View {
           Button(tool.id == "claude" ? "Claude" : tool.id == "agy" ? "agy" : "Codex") {
             launchQuick(tool: tool.id)
           }
+          .buttonStyle(DSButtonStyle(.secondary, size: .compact))
           .help(quickHelp(tool: tool.id))
         }
       }
 
       if !compact {
         Button { Terminal.run("", in: workspace.fullPath) } label: { Image(systemName: "terminal") }
+          .buttonStyle(DSButtonStyle(.secondary, size: .compact, iconOnly: true))
           .instantTooltip("在 iTerm 打开此文件夹", placement: .bottomTrailing)
         Button { Terminal.open(workspace.fullPath) } label: { Image(systemName: "folder") }
+          .buttonStyle(DSButtonStyle(.secondary, size: .compact, iconOnly: true))
           .instantTooltip("在访达打开此文件夹", placement: .bottomTrailing)
       }
     }
-    .buttonStyle(.bordered)
-    .controlSize(compact ? .mini : .small)
   }
 
   private func launchQuick(tool: String) {

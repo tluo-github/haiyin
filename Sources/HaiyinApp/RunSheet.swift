@@ -127,14 +127,17 @@ struct RunSheet: View {
           Text("按回车 ↩ 或 ⌘↩ 立即启动 AI 处理").font(.caption).foregroundStyle(.secondary)
         }
         Spacer()
-        Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("取消") { dismiss() }
+          .buttonStyle(DSButtonStyle(.secondary, size: .regular))
+          .keyboardShortcut(.cancelAction)
         if action?.isAI == true {
           Button("开始处理") { run() }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(DSButtonStyle(.primary, size: .regular))
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(problem != nil)
         } else {
           Button(action?.isTerminal == true ? "在 iTerm 打开" : "运行") { run() }
+            .buttonStyle(DSButtonStyle(.primary, size: .regular))
             .keyboardShortcut(.defaultAction)
             .disabled(problem != nil)
         }
@@ -189,8 +192,7 @@ struct RunSheet: View {
             if request.action == nil, let a = action, !a.accepts(files), let c = candidates.first { select(c) }
           }
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(DSButtonStyle(.secondary, size: .compact))
       }
       if files.isEmpty {
         if action?.filesOptional == true {
