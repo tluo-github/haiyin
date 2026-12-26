@@ -2739,6 +2739,7 @@ private struct GeneralSettingsPane: View {
   @AppStorage(Theme.key) private var theme: Theme = .light
   @AppStorage(Wallpaper.pathKey) private var wallpaperPath = ""
   @AppStorage(Wallpaper.strengthKey) private var wallpaperStrength = Wallpaper.defaultStrength
+  @AppStorage(SessionNotifier.enabledKey) private var sessionNotificationsEnabled = true
   @State private var store = ConfigStore.shared
   @State private var updater = AppUpdater.shared
 
@@ -2846,6 +2847,18 @@ private struct GeneralSettingsPane: View {
             VStack(alignment: .leading, spacing: 2) {
               Text("侧栏会话也显示剩余额度").font(.callout.weight(.semibold))
               Text("会话详情顶栏总会显示；这里控制侧栏列表要不要也显示。优先读知量（Quotlet）写出的实时估算，没有就读本地官方缓存，只读文件、绝不联网。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+          .toggleStyle(.switch)
+
+          Rectangle().fill(DS.divider).frame(height: 1)
+
+          Toggle(isOn: $sessionNotificationsEnabled) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("会话桌面通知").font(.callout.weight(.semibold))
+              Text("AI 会话回复完成、等你确认或出错时，在后台或未查看该会话时弹出系统横幅通知。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }

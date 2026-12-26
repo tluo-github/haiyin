@@ -159,12 +159,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     completionHandler([.banner, .sound])
   }
 
-  // 点通知：跳到那个任务
+  // 点通知：会话通知直达对应会话；旧任务通知跳到对应任务；其余唤醒主窗口
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                               withCompletionHandler completionHandler: @escaping () -> Void) {
-    let idString = response.notification.request.content.userInfo["task"] as? String
-    DispatchQueue.main.async {
-      if let s = idString, let id = UUID(uuidString: s) {
+    let userInfo = response.notification.request.content.userInfo
+    let sessionId = (userInfo["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let idString = userInfo["task"] as? String
+    Task { @MainActor in
+      if let sessionId, !sessionId.isEmpty {
+        Collab.shared.focusSessionFromNotification(sessionId: sessionId)
+      } else if let s = idString, let id = UUID(uuidString: s) {
         Haiyin.shared.openQueue(selecting: id)
       } else {
         Haiyin.shared.showMain()
