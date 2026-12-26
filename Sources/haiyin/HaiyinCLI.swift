@@ -1344,8 +1344,10 @@ enum HaiyinCLI {
     }
 
     // 9. agy 不走命令行 -i（避免首条消息早于实验开关刷新导致 hooks 被剥离）：
-    // 读 agy 日志判就绪与送达，并在 agy 启动就绪及投递开场白后复设会话名（防 agy 的标题转义序列覆盖）。
+    // 读 agy 日志判就绪与送达，并在 agy 启动就绪及投递开场白后复设会话名（防 agy 的标题转义序列覆盖）；
+    // 一旦检测到启动致命错误（如账号资格校验失败），立刻中止投递、记录错误快照并发布高优 MQ 告警。
     if tool == .agy {
+      var agyFatalError: String?
       if !openingTask.isEmpty {
         let budget = (try? inboxTimeout?()) ?? 60
         let outcome = AgyStartupDelivery.deliverOpeningTask(
@@ -1355,18 +1357,33 @@ enum HaiyinCLI {
           openingTask: openingTask,
           deadline: Date().addingTimeInterval(max(6, budget))
         )
-        if let warning = outcome.warning {
+        if let fatal = outcome.fatalError {
+          agyFatalError = fatal
+          result.warning = fatal
+        } else if let warning = outcome.warning {
           result.warning = warning
         }
-      } else if !finalTitle.isEmpty {
+      } else {
         let budget = (try? inboxTimeout?()).map { min(6.0, $0) } ?? 6.0
         if budget > 0.5 {
-          AgyStartupDelivery.applyTitleAfterStartup(
+          agyFatalError = AgyStartupDelivery.applyTitleAfterStartup(
             paneId: sessionId,
-            sessionTitle: finalTitle,
+            sessionTitle: finalTitle.isEmpty ? nil : finalTitle,
             deadline: Date().addingTimeInterval(budget)
           )
+          if let fatal = agyFatalError {
+            result.warning = fatal
+          }
         }
+      }
+      if let fatal = agyFatalError,
+         let record = HookStore.recordStartupError(
+           tool: .agy,
+           paneId: sessionId,
+           cwd: workDir,
+           errorDetail: fatal
+         ) {
+        _ = MQHookBridge.handleIngestedHook(record: record, previousState: nil)
       }
     }
 

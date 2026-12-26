@@ -6,6 +6,8 @@ import Foundation
 /// - 读取：按文件修改时间（mtime）缓存，避免 App 轮询卡顿
 public final class HookStore: @unchecked Sendable {
   public static let shared = HookStore()
+  /// 启动阶段未接入 hooks 前通过日志拦截到的致命错误事件名
+  public static let startupErrorEvent = "StartupError"
 
   private let lock = NSLock()
   private var cache: [String: (mtime: Date, record: HookStateRecord)] = [:]
@@ -71,6 +73,64 @@ public final class HookStore: @unchecked Sendable {
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     if let encoded = try? encoder.encode(record) {
       try? HaiyinPaths.atomicWrite(encoded, to: statePath)
+    }
+
+    let eventLine = HookEventLine(from: record)
+    if let lineData = try? encoder.encode(eventLine),
+       let lineText = String(data: lineData, encoding: .utf8) {
+      try? HaiyinPaths.appendLine(lineText, to: eventsFilePath(date: now, hooksDir: hooksDir))
+    }
+
+    return record
+  }
+
+  /// 记录启动阶段尚未接入 hooks 时即发生的致命错误（如 agy 资格校验失败 `Account ineligible`）：
+  /// 写入一条与该分屏绑定的 `.error` 快照并同步更新事件日志，使 `who`/App 立即显示错误态并可联动 MQ 告警。
+  @discardableResult
+  public static func recordStartupError(
+    tool: AITool,
+    paneId: String,
+    cwd: String? = nil,
+    errorDetail: String,
+    hooksDir: String = HaiyinPaths.hooksDir,
+    now: Date = Date()
+  ) -> HookStateRecord? {
+    let trimmedPane = paneId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedError = errorDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedPane.isEmpty, !trimmedError.isEmpty else { return nil }
+
+    let sessionId = "startup-\(HaiyinPaths.sanitizeFileName(trimmedPane))"
+    let epoch = now.timeIntervalSince1970
+    let cleanCwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines)
+    var record = HookStateRecord(
+      tool: tool,
+      sessionId: sessionId,
+      transcriptPath: nil,
+      cwd: (cleanCwd?.isEmpty == false) ? cleanCwd : nil,
+      paneId: trimmedPane,
+      event: startupErrorEvent,
+      state: .error,
+      detail: trimmedError,
+      waitingDetail: nil,
+      errorDetail: trimmedError,
+      lastReply: nil,
+      lastPrompt: nil,
+      sessionSource: nil,
+      startedAtEpoch: epoch,
+      nested: nil,
+      updatedAt: HaiyinTime.iso(now),
+      updatedAtEpoch: epoch
+    )
+
+    let accepted = updatePaneBinding(for: record, paneId: trimmedPane, hooksDir: hooksDir)
+    record.nested = accepted ? nil : true
+
+    let statePath = stateFilePath(tool: tool, sessionId: sessionId, hooksDir: hooksDir)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    if let encoded = try? encoder.encode(record) {
+      try? HaiyinPaths.atomicWrite(encoded, to: statePath)
+      HookStore.shared.invalidateCache(forPath: statePath)
     }
 
     let eventLine = HookEventLine(from: record)

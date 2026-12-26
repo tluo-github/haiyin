@@ -29,6 +29,67 @@ public enum AgyLog {
   public static let streamingConversationMarker = "Streaming conversation "
   /// 新建会话行标记：`Created conversation <id> (backend=...)`
   public static let createdConversationMarker = "Created conversation "
+  /// 账号不具备 Antigravity 资格行标记：`Account ineligible: <reason>`
+  public static let accountIneligibleMarker = "Account ineligible:"
+  /// 资格校验失败行标记：`Eligibility check failed: <reason>`
+  public static let eligibilityFailedMarker = "Eligibility check failed:"
+
+  private struct LogPathCacheKey: Hashable {
+    let dir: String
+    let pid: Int32
+  }
+
+  private struct LogPathCacheEntry {
+    let path: String
+    let startDate: Date?
+  }
+
+  private final class LogPathCache: @unchecked Sendable {
+    static let shared = LogPathCache()
+    private let lock = NSLock()
+    private var entries: [LogPathCacheKey: LogPathCacheEntry] = [:]
+    private let maxEntries = 256
+
+    func get(dir: String, pid: Int32, startDate: Date?) -> String? {
+      let key = LogPathCacheKey(dir: dir, pid: pid)
+      lock.lock()
+      defer { lock.unlock() }
+      guard let entry = entries[key] else { return nil }
+      if let a = entry.startDate, let b = startDate, abs(a.timeIntervalSince(b)) > mtimeTolerance {
+        entries.removeValue(forKey: key)
+        return nil
+      }
+      return entry.path
+    }
+
+    func set(dir: String, pid: Int32, startDate: Date?, path: String) {
+      let key = LogPathCacheKey(dir: dir, pid: pid)
+      lock.lock()
+      defer { lock.unlock() }
+      if entries.count >= maxEntries, entries[key] == nil {
+        entries.removeAll(keepingCapacity: true)
+      }
+      entries[key] = LogPathCacheEntry(path: path, startDate: startDate)
+    }
+
+    func remove(dir: String, pid: Int32) {
+      let key = LogPathCacheKey(dir: dir, pid: pid)
+      lock.lock()
+      defer { lock.unlock() }
+      entries.removeValue(forKey: key)
+    }
+
+    func clear() {
+      lock.lock()
+      defer { lock.unlock() }
+      entries.removeAll()
+    }
+  }
+
+  /// 清空 `pid -> logPath` 轻量缓存（测试用）
+  public static func clearLogPathCache() {
+    LogPathCache.shared.clear()
+  }
 
   /// 在 `dir` 里找修改时间不早于 `startDate - 2s` 的 `cli-*.log`，
   /// 读前 40 行，匹配 `Starting language server process with pid <pid>`。找不到返回 nil。
@@ -82,6 +143,51 @@ public enum AgyLog {
       }
     }
     return ready
+  }
+
+  /// 解析 agy 启动日志中的致命错误（如 `Account ineligible:`、`Eligibility check failed:`）：
+  /// - 忽略 `HandleUserInput` 行里可能出现的引文，避免对话正文误报；
+  /// - 若在该报错行之后日志中出现了正常会话标记（`Created conversation ` 或 `Streaming conversation `），
+  ///   视作已在终端恢复、清除旧报错返回 nil；
+  /// - 返回带中文前缀的清晰报错文案。
+  public static func fatalStartupError(logText: String) -> String? {
+    var lastError: String?
+    logText.enumerateLines { line, _ in
+      guard !line.contains(userInputMarker) else { return }
+      if let range = line.range(of: accountIneligibleMarker) {
+        let reason = line[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        lastError = reason.isEmpty ? "账号不可用" : "账号不可用：\(reason)"
+      } else if let range = line.range(of: eligibilityFailedMarker) {
+        let reason = line[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        lastError = reason.isEmpty ? "账号资格校验失败" : "账号资格校验失败：\(reason)"
+      } else if extractConversationId(after: createdConversationMarker, in: line) != nil
+        || extractConversationId(after: streamingConversationMarker, in: line) != nil {
+        lastError = nil
+      }
+    }
+    return lastError
+  }
+
+  /// 按进程查 agy 启动致命错误（使用轻量线程安全缓存记录 `pid -> logPath`，只读单文件，避免巡检反复扫目录）。
+  public static func fatalStartupError(
+    pid: Int32,
+    startDate: Date?,
+    dir: String = defaultLogDir
+  ) -> String? {
+    if let cachedPath = LogPathCache.shared.get(dir: dir, pid: pid, startDate: startDate) {
+      if let content = readLog(at: cachedPath) {
+        return fatalStartupError(logText: content)
+      }
+      LogPathCache.shared.remove(dir: dir, pid: pid)
+    }
+
+    let searchStart = startDate ?? Date(timeIntervalSince1970: 0)
+    guard let logPath = findLog(pid: pid, startDate: searchStart, dir: dir) else {
+      return nil
+    }
+    LogPathCache.shared.set(dir: dir, pid: pid, startDate: startDate, path: logPath)
+    guard let content = readLog(at: logPath) else { return nil }
+    return fatalStartupError(logText: content)
   }
 
   /// 取出日志中所有 `HandleUserInput called with text: "…"` 引号里的原文（按 Go `%q` 反转义）

@@ -1161,4 +1161,153 @@ final class WorkerLaunchTests: XCTestCase {
       "esc", "paste", "enter"
     ])
   }
+
+  // MARK: - T241：启动致命错误拦截（Account ineligible / Eligibility check failed）
+
+  func testAgyStartupDeliveryAbortsImmediatelyOnAccountIneligibleEvenWhenReadyAndUserInputPresent() throws {
+    let logDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("agy-t241-ineligible-\(UUID().uuidString)", isDirectory: true).path
+    defer { try? FileManager.default.removeItem(atPath: logDir) }
+
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    let procStart = clock
+    let pid: Int32 = 9241
+    let logPath = try writeAgyLog(dir: logDir, pid: pid, mtime: procStart, ready: false)
+    try appendAgyLogLine(
+      "W1226 17:48:55.852531 \(pid) server_oauth.go:259] Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.",
+      to: logPath
+    )
+    // 复现真实场景：即便紧接着出现了 Experiments refreshed after login 和 HandleUserInput，也不能误判就绪/送达
+    try appendAgyLogLine(
+      "I1226 17:48:56.000 \(pid) experiment_manager.go:93] \(AgyLog.readyMarker)",
+      to: logPath
+    )
+    try appendUserInput("只读自测请忽略", pid: pid, to: logPath)
+    try FileManager.default.setAttributes([.modificationDate: procStart], ofItemAtPath: logPath)
+
+    var sendCalled = false
+    var pasteCalled = false
+    var titleApplied: String?
+
+    let env = AgyStartupDelivery.Environment(
+      now: { clock },
+      sleep: { dt in clock = clock.addingTimeInterval(dt) },
+      findAgyProcess: { _ in (pid: pid, startDate: procStart) },
+      isProcessAlive: { _ in true },
+      sendLine: { _, _, _ in sendCalled = true },
+      pasteText: { _, _, _ in pasteCalled = true },
+      pressEnter: { _, _ in XCTFail("致命错误时不得补按回车") },
+      pressEscape: { _, _ in XCTFail("致命错误时不得按 Esc") },
+      setSessionTitle: { _, title, _ in titleApplied = title },
+      agyLogDir: logDir
+    )
+
+    let outcome = AgyStartupDelivery.deliverOpeningTask(
+      paneId: "PANE-T241-INELIGIBLE",
+      memberId: "t241-repro",
+      sessionTitle: "t241-repro",
+      openingTask: "只读自测请忽略",
+      deadline: clock.addingTimeInterval(60),
+      config: .init(confirmTimeout: 8, enterRetryAfter: 2.5, pollInterval: 0.2),
+      env: env
+    )
+
+    let expectedError = "账号不可用：Your current account is not eligible for Antigravity, because it is not currently available in your location."
+    XCTAssertFalse(outcome.delivered)
+    XCTAssertEqual(outcome.fatalError, expectedError)
+    XCTAssertEqual(outcome.warning, expectedError)
+    XCTAssertFalse(sendCalled)
+    XCTAssertFalse(pasteCalled)
+    XCTAssertEqual(titleApplied, "t241-repro")
+    // 应立即中止，不消耗等待预算
+    XCTAssertEqual(clock.timeIntervalSince(procStart), 0, accuracy: 0.001)
+  }
+
+  func testAgyStartupDeliveryAbortsDuringConfirmLoopWhenFatalErrorAppearsAlongWithHandleUserInput() throws {
+    let logDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("agy-t241-confirm-fatal-\(UUID().uuidString)", isDirectory: true).path
+    defer { try? FileManager.default.removeItem(atPath: logDir) }
+
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    let procStart = clock
+    let pid: Int32 = 9242
+    let logPath = try writeAgyLog(dir: logDir, pid: pid, mtime: procStart, ready: true)
+    var sendCount = 0
+
+    let env = AgyStartupDelivery.Environment(
+      now: { clock },
+      sleep: { dt in clock = clock.addingTimeInterval(dt) },
+      findAgyProcess: { _ in (pid: pid, startDate: procStart) },
+      isProcessAlive: { _ in true },
+      sendLine: { _, text, _ in
+        sendCount += 1
+        // 投递后日志同时写入 HandleUserInput 与 Eligibility check failed
+        try self.appendUserInput(text, pid: pid, to: logPath)
+        try self.appendAgyLogLine(
+          "W1226 17:49:02.000 \(pid) server_oauth.go:265] Eligibility check failed: region blocked",
+          to: logPath
+        )
+      },
+      pressEnter: { _, _ in XCTFail("出现致命错误后不应补按回车") },
+      pressEscape: { _, _ in },
+      agyLogDir: logDir
+    )
+
+    let outcome = AgyStartupDelivery.deliverOpeningTask(
+      paneId: "PANE-T241-CONFIRM-FATAL",
+      openingTask: "开工任务",
+      deadline: clock.addingTimeInterval(30),
+      config: .init(confirmTimeout: 8, enterRetryAfter: 2.5, pollInterval: 0.2),
+      env: env
+    )
+
+    XCTAssertFalse(outcome.delivered)
+    XCTAssertEqual(outcome.fatalError, "账号资格校验失败：region blocked")
+    XCTAssertEqual(outcome.warning, "账号资格校验失败：region blocked")
+    XCTAssertEqual(sendCount, 1)
+    XCTAssertFalse(outcome.resent)
+  }
+
+  func testAgyApplyTitleAfterStartupDetectsFatalStartupError() throws {
+    let logDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("agy-t241-title-fatal-\(UUID().uuidString)", isDirectory: true).path
+    defer { try? FileManager.default.removeItem(atPath: logDir) }
+
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    let procStart = clock
+    let pid: Int32 = 9243
+    let logPath = try writeAgyLog(dir: logDir, pid: pid, mtime: procStart, ready: false)
+    var fatalWritten = false
+    var renamedTitle: String?
+
+    let env = AgyStartupDelivery.Environment(
+      now: { clock },
+      sleep: { dt in
+        clock = clock.addingTimeInterval(dt)
+        if !fatalWritten, clock.timeIntervalSince(procStart) >= 1.2 {
+          fatalWritten = true
+          try? self.appendAgyLogLine(
+            "W1226 17:48:56.000 \(pid) server_oauth.go:259] Account ineligible: region unavailable",
+            to: logPath
+          )
+        }
+      },
+      findAgyProcess: { _ in (pid: pid, startDate: procStart) },
+      isProcessAlive: { _ in true },
+      setSessionTitle: { _, title, _ in renamedTitle = title },
+      agyLogDir: logDir
+    )
+
+    let fatal = AgyStartupDelivery.applyTitleAfterStartup(
+      paneId: "PANE-T241-BLANK",
+      sessionTitle: "空白会话",
+      deadline: clock.addingTimeInterval(6),
+      config: .init(minTuiWarmup: 0.6, pollInterval: 0.2),
+      env: env
+    )
+
+    XCTAssertEqual(fatal, "账号不可用：region unavailable")
+    XCTAssertEqual(renamedTitle, "空白会话")
+    XCTAssertLessThan(clock.timeIntervalSince(procStart), 2.0)
+  }
 }
