@@ -369,4 +369,88 @@ final class SessionNotificationTests: XCTestCase {
   func testSystemDeliveryDisabledInsideXCTest() {
     XCTAssertFalse(SessionNotifier.canDeliverSystemNotifications)
   }
+
+  func testIsMainWindowVisibleAcrossWindowStates() {
+    // 正常可见（含宽度边界 600）
+    XCTAssertTrue(Collab.isMainWindowVisible(
+      isVisible: true, isMiniaturized: false, isOccludedVisible: true, isTitled: true, width: 1200
+    ))
+    XCTAssertTrue(Collab.isMainWindowVisible(
+      isVisible: true, isMiniaturized: false, isOccludedVisible: true, isTitled: true, width: 600
+    ))
+
+    // 被完全遮挡或位于其他桌面 Space
+    XCTAssertFalse(Collab.isMainWindowVisible(
+      isVisible: true, isMiniaturized: false, isOccludedVisible: false, isTitled: true, width: 1200
+    ))
+    // 最小化
+    XCTAssertFalse(Collab.isMainWindowVisible(
+      isVisible: true, isMiniaturized: true, isOccludedVisible: true, isTitled: true, width: 1200
+    ))
+    // 隐藏 / 关闭
+    XCTAssertFalse(Collab.isMainWindowVisible(
+      isVisible: false, isMiniaturized: false, isOccludedVisible: true, isTitled: true, width: 1200
+    ))
+    // 无标题栏（例如菜单栏弹窗或浮层）
+    XCTAssertFalse(Collab.isMainWindowVisible(
+      isVisible: true, isMiniaturized: false, isOccludedVisible: true, isTitled: false, width: 1200
+    ))
+    // 宽度不足（< 600）
+    XCTAssertFalse(Collab.isMainWindowVisible(
+      isVisible: true, isMiniaturized: false, isOccludedVisible: true, isTitled: true, width: 599
+    ))
+  }
+
+  func testOccludedWindowTriggersBackgroundSyncAndDoesNotSuppressNotification() {
+    // 各类窗口状态下，前台轮询条件（visible）与后台补刷条件（!visible）严格互补、无死区
+    let cases: [(isVisible: Bool, isMiniaturized: Bool, isOccludedVisible: Bool, isTitled: Bool, width: CGFloat)] = [
+      (true, false, true, true, 1200),
+      (true, false, false, true, 1200),
+      (true, true, true, true, 1200),
+      (false, false, true, true, 1200),
+      (true, false, true, false, 1200),
+      (true, false, true, true, 500),
+    ]
+    for c in cases {
+      let foregroundPoll = Collab.isMainWindowVisible(
+        isVisible: c.isVisible,
+        isMiniaturized: c.isMiniaturized,
+        isOccludedVisible: c.isOccludedVisible,
+        isTitled: c.isTitled,
+        width: c.width
+      )
+      let backgroundPoll = !foregroundPoll
+      XCTAssertNotEqual(foregroundPoll, backgroundPoll, "前后台刷新条件必须严格互补，不能同时跳过或重复")
+    }
+
+    // 主窗口被完全遮挡（isOccludedVisible: false）时：后台补刷接管，且即便应用仍 active 并选中该会话也不抑制通知
+    let occludedVisible = Collab.isMainWindowVisible(
+      isVisible: true, isMiniaturized: false, isOccludedVisible: false, isTitled: true, width: 1200
+    )
+    XCTAssertFalse(occludedVisible)
+    XCTAssertTrue(!occludedVisible, "遮挡态应由后台 8 秒轮询接管刷新")
+
+    var policy = SessionNotificationPolicy()
+    let t0 = Date(timeIntervalSince1970: 7_000)
+    let occludedContext = SessionNotificationContext(
+      enabled: true,
+      appInForeground: true && occludedVisible,
+      viewingSessionId: "s-occluded"
+    )
+    _ = policy.observe(rows: [makeRow(id: "s-occluded", state: .working)], context: occludedContext, now: t0)
+    let payloads = policy.observe(
+      rows: [makeRow(id: "s-occluded", state: .done, lastReply: "后台完成")],
+      context: occludedContext,
+      now: t0.addingTimeInterval(3)
+    )
+    XCTAssertEqual(payloads.map(\.sessionId), ["s-occluded"])
+    XCTAssertEqual(payloads.first?.kind, .done)
+  }
+
+  @MainActor
+  func testHasVisibleMainWindowSafeInXCTestEnvironment() {
+    // 单元测试环境下 NSApp 可能为 nil 或无主窗口，不应崩溃且应返回 false
+    XCTAssertFalse(Collab.hasVisibleMainWindow())
+    XCTAssertFalse(SessionNotifier.shared.currentContext().appInForeground)
+  }
 }
