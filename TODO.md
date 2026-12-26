@@ -6,3 +6,4 @@
 
 | 编号 | 内容 | 谁做 | 状态 |
 |---|---|---|---|
+| T233 | 海印 App 新建/卡片/收件/恢复 agy 会话默认加 `--dangerously-skip-permissions`（避免 auto 模式强开沙箱先出错一次，`docs/tasks/T233.md`） | agy | 进行中 |
