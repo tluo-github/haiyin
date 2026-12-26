@@ -1,47 +1,100 @@
 import HaiyinCore
 import SwiftUI
 
-/// 海印 主窗口骨架：
-/// 顶部 38pt 极简无缝标题栏（承接 macOS 交通灯 + 当前视图标题/快捷操作）
-/// 左侧 54pt 极窄图标轨（会话 / 全景 / 技能 / 工作区 ── 账号 / 设置 / 主题）
-/// 右侧宽敞一体化内容区（彻底消除 v1 两排导航撞车与重复「任务」页）
+/// 主窗口骨架纯布局策略（零 GUI 依赖，便于单测）
+enum AppShellLayoutPolicy {
+  /// 单左栏主导航项：知识工作极简模式仅显「技能与卡片 / 工作区」；软件工程模式多「全景」
+  static func primaryNavItems(multiAgentCollab: Bool) -> [Pane] {
+    multiAgentCollab ? [.assistant, .desk, .projects] : [.desk, .projects]
+  }
+
+  /// 按当前布局模式归一化主画布激活页：
+  /// - 知识工作模式下不展示「全景」，自动退回 `.collab`
+  /// - 旧独立页 `.accounts` / `.settings` 已统一收归居中设置浮窗，归一化回 `.collab`
+  static func resolvedPane(current: Pane, multiAgentCollab: Bool) -> Pane {
+    switch current {
+    case .accounts, .settings:
+      return .collab
+    case .assistant:
+      return multiAgentCollab ? .assistant : .collab
+    case .collab, .desk, .projects:
+      return current
+    }
+  }
+}
+
+/// 海印主窗口骨架（Antigravity 风格）：
+/// 单根 256pt 可折叠浅灰/深炭左栏（承接交通灯、+ 新建对话、双模式导航与会话列表、设置与主题）
+/// + 右侧悬浮大圆角纯白/深灰主画布 + 顶层居中圆角设置浮窗
 struct MainView: View {
   @Environment(Haiyin.self) private var desk
   @Environment(\.openWindow) private var openWindow
+  @AppStorage(Theme.key) private var rawTheme = Theme.light.rawValue
   @State private var collab = Collab.shared
   @State private var configStore = ConfigStore.shared
+  @State private var permissions = PermissionModel.shared
   @State private var windowHeight: CGFloat = 800
+  @State private var sidebarVisible = true
+  @State private var hoveredNav: Pane?
+  @State private var hoverCollapse = false
+  @State private var hoverNewChat = false
+  @State private var hoverSettings = false
+  @State private var hoverMode = false
+  @State private var hoverTheme = false
+
+  private var multiCollab: Bool { configStore.config.multiAgentCollab }
+
+  private var currentTheme: Theme {
+    Theme(rawValue: rawTheme) ?? .light
+  }
+
+  private var resolvedPane: Pane {
+    AppShellLayoutPolicy.resolvedPane(current: desk.pane, multiAgentCollab: multiCollab)
+  }
+
+  private var isNewChatHighlighted: Bool {
+    resolvedPane == .collab && (desk.showingNewChat || (desk.chatThread == nil && !desk.showingAsks && collab.row == nil))
+  }
 
   var body: some View {
     @Bindable var desk = desk
 
-    VStack(spacing: 0) {
-      topChromeBar
-        .zIndex(60)
-      Rectangle().fill(DS.divider).frame(height: 1)
+    HStack(spacing: 0) {
+      if sidebarVisible {
+        singleSidebar
+          .frame(width: 256)
+          .transition(.move(edge: .leading).combined(with: .opacity))
+      }
 
-      HStack(spacing: 0) {
-        IconRail(
-          selection: $desk.pane,
-          activeTaskCount: desk.activeCount,
-          workingAgentCount: collab.rows.filter { $0.state == .working }.count,
-          waitingAgentCount: collab.rows.filter { $0.state == .waiting }.count,
-          errorAgentCount: collab.rows.filter { $0.state == .error }.count,
-          chatUnread: ChatThreadsModel.shared.unread
-            .filter { $0.key != desk.chatThread || desk.pane != .collab }.values.reduce(0, +)
-        )
-        .zIndex(50)
-
-        Rectangle().fill(DS.divider).frame(width: 1)
-
-        contentArea
+      VStack(spacing: 0) {
+        if !sidebarVisible {
+          collapsedTopStrip
+        }
+        mainCanvas
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .padding(.top, sidebarVisible ? 10 : 0)
+          .padding(.bottom, 10)
+          .padding(.trailing, 10)
+          .padding(.leading, sidebarVisible ? 0 : 10)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(DS.windowChrome)
+    .ignoresSafeArea(.container, edges: .top)
+    .overlay {
+      if desk.showSettingsModal {
+        SettingsModalOverlay(initialTab: desk.settingsTab) {
+          desk.closeSettingsModal()
+        }
+        .transition(.opacity)
+        .zIndex(100)
       }
     }
+    .animation(.easeOut(duration: 0.16), value: desk.showSettingsModal)
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
+    .modifier(CollabSessionLifecycleModifier())
     .environment(collab)
-    .ignoresSafeArea(.container, edges: .top)
-    .background(DS.canvas)
     .sheet(item: $desk.request) { r in RunSheet(request: r) }
     .sheet(item: $desk.newSessionTarget) { ws in
       NewSessionSheet(
@@ -60,10 +113,14 @@ struct MainView: View {
     }
     .task { await collab.loop() }
     .task { await previewControlLoop() }
-    // 群聊列表常驻读盘（1 秒看一次目录签名，没变化不解析），会话左栏和图标未读角标都靠它
+    // 群聊列表常驻读盘（1 秒看一次目录签名，没变化不解析），左栏与未读角标都靠它
     .task { await ChatThreadsModel.shared.pollLoop() }
     .onChange(of: configStore.config.multiAgentCollab) { _, enabled in
-      if !enabled { desk.collapseAllBoards() }
+      if !enabled {
+        desk.collapseAllBoards()
+        let next = AppShellLayoutPolicy.resolvedPane(current: desk.pane, multiAgentCollab: false)
+        if desk.pane != next { desk.pane = next }
+      }
     }
     .onAppear {
       desk.openMain = { openWindow(id: "main") }
@@ -71,151 +128,427 @@ struct MainView: View {
     }
   }
 
-  // MARK: - 顶部 38pt 极简无缝顶条（对齐现代桌面工作台审美）
+  // MARK: - 单左栏（256pt 可折叠）
 
-  private var topChromeBar: some View {
-    @Bindable var desk = desk
+  private var singleSidebar: some View {
+    VStack(spacing: 0) {
+      // 顶部 40pt 交通灯安全区 + 收起侧栏按钮
+      HStack(spacing: 0) {
+        Color.clear.frame(width: 74, height: 1)
+        Spacer(minLength: 4)
+        Button {
+          withAnimation(.easeInOut(duration: 0.18)) { sidebarVisible = false }
+        } label: {
+          Image(systemName: "sidebar.left")
+            .font(.system(size: 13.5, weight: .medium))
+            .foregroundStyle(hoverCollapse ? .primary : .secondary)
+            .frame(width: 28, height: 26)
+            .background(
+              RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(hoverCollapse ? DS.hoverFill : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoverCollapse = $0 }
+        .instantTooltip("收起侧栏", placement: .bottomTrailing)
+      }
+      .padding(.trailing, 10)
+      .frame(height: 40)
 
-    return HStack(spacing: 12) {
-      // 左侧为红黄绿交通灯留白
-      Color.clear.frame(width: 72, height: 1)
+      // 醒目白底圆角「+ 新建对话」主按钮
+      newChatButton
+        .padding(.horizontal, 12)
+        .padding(.top, 2)
+        .padding(.bottom, 10)
 
-      // 当前页标题 / 轻量内嵌分段
-      switch desk.pane {
-      case .collab:
-        HStack(spacing: 7) {
-          Text("会话")
-            .font(.system(size: 13, weight: .semibold))
-          if desk.showingAsks {
-            Text("· 等你拍板").foregroundStyle(.secondary)
-          } else if let tid = desk.chatThread,
-             let t = ChatThreadsModel.shared.threads.first(where: { $0.id == tid }) {
-            Text("·")
-              .foregroundStyle(.tertiary)
-            let label: String = {
-              if t.isGlobal { return ChatStore.globalRoomTitle }
-              if t.isWechatflow { return "微信流" }
-              let name = t.project.map(ProjectLabel.text) ?? t.title
-              return "\(name)（归档）"
-            }()
-            Text(label)
-              .font(.system(size: 12.5))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-          }
-        }
-      case .desk:
-        HStack(spacing: 8) {
-          Picker("", selection: $desk.workbenchTab) {
-            Text("技能").tag(WorkbenchSubTab.actions)
-            Text(desk.activeCount > 0 ? "运行队列 (\(desk.activeCount))" : "运行队列")
-              .tag(WorkbenchSubTab.queue)
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .controlSize(.small)
-          .frame(width: 180)
-        }
-      case .projects:
-        HStack(spacing: 7) {
-          Text("工作区")
-            .font(.system(size: 13, weight: .semibold))
-          Text("\(desk.projects.count) 个文件夹")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-      case .accounts:
-        Text("账号与模型源")
-          .font(.system(size: 13, weight: .semibold))
-      case .settings:
-        Text("设置")
-          .font(.system(size: 13, weight: .semibold))
-      case .assistant:
-        HStack(spacing: 7) {
-          Text("全景")
-            .font(.system(size: 13, weight: .semibold))
-          Text("任务、成果、完成时间线、协作时间线、脑图与消息队列")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+      // 主导航项（知识工作：技能与卡片 / 工作区；软件工程：全景 / 技能与卡片 / 工作区）
+      VStack(spacing: 2) {
+        ForEach(AppShellLayoutPolicy.primaryNavItems(multiAgentCollab: multiCollab)) { item in
+          primaryNavRow(item)
         }
       }
+      .padding(.horizontal, 8)
+      .padding(.bottom, 8)
+
+      Rectangle()
+        .fill(DS.divider)
+        .frame(height: 1)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+
+      // 中间弹性会话列表区（按知识工作 / 软件工程双模式切换）
+      CollabSessionSidebar()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+      // 底部固定栏：设置 + 布局模式胶囊 + 主题切换
+      sidebarFooter
+    }
+    .frame(maxHeight: .infinity)
+    .background(DS.windowChrome)
+  }
+
+  private var newChatButton: some View {
+    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    return Button {
+      openNewChatFromSidebar()
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: "plus")
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(isNewChatHighlighted ? Color.accentColor : .primary)
+        Text("新建对话")
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(.primary)
+        Spacer(minLength: 4)
+        Text("⌘N")
+          .font(.system(size: 10.5, weight: .medium))
+          .foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 36)
+      .frame(maxWidth: .infinity)
+      .background(shape.fill(DS.surface))
+      .overlay(
+        shape.strokeBorder(
+          isNewChatHighlighted
+            ? Color.accentColor.opacity(0.45)
+            : (hoverNewChat ? DS.borderStrong : DS.border),
+          lineWidth: isNewChatHighlighted ? 1.2 : 1
+        )
+      )
+      .shadow(color: DS.shadow, radius: 4, y: 1)
+      .contentShape(shape)
+    }
+    .buttonStyle(.plain)
+    .onHover { hoverNewChat = $0 }
+    .help("新建对话（⌘N）")
+  }
+
+  private func primaryNavTitle(for pane: Pane) -> String {
+    switch pane {
+    case .assistant: "全景"
+    case .desk: "技能与卡片"
+    case .projects: "工作区"
+    default: pane.title
+    }
+  }
+
+  private func primaryNavRow(_ item: Pane) -> some View {
+    let active = resolvedPane == item
+    let hovered = hoveredNav == item
+    return Button {
+      withAnimation(.easeInOut(duration: 0.14)) {
+        desk.pane = item
+      }
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: item.icon)
+          .font(.system(size: 13.5, weight: active ? .semibold : .regular))
+          .foregroundStyle(active ? .primary : .secondary)
+          .frame(width: 18)
+
+        Text(primaryNavTitle(for: item))
+          .font(.system(size: 13, weight: active ? .semibold : .regular))
+          .foregroundStyle(active ? .primary : (hovered ? .primary : .secondary))
+          .lineLimit(1)
+
+        Spacer(minLength: 4)
+
+        if item == .desk && desk.activeCount > 0 {
+          Text("\(desk.activeCount)")
+            .font(.system(size: 10, weight: .bold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(Color.accentColor))
+        } else if item == .projects && !desk.projects.isEmpty {
+          Text("\(desk.projects.count)")
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.tertiary)
+        }
+      }
+      .padding(.horizontal, 10)
+      .frame(height: 31)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(active ? DS.selectedFill : (hovered ? DS.hoverFill : Color.clear))
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { isOn in hoveredNav = isOn ? item : (hoveredNav == item ? nil : hoveredNav) }
+  }
+
+  private var sidebarFooter: some View {
+    let mode = InterfaceLayoutMode(multiAgentCollab: multiCollab)
+    return VStack(spacing: 0) {
+      Rectangle()
+        .fill(DS.divider)
+        .frame(height: 1)
+
+      HStack(spacing: 6) {
+        // 左下「⚙ 设置」按钮（权限需关注时亮小红点）
+        Button {
+          desk.openSettingsTab(.general)
+        } label: {
+          HStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+              Image(systemName: "gearshape")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(hoverSettings ? .primary : .secondary)
+              if permissions.needsAttention {
+                Circle()
+                  .fill(Color.red)
+                  .frame(width: 6, height: 6)
+                  .offset(x: 2, y: -2)
+              }
+            }
+            Text("设置")
+              .font(.system(size: 12.5, weight: .medium))
+              .foregroundStyle(hoverSettings ? .primary : .secondary)
+          }
+          .padding(.horizontal, 8)
+          .frame(height: 28)
+          .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .fill(hoverSettings ? DS.hoverFill : Color.clear)
+          )
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoverSettings = $0 }
+        .help("打开设置（⌘,）")
+
+        Spacer(minLength: 4)
+
+        // 当前布局模式轻胶囊（点击打开设置浮窗快速切换）
+        Button {
+          desk.openSettingsTab(.general)
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: mode.icon)
+              .font(.system(size: 10, weight: .medium))
+            Text(mode.title)
+              .font(.system(size: 11, weight: .medium))
+              .lineLimit(1)
+          }
+          .foregroundStyle(hoverMode ? .primary : .secondary)
+          .padding(.horizontal, 8)
+          .frame(height: 24)
+          .background(
+            Capsule()
+              .fill(hoverMode ? DS.selectedFill : DS.subtleFill)
+          )
+          .overlay(
+            Capsule()
+              .strokeBorder(DS.border, lineWidth: 0.75)
+          )
+          .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoverMode = $0 }
+        .help("当前界面模式：\(mode.title)（点击在设置中切换）")
+
+        // 主题切换小图标按钮
+        Button {
+          let next: Theme = currentTheme == .light ? .dark : .light
+          rawTheme = next.rawValue
+          Theme.apply(next)
+        } label: {
+          Image(systemName: currentTheme == .light ? "moon" : "sun.max")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(hoverTheme ? .primary : .secondary)
+            .frame(width: 26, height: 26)
+            .background(
+              RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(hoverTheme ? DS.hoverFill : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoverTheme = $0 }
+        .help(currentTheme == .light ? "切换到暗夜模式" : "切换到浅色模式")
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+    }
+    .background(DS.windowChrome)
+  }
+
+  /// 左栏收起时的顶部轻量外圈行：安全避开交通灯并提供「展开侧栏」与「新建对话」入口
+  private var collapsedTopStrip: some View {
+    HStack(spacing: 6) {
+      Color.clear.frame(width: 74, height: 1)
+
+      Button {
+        withAnimation(.easeInOut(duration: 0.18)) { sidebarVisible = true }
+      } label: {
+        Image(systemName: "sidebar.left")
+          .font(.system(size: 13.5, weight: .medium))
+          .foregroundStyle(.secondary)
+          .frame(width: 28, height: 26)
+          .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.subtleFill))
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help("展开侧栏")
+
+      Button {
+        openNewChatFromSidebar()
+      } label: {
+        Image(systemName: "square.and.pencil")
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(.secondary)
+          .frame(width: 28, height: 26)
+          .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.subtleFill))
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help("新建对话（⌘N）")
+
+      Spacer()
+    }
+    .padding(.trailing, 12)
+    .frame(height: 38)
+  }
+
+  // MARK: - 右侧悬浮大圆角主画布
+
+  private var mainCanvas: some View {
+    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    return Group {
+      switch resolvedPane {
+      case .collab:
+        CollabDetailCanvas()
+
+      case .desk:
+        VStack(spacing: 0) {
+          deskCanvasHeader
+          Rectangle().fill(DS.divider).frame(height: 1)
+          switch desk.workbenchTab {
+          case .actions: WorkbenchView()
+          case .queue: TasksView()
+          }
+        }
+
+      case .projects:
+        VStack(spacing: 0) {
+          projectsCanvasHeader
+          Rectangle().fill(DS.divider).frame(height: 1)
+          WorkspacesView()
+        }
+
+      case .assistant:
+        VStack(spacing: 0) {
+          assistantCanvasHeader
+          Rectangle().fill(DS.divider).frame(height: 1)
+          AssistantView()
+        }
+
+      case .accounts, .settings:
+        CollabDetailCanvas()
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(DS.readingPane)
+    .clipShape(shape)
+    .overlay(shape.strokeBorder(DS.border, lineWidth: 1))
+    .shadow(color: DS.shadow, radius: 10, y: 2)
+  }
+
+  private var deskCanvasHeader: some View {
+    @Bindable var desk = desk
+    return HStack(spacing: 10) {
+      Picker("", selection: $desk.workbenchTab) {
+        Text("技能与卡片").tag(WorkbenchSubTab.actions)
+        Text(desk.activeCount > 0 ? "运行队列 (\(desk.activeCount))" : "运行队列")
+          .tag(WorkbenchSubTab.queue)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .controlSize(.small)
+      .frame(width: 204)
 
       Spacer()
 
-      // 右侧极简上下文小图标按钮
       HStack(spacing: 4) {
-        switch desk.pane {
-        case .collab:
-          if collab.refreshing {
-            ProgressView().controlSize(.mini).scaleEffect(0.8).padding(.trailing, 2)
+        if desk.workbenchTab == .actions {
+          canvasIconButton(symbol: "arrow.clockwise", help: "重新载入技能与配置（⇧⌘R）") {
+            desk.reload()
           }
-          Button {
-            openDefaultNewSession()
-          } label: {
-            Label("新会话", systemImage: "square.and.pencil")
-              .font(.caption.weight(.medium))
+          canvasIconButton(symbol: "puzzlepiece.extension", help: "管理技能与卡片分组") {
+            desk.openSettingsTab(.packs)
           }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
-
-        case .desk:
-          if desk.workbenchTab == .actions {
-            chromeIconButton(symbol: "arrow.clockwise", help: "重新载入技能与配置（⇧⌘R）") {
-              desk.reload()
-            }
-            chromeIconButton(symbol: "puzzlepiece.extension", help: "管理技能") {
-              desk.openSettingsTab(.packs)
-            }
-            chromeIconButton(symbol: "folder", help: "打开 \(Paths.pretty(ConfigStore.cardsDir)) 目录") {
-              Terminal.open(Paths.packsDir)
-            }
-          } else {
-            Button("清除已结束") { desk.clearFinished() }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-              .disabled(!desk.tasks.contains { !$0.status.isActive })
+          canvasIconButton(symbol: "folder", help: "打开 \(Paths.pretty(ConfigStore.cardsDir)) 目录") {
+            Terminal.open(Paths.packsDir)
           }
-
-        case .projects:
-          Button {
-            addWorkspaceFolder()
-          } label: {
-            Label("添加文件夹", systemImage: "folder.badge.plus")
-              .font(.caption.weight(.medium))
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
-          chromeIconButton(symbol: "slider.horizontal.3", help: "管理工作区") {
-            desk.openSettingsTab(.workspaces)
-          }
-
-        case .accounts, .settings:
-          chromeIconButton(symbol: "folder", help: "打开 ~/.haiyin 数据目录") {
-            Terminal.open(AgentPaths.base)
-          }
-        case .assistant:
-          if collab.refreshing {
-            ProgressView().controlSize(.mini).scaleEffect(0.8).padding(.trailing, 2)
-          }
-          chromeIconButton(symbol: "arrow.clockwise", help: "立即刷新全景数据") {
-            NotificationCenter.default.post(name: .panoramaReload, object: nil)
-            Task { await collab.refresh() }
-          }
-          chromeIconButton(symbol: "folder", help: "打开 ~/.haiyin 数据目录") {
-            try? HaiyinPaths.ensureDir(HaiyinPaths.documentsDir)
-            Terminal.open(HaiyinPaths.documentsDir)
-          }
+        } else {
+          Button("清除已结束") { desk.clearFinished() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!desk.tasks.contains { !$0.status.isActive })
         }
       }
-      .padding(.trailing, 12)
     }
-    .frame(height: 38)
-    .frame(maxWidth: .infinity)
-    .background(DS.listBg)
+    .padding(.horizontal, 16)
+    .frame(height: 44)
+    .background(DS.readingPane)
   }
 
-  private func chromeIconButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
+  private var projectsCanvasHeader: some View {
+    HStack(spacing: 8) {
+      Text("工作区")
+        .font(.system(size: 13.5, weight: .semibold))
+      Text("\(desk.projects.count) 个文件夹")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      Spacer()
+      Button {
+        addWorkspaceFolder()
+      } label: {
+        Label("添加文件夹", systemImage: "folder.badge.plus")
+          .font(.caption.weight(.medium))
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      canvasIconButton(symbol: "slider.horizontal.3", help: "管理工作区") {
+        desk.openSettingsTab(.workspaces)
+      }
+    }
+    .padding(.horizontal, 16)
+    .frame(height: 44)
+    .background(DS.readingPane)
+  }
+
+  private var assistantCanvasHeader: some View {
+    HStack(spacing: 8) {
+      Text("全景")
+        .font(.system(size: 13.5, weight: .semibold))
+      Text("任务、成果、完成时间线、协作时间线、脑图与消息队列")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+      Spacer()
+      if collab.refreshing {
+        ProgressView().controlSize(.mini).scaleEffect(0.8).padding(.trailing, 2)
+      }
+      canvasIconButton(symbol: "arrow.clockwise", help: "立即刷新全景数据") {
+        NotificationCenter.default.post(name: .panoramaReload, object: nil)
+        Task { await collab.refresh() }
+      }
+      canvasIconButton(symbol: "folder", help: "打开海印数据目录") {
+        try? HaiyinPaths.ensureDir(HaiyinPaths.documentsDir)
+        Terminal.open(HaiyinPaths.documentsDir)
+      }
+    }
+    .padding(.horizontal, 16)
+    .frame(height: 44)
+    .background(DS.readingPane)
+  }
+
+  private func canvasIconButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Image(systemName: symbol)
         .font(.system(size: 12.5, weight: .medium))
@@ -227,28 +560,14 @@ struct MainView: View {
     .instantTooltip(help, placement: .bottomTrailing)
   }
 
-  // MARK: - 右侧主内容区
+  // MARK: - 快捷动作
 
-  @ViewBuilder
-  private var contentArea: some View {
-    switch desk.pane {
-    case .collab:
-      CollabLiveView()
-    case .desk:
-      switch desk.workbenchTab {
-      case .actions: WorkbenchView()
-      case .queue: TasksView()
-      }
-    case .projects:
-      WorkspacesView()
-    case .accounts:
-      AccountsSettingsPane()
-        .background(DS.canvas)
-    case .settings:
-      SettingsView(embedded: true)
-    case .assistant:
-      AssistantView()
-    }
+  private func openNewChatFromSidebar() {
+    let p = collab.focusedProject ?? collab.projects.first
+    let dir = p.map { collab.projectDirectory(for: $0) }
+      ?? configStore.config.workspaces.first?.fullPath
+      ?? Paths.home
+    desk.openNewChatCanvas(project: p, path: dir)
   }
 
   private func openDefaultNewSession() {
@@ -284,20 +603,25 @@ struct MainView: View {
       switch pName {
       case "workspaces", "projects": desk.pane = .projects
       case "tasks", "queue": desk.pane = .desk; desk.workbenchTab = .queue
-      case "chat": desk.pane = .collab; desk.chatThread = ChatThreadsModel.shared.threads.first?.id
+      case "chat":
+        desk.pane = .collab
+        desk.showingNewChat = false
+        desk.chatThread = ChatThreadsModel.shared.threads.first?.id
       case "board":
         desk.pane = .assistant
         UserDefaults.standard.set(AssistantTab.mindmap.rawValue, forKey: AssistantTab.storageKey)
       case "mq":
         desk.pane = .assistant
         UserDefaults.standard.set(AssistantTab.mq.rawValue, forKey: AssistantTab.storageKey)
-      case "accounts": desk.pane = .accounts
-      case "settings": desk.pane = .settings
+      case "accounts": desk.openSettingsTab(.accounts)
+      case "settings": desk.openSettingsTab(.general)
       case "desk", "workbench": desk.pane = .desk; desk.workbenchTab = .actions
       case "collab", "sessions": desk.pane = .collab
       case "assistant", "panorama": desk.pane = .assistant
       default:
-        if let p = Pane(rawValue: pName) { desk.pane = p }
+        if let p = Pane(rawValue: pName) {
+          desk.pane = AppShellLayoutPolicy.resolvedPane(current: p, multiAgentCollab: multiCollab)
+        }
       }
     }
     if let tName = UserDefaults.standard.string(forKey: "openCollabTab") {
@@ -317,7 +641,7 @@ struct MainView: View {
          let tab = SettingsSection(rawValue: tabRaw) {
         desk.openSettingsTab(tab)
       } else {
-        desk.pane = .settings
+        desk.openSettingsTab(.general)
       }
     }
     if UserDefaults.standard.bool(forKey: "openQuickLaunch") {
@@ -333,7 +657,8 @@ struct MainView: View {
   }
 
   /// 隔离截图自测专用：仅在环境变量 HAIYIN_PREVIEW_CMD_FILE 存在时生效（平时零开销）。
-  /// 允许在单个隔离测试窗口内无鼠标键盘模拟地切换页面与浅色/暗夜主题（格式如 "collab:light" / "chat:dark"）。
+  /// 支持：`layout=knowledge|engineering`（仅内存态）、`newchat|newchat=off`、`settings-modal|settings-modal=off`、
+  /// `tab=<general|permissions|...>`、`wallpaper=off|on`（仅内存态，不写 UserDefaults）。
   private func previewControlLoop() async {
     guard let cmdFile = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_CMD_FILE"], !cmdFile.isEmpty else {
       return
@@ -349,42 +674,58 @@ struct MainView: View {
         win.title = "海印预览"
       }
       let parts = cmd.split(separator: ":").map(String.init)
+      let extraOpts = parts.count >= 3 ? Array(parts.dropFirst(2)) : []
+      let explicitlyRequestsSettingsModal = extraOpts.contains("settings-modal") || extraOpts.contains("settings-modal=on")
+      let explicitlyClosesSettingsModal = extraOpts.contains("settings-modal=off")
+
       if let paneName = parts.first {
         switch paneName {
-        case "collab", "sessions": desk.pane = .collab
+        case "collab", "sessions":
+          desk.pane = .collab
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
         case "asks":
           desk.pane = .collab
+          desk.showingNewChat = false
           desk.chatThread = nil
           desk.showingAsks = true
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
         case "chat":
-          // 原「AI 讨论」并进会话页：g-sel-<群名> 选中那个群（等群列表读出来再选；不写默认选全局 AI 群）
           desk.pane = .collab
+          desk.showingNewChat = false
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
           if let sel = parts.first(where: { $0.hasPrefix("g-sel-") }) {
             desk.pendingChatJump = Haiyin.ChatJumpRequest(project: String(sel.dropFirst(6)), messageID: nil)
           } else {
             desk.pendingChatJump = Haiyin.ChatJumpRequest(project: ChatStore.globalRoomName, messageID: nil)
           }
-        case "accounts": desk.pane = .accounts
+        case "accounts":
+          desk.settingsTab = .accounts
+          desk.showSettingsModal = !explicitlyClosesSettingsModal
         case "permissions":
           desk.settingsTab = .permissions
-          desk.pane = .settings
+          desk.showSettingsModal = !explicitlyClosesSettingsModal
         case "settings", "general":
           desk.settingsTab = .general
-          desk.pane = .settings
+          desk.showSettingsModal = !explicitlyClosesSettingsModal
         case "desk", "skills", "workbench":
           desk.pane = .desk
           desk.workbenchTab = .actions
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
           desk.reload()
         case "board":
           desk.pane = .assistant
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
           UserDefaults.standard.set(AssistantTab.mindmap.rawValue, forKey: AssistantTab.storageKey)
         case "mq":
           desk.pane = .assistant
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
           UserDefaults.standard.set(AssistantTab.mq.rawValue, forKey: AssistantTab.storageKey)
         case "assistant", "panorama":
           desk.pane = .assistant
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
         case "workspaces", "projects":
           desk.pane = .projects
+          if !explicitlyRequestsSettingsModal { desk.showSettingsModal = false }
         case "about":
           AboutPanel.show()
         default: break
@@ -394,86 +735,123 @@ struct MainView: View {
         UserDefaults.standard.set(t.rawValue, forKey: Theme.key)
         Theme.apply(t)
       }
-      if parts.count >= 3 {
-        for opt in parts.dropFirst(2) {
-          if opt == "inspector=off" {
-            UserDefaults.standard.set(false, forKey: "sessionInspectorVisible")
-            UserDefaults.standard.set(false, forKey: "chatInspectorVisible")
-            UserDefaults.standard.set(false, forKey: "boardInspectorVisible")
-          } else if opt == "inspector=on" {
+      for opt in extraOpts {
+        if opt == "layout=knowledge" {
+          // 仅修改内存态与预览覆盖，绝不落盘到 ~/.haiyin/config.json
+          configStore.previewMultiAgentCollabOverride = false
+          configStore.config.multiAgentCollab = false
+          if desk.pane == .assistant { desk.pane = .collab }
+        } else if opt == "layout=engineering" {
+          // 仅修改内存态与预览覆盖，绝不落盘到 ~/.haiyin/config.json
+          configStore.previewMultiAgentCollabOverride = true
+          configStore.config.multiAgentCollab = true
+        } else if opt == "newchat" || opt == "newchat=on" {
+          desk.pane = .collab
+          desk.showingNewChat = true
+          desk.showingAsks = false
+          desk.chatThread = nil
+        } else if opt == "newchat=off" {
+          desk.showingNewChat = false
+        } else if opt == "settings-modal" || opt == "settings-modal=on" {
+          desk.showSettingsModal = true
+        } else if opt == "settings-modal=off" {
+          desk.showSettingsModal = false
+        } else if opt == "wallpaper=off" {
+          // 仅内存屏蔽背景图，绝不改动 UserDefaults 中的 wallpaperPath
+          PreviewWallpaperOverride.shared.disabled = true
+        } else if opt == "wallpaper=on" {
+          PreviewWallpaperOverride.shared.disabled = false
+        } else if opt == "sidebar=off" {
+          sidebarVisible = false
+        } else if opt == "sidebar=on" {
+          sidebarVisible = true
+        } else if opt == "inspector=off" {
+          UserDefaults.standard.set(false, forKey: "sessionInspectorVisible")
+          UserDefaults.standard.set(false, forKey: "chatInspectorVisible")
+          UserDefaults.standard.set(false, forKey: "boardInspectorVisible")
+        } else if opt == "inspector=on" {
+          UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
+          UserDefaults.standard.set(true, forKey: "chatInspectorVisible")
+        } else if opt.hasPrefix("pick=") {
+          UserDefaults.standard.set(String(opt.dropFirst(5)), forKey: "boardPick")
+          UserDefaults.standard.set(true, forKey: "boardInspectorVisible")
+        } else if opt.hasPrefix("compose=") {
+          PreviewCompose.text = String(opt.dropFirst(8))
+          NotificationCenter.default.post(name: PreviewCompose.notification, object: nil)
+        } else if opt.hasPrefix("select=") {
+          let id = String(opt.dropFirst(7))
+          desk.pane = .collab
+          desk.showingNewChat = false
+          desk.chatThread = nil
+          desk.showingAsks = false
+          if id == "first" {
+            let pick = collab.sortedRows.first(where: { $0.state != .missing }) ?? collab.sortedRows.first
+            if let pick { collab.selected = pick.id }
+          } else {
+            collab.selected = id
+          }
+          collab.sessionMemberCard = false
+          UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
+        } else if opt.hasPrefix("s-card=") {
+          let id = String(opt.dropFirst(7))
+          if id == "off" {
+            collab.sessionMemberCard = false
+          } else {
+            desk.showingNewChat = false
+            collab.selected = id
+            collab.sessionMemberCard = true
             UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
-            UserDefaults.standard.set(true, forKey: "chatInspectorVisible")
-          } else if opt.hasPrefix("pick=") {
-            // 看板作战地图：直接打开某个成员（pick=member:<id>）或任务（pick=task:<编号>）的信息卡
-            UserDefaults.standard.set(String(opt.dropFirst(5)), forKey: "boardPick")
-            UserDefaults.standard.set(true, forKey: "boardInspectorVisible")
-          } else if opt.hasPrefix("compose=") {
-            // 会话页底栏输入框预填文字（只在内存里，截图用）
-            PreviewCompose.text = String(opt.dropFirst(8))
-            NotificationCenter.default.post(name: PreviewCompose.notification, object: nil)
-          } else if opt.hasPrefix("select=") {
-            // 会话页：直接选中指定成员（确保展示该成员的会话概览）
-            let id = String(opt.dropFirst(7))
+          }
+        } else if opt.hasPrefix("disabled=") {
+          let ids = opt.dropFirst(9).split(separator: ",").map(String.init)
+          ConfigStore.shared.config.disabledTools = ids.sorted()
+        } else if opt == "about=on" {
+          AboutPanel.show()
+        } else if opt == "update=check" {
+          Task { await AppUpdater.shared.check() }
+        } else if opt.hasPrefix("wp=") {
+          let v = String(opt.dropFirst(3))
+          UserDefaults.standard.set(v == "off" ? "" : v, forKey: Wallpaper.pathKey)
+        } else if opt.hasPrefix("strength="), let v = Double(opt.dropFirst(9)) {
+          UserDefaults.standard.set(v, forKey: Wallpaper.strengthKey)
+        } else if opt.hasPrefix("q=") {
+          UserDefaults.standard.set(String(opt.dropFirst(2)), forKey: "boardPreviewQuery")
+        } else if opt == "done=open" || opt == "done=closed" {
+          UserDefaults.standard.set(opt == "done=open", forKey: "boardPreviewDone")
+        } else if opt == "demo=error" {
+          collab.previewDemoError = true
+          collab.rebuildVisibleRows()
+          if let errRow = collab.rows.first(where: { $0.state == .error }) {
+            desk.showingNewChat = false
+            collab.selected = errRow.id
+          }
+        } else if opt == "demo=unhooked" {
+          collab.previewDemoUnhooked = true
+          collab.rebuildVisibleRows()
+          if let row = collab.rows.first(where: { $0.unrecognized }) {
+            desk.showingNewChat = false
+            collab.selected = row.id
+          }
+        } else if opt == "demo=question" {
+          if let qFile = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_QUESTION_FILE"], !qFile.isEmpty {
+            desk.showingNewChat = false
             desk.chatThread = nil
             desk.showingAsks = false
-            collab.selected = id
-            collab.sessionMemberCard = false
-            UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
-          } else if opt.hasPrefix("s-card=") {
-            // 会话页：选中某个成员并把右栏换成它的信息卡（s-card=<成员ID>），s-card=off 回到会话概览
-            let id = String(opt.dropFirst(7))
-            if id == "off" {
-              collab.sessionMemberCard = false
-            } else {
-              collab.selected = id
-              collab.sessionMemberCard = true
-              UserDefaults.standard.set(true, forKey: "sessionInspectorVisible")
-            }
-          } else if opt.hasPrefix("disabled=") {
-            // 截图预览：只在内存里停用工具（disabled=codex,agy；disabled= 清空），不写 config.json
-            let ids = opt.dropFirst(9).split(separator: ",").map(String.init)
-            ConfigStore.shared.config.disabledTools = ids.sorted()
-          } else if opt == "about=on" {
-            AboutPanel.show()
-          } else if opt == "update=check" {
-            Task { await AppUpdater.shared.check() }
-          } else if opt.hasPrefix("wp=") {
-            // T159 背景图候选：wp=<图片路径>（wp=off 移除）、strength=<0.2…1>
-            let v = String(opt.dropFirst(3))
-            UserDefaults.standard.set(v == "off" ? "" : v, forKey: Wallpaper.pathKey)
-          } else if opt.hasPrefix("strength="), let v = Double(opt.dropFirst(9)) {
-            UserDefaults.standard.set(v, forKey: Wallpaper.strengthKey)
-          } else if opt.hasPrefix("q=") {
-            UserDefaults.standard.set(String(opt.dropFirst(2)), forKey: "boardPreviewQuery")
-          } else if opt == "done=open" || opt == "done=closed" {
-            UserDefaults.standard.set(opt == "done=open", forKey: "boardPreviewDone")
-          } else if opt == "demo=error" {
-            collab.previewDemoError = true
+            collab.previewDemoQuestionFile = qFile
             collab.rebuildVisibleRows()
-            if let errRow = collab.rows.first(where: { $0.state == .error }) {
-              collab.selected = errRow.id
-            }
-          } else if opt == "demo=unhooked" {
-            collab.previewDemoUnhooked = true
-            collab.rebuildVisibleRows()
-            if let row = collab.rows.first(where: { $0.unrecognized }) {
-              collab.selected = row.id
-            }
-          } else if opt == "demo=question" {
-            if let qFile = ProcessInfo.processInfo.environment["HAIYIN_PREVIEW_QUESTION_FILE"], !qFile.isEmpty {
-              desk.chatThread = nil
-              desk.showingAsks = false
-              collab.previewDemoQuestionFile = qFile
-              collab.rebuildVisibleRows()
-              collab.selected = "preview-agy-question"
-            }
-          } else if opt == "demo=off" {
-            collab.previewDemoError = false
-            collab.previewDemoUnhooked = false
-            collab.previewDemoQuestionFile = nil
-            collab.rebuildVisibleRows()
-          } else if opt.hasPrefix("tab=") {
-            let t = String(opt.dropFirst(4))
+            collab.selected = "preview-agy-question"
+          }
+        } else if opt == "demo=off" {
+          collab.previewDemoError = false
+          collab.previewDemoUnhooked = false
+          collab.previewDemoQuestionFile = nil
+          collab.rebuildVisibleRows()
+        } else if opt.hasPrefix("tab=") {
+          let t = String(opt.dropFirst(4))
+          if (desk.showSettingsModal || explicitlyRequestsSettingsModal),
+             let sec = SettingsSection(rawValue: t) {
+            desk.settingsTab = sec
+          } else {
             switch t {
             case "tasks":
               UserDefaults.standard.set(AssistantTab.tasks.rawValue, forKey: AssistantTab.storageKey)
@@ -488,223 +866,94 @@ struct MainView: View {
             default:
               UserDefaults.standard.set(t, forKey: AssistantTab.storageKey)
             }
-          } else if opt.hasPrefix("pzoom=") {
-            if let z = Double(opt.dropFirst(6)) { UserDefaults.standard.set(z, forKey: "assistantPanoramaZoom") }
-          } else if opt.hasPrefix("timelineProject=") {
-            let proj = String(opt.dropFirst(16))
-            UserDefaults.standard.set(proj == "all" ? "" : proj, forKey: "assistantPreviewTimelineProject")
-          } else if opt.hasPrefix("boardProject=") {
-            let raw = String(opt.dropFirst(13))
-            if raw == "all" || raw == "none" || raw.isEmpty {
-              desk.collapseAllBoards()
-            } else {
-              let names = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-              desk.expandedBoardProjects = Set(names)
-              desk.focusedBoardProject = names.last
-            }
-          } else if opt.hasPrefix("boardRemove=") {
-            let name = String(opt.dropFirst(12))
-            UserDefaults.standard.set(name == "off" ? "" : name, forKey: "boardPreviewHideProject")
-          } else if opt.hasPrefix("range=") {
-            UserDefaults.standard.set(String(opt.dropFirst(6)), forKey: "assistantTimelineRange")
-          } else if opt.hasPrefix("zoom=") {
-            let val = String(opt.dropFirst(5))
-            if val == "fit" {
-              UserDefaults.standard.set("fit", forKey: "assistantTimelineZoomModeV2")
-            } else if let s = Double(val), s > 0 {
-              UserDefaults.standard.set("manual", forKey: "assistantTimelineZoomModeV2")
-              UserDefaults.standard.set(s, forKey: "assistantTimelineZoomScaleV2")
-            }
-          } else if opt.hasPrefix("hide-confirm=") {
-            let name = String(opt.dropFirst(13))
-            UserDefaults.standard.set(name == "off" ? "" : name, forKey: "assistantPreviewHideProject")
-          } else if opt == "about" {
-            // 弹出系统「关于」面板（核对 App 显示名、版本与版权文字，T38）
-            AboutPanel.show()
-          } else if opt == "newsession-more=on" || opt == "newsession-more=off" {
-            UserDefaults.standard.set(opt == "newsession-more=on", forKey: "newSessionPreviewShowMore")
-          } else if opt.hasPrefix("newsession-tool=") {
-            let t = String(opt.dropFirst(16))
-            UserDefaults.standard.set(t == "off" ? "" : t, forKey: "newSessionPreviewTool")
-          } else if opt == "newsession=off" {
-            desk.newSessionTarget = nil
-          } else if opt == "newsession" || opt.hasPrefix("newsession=") {
-            let target = opt == "newsession" ? "" : String(opt.dropFirst(11))
-            if target.isEmpty {
-              openDefaultNewSession()
-            } else if let ws = configStore.config.workspaces.first(where: { $0.name == target || $0.displayName == target }) {
-              desk.openNewSession(for: ws)
-            } else {
-              let dir = collab.projectDirectory(for: target)
-              desk.openNewSession(project: target, path: dir)
-            }
-          } else if opt == "l-archived=open" || opt == "l-archived=closed" {
-            UserDefaults.standard.set(opt == "l-archived=open", forKey: "previewArchivedExpanded")
-          } else if opt.hasPrefix("inspector-tab=") {
-            let t = String(opt.dropFirst(14))
-            switch t {
-            case "files":
-              UserDefaults.standard.set(InspectorTab.files.rawValue, forKey: "discussionTab")
-              UserDefaults.standard.set("files", forKey: "sessionPreviewAttachmentTab")
-            case "project-docs":
-              UserDefaults.standard.set(InspectorTab.files.rawValue, forKey: "discussionTab")
-              UserDefaults.standard.set("project-docs", forKey: "sessionPreviewAttachmentTab")
-            case "screenshots":
-              UserDefaults.standard.set(InspectorTab.files.rawValue, forKey: "discussionTab")
-              UserDefaults.standard.set("screenshots", forKey: "sessionPreviewAttachmentTab")
-            case "members":
-              UserDefaults.standard.set(InspectorTab.members.rawValue, forKey: "discussionTab")
-              UserDefaults.standard.set("", forKey: "sessionPreviewAttachmentTab")
-            case "events":
-              UserDefaults.standard.set(InspectorTab.events.rawValue, forKey: "discussionTab")
-            default:
-              UserDefaults.standard.set("", forKey: "sessionPreviewAttachmentTab")
-            }
-          } else if opt.hasPrefix("project-docs=") {
-            let target = String(opt.dropFirst(13))
-            UserDefaults.standard.set(target == "off" ? "" : target, forKey: "workspacePreviewProjectDocs")
-          } else if opt == "scroll=serve" {
-            UserDefaults.standard.set(true, forKey: "scrollToServeCard")
-          } else if opt == "scroll=off" {
-            UserDefaults.standard.set(false, forKey: "scrollToServeCard")
-          } else if opt.contains("x") {
-            let wh = opt.split(separator: "x").compactMap { Double($0) }
-            if wh.count == 2, let win = NSApp.windows.first(where: { $0.styleMask.contains(.titled) && $0.isVisible }) {
-              win.setContentSize(NSSize(width: wh[0], height: wh[1]))
-              win.center()
-            }
+          }
+        } else if opt.hasPrefix("pzoom=") {
+          if let z = Double(opt.dropFirst(6)) { UserDefaults.standard.set(z, forKey: "assistantPanoramaZoom") }
+        } else if opt.hasPrefix("timelineProject=") {
+          let proj = String(opt.dropFirst(16))
+          UserDefaults.standard.set(proj == "all" ? "" : proj, forKey: "assistantPreviewTimelineProject")
+        } else if opt.hasPrefix("boardProject=") {
+          let raw = String(opt.dropFirst(13))
+          if raw == "all" || raw == "none" || raw.isEmpty {
+            desk.collapseAllBoards()
+          } else {
+            let names = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            desk.expandedBoardProjects = Set(names)
+            desk.focusedBoardProject = names.last
+          }
+        } else if opt.hasPrefix("boardRemove=") {
+          let name = String(opt.dropFirst(12))
+          UserDefaults.standard.set(name == "off" ? "" : name, forKey: "boardPreviewHideProject")
+        } else if opt.hasPrefix("range=") {
+          UserDefaults.standard.set(String(opt.dropFirst(6)), forKey: "assistantTimelineRange")
+        } else if opt.hasPrefix("zoom=") {
+          let val = String(opt.dropFirst(5))
+          if val == "fit" {
+            UserDefaults.standard.set("fit", forKey: "assistantTimelineZoomModeV2")
+          } else if let s = Double(val), s > 0 {
+            UserDefaults.standard.set("manual", forKey: "assistantTimelineZoomModeV2")
+            UserDefaults.standard.set(s, forKey: "assistantTimelineZoomScaleV2")
+          }
+        } else if opt.hasPrefix("hide-confirm=") {
+          let name = String(opt.dropFirst(13))
+          UserDefaults.standard.set(name == "off" ? "" : name, forKey: "assistantPreviewHideProject")
+        } else if opt == "about" {
+          AboutPanel.show()
+        } else if opt == "newsession-more=on" || opt == "newsession-more=off" {
+          UserDefaults.standard.set(opt == "newsession-more=on", forKey: "newSessionPreviewShowMore")
+        } else if opt.hasPrefix("newsession-tool=") {
+          let t = String(opt.dropFirst(16))
+          UserDefaults.standard.set(t == "off" ? "" : t, forKey: "newSessionPreviewTool")
+        } else if opt == "newsession=off" {
+          desk.newSessionTarget = nil
+        } else if opt == "newsession" || opt.hasPrefix("newsession=") {
+          let target = opt == "newsession" ? "" : String(opt.dropFirst(11))
+          if target.isEmpty {
+            openDefaultNewSession()
+          } else if let ws = configStore.config.workspaces.first(where: { $0.name == target || $0.displayName == target }) {
+            desk.openNewSession(for: ws)
+          } else {
+            let dir = collab.projectDirectory(for: target)
+            desk.openNewSession(project: target, path: dir)
+          }
+        } else if opt == "l-archived=open" || opt == "l-archived=closed" {
+          UserDefaults.standard.set(opt == "l-archived=open", forKey: "previewArchivedExpanded")
+        } else if opt.hasPrefix("inspector-tab=") {
+          let t = String(opt.dropFirst(14))
+          switch t {
+          case "files":
+            UserDefaults.standard.set(InspectorTab.files.rawValue, forKey: "discussionTab")
+            UserDefaults.standard.set("files", forKey: "sessionPreviewAttachmentTab")
+          case "project-docs":
+            UserDefaults.standard.set(InspectorTab.files.rawValue, forKey: "discussionTab")
+            UserDefaults.standard.set("project-docs", forKey: "sessionPreviewAttachmentTab")
+          case "screenshots":
+            UserDefaults.standard.set(InspectorTab.files.rawValue, forKey: "discussionTab")
+            UserDefaults.standard.set("screenshots", forKey: "sessionPreviewAttachmentTab")
+          case "members":
+            UserDefaults.standard.set(InspectorTab.members.rawValue, forKey: "discussionTab")
+            UserDefaults.standard.set("", forKey: "sessionPreviewAttachmentTab")
+          case "events":
+            UserDefaults.standard.set(InspectorTab.events.rawValue, forKey: "discussionTab")
+          default:
+            UserDefaults.standard.set("", forKey: "sessionPreviewAttachmentTab")
+          }
+        } else if opt.hasPrefix("project-docs=") {
+          let target = String(opt.dropFirst(13))
+          UserDefaults.standard.set(target == "off" ? "" : target, forKey: "workspacePreviewProjectDocs")
+        } else if opt == "scroll=serve" {
+          UserDefaults.standard.set(true, forKey: "scrollToServeCard")
+        } else if opt == "scroll=off" {
+          UserDefaults.standard.set(false, forKey: "scrollToServeCard")
+        } else if opt.contains("x") {
+          let wh = opt.split(separator: "x").compactMap { Double($0) }
+          if wh.count == 2, let win = NSApp.windows.first(where: { $0.styleMask.contains(.titled) && $0.isVisible }) {
+            win.setContentSize(NSSize(width: wh[0], height: wh[1]))
+            win.center()
           }
         }
       }
     }
-  }
-}
-
-// MARK: - 最左侧极窄图标轨（54pt，对齐 Codex / ChatGPT 桌面端审美）
-
-private struct IconRail: View {
-  @Binding var selection: Pane
-  var activeTaskCount: Int
-  var workingAgentCount: Int
-  var waitingAgentCount: Int
-  var errorAgentCount: Int
-  /// 群聊未读总数（AI 讨论 12-14 并进会话页，红色数字挂在「会话」图标上）
-  var chatUnread: Int = 0
-  @AppStorage(Theme.key) private var rawTheme = Theme.light.rawValue
-  @State private var hovered: Pane?
-  @State private var hoverTheme = false
-
-  private var primaryPanes: [Pane] {
-    // 12-14 站长定（T63 / T68）：「会话」第一位，「全景」第二（不受多 AI 协作模式开关影响）
-    [.collab, .assistant, .desk, .projects]
-  }
-
-  private var currentTheme: Theme {
-    Theme(rawValue: rawTheme) ?? .light
-  }
-
-  var body: some View {
-    VStack(spacing: 6) {
-      ForEach(primaryPanes) { p in
-        railButton(p)
-      }
-
-      Spacer()
-
-      Rectangle()
-        .fill(DS.divider)
-        .frame(width: 24, height: 1)
-        .padding(.vertical, 4)
-
-      railButton(.accounts)
-      railButton(.settings)
-
-      // 主题一键切换
-      Button {
-        let next: Theme = currentTheme == .light ? .dark : .light
-        rawTheme = next.rawValue
-        Theme.apply(next)
-      } label: {
-        Image(systemName: currentTheme == .light ? "moon" : "sun.max")
-          .font(.system(size: 14.5, weight: .regular))
-          .foregroundStyle(hoverTheme ? .primary : .secondary)
-          .frame(width: 36, height: 36)
-          .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-              .fill(hoverTheme ? DS.hoverFill : Color.clear)
-          )
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .onHoverAlways { hoverTheme = $0 }
-      .instantTooltip(currentTheme == .light ? "切换到暗夜模式" : "切换到浅色模式", placement: .trailing)
-    }
-    .padding(.vertical, 10)
-    .frame(width: 54)
-    .frame(maxHeight: .infinity)
-    .background(DS.listBg)
-  }
-
-  private func railButton(_ pane: Pane) -> some View {
-    let active = selection == pane
-    let isHovered = hovered == pane
-
-    return Button {
-      withAnimation(.easeInOut(duration: 0.14)) { selection = pane }
-    } label: {
-      ZStack(alignment: .topTrailing) {
-        Image(systemName: pane.icon)
-          .font(.system(size: 15.5, weight: active ? .semibold : .regular))
-          .foregroundStyle(active ? .primary : (isHovered ? .primary : .secondary))
-          .frame(width: 36, height: 36)
-          .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-              .fill(active ? DS.selectedFill : (isHovered ? DS.hoverFill : Color.clear))
-          )
-          .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-              .strokeBorder(active ? DS.border : Color.clear, lineWidth: 0.75)
-          )
-
-        if pane == .settings && PermissionModel.shared.needsAttention {
-          Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: -4, y: 4)
-        }
-
-        // 会话状态微点（error 红最优先，其次 waiting 蓝、working 橙）
-        if pane == .collab && (errorAgentCount > 0 || waitingAgentCount > 0 || workingAgentCount > 0) {
-          Circle()
-            .fill(errorAgentCount > 0 ? AgentState.error.color : (waitingAgentCount > 0 ? AgentState.waiting.color : AgentState.working.color))
-            .frame(width: 7, height: 7)
-            .offset(x: -4, y: 4)
-        }
-
-        // 群聊未读：红色数字（盖在状态微点上面）
-        if pane == .collab && chatUnread > 0 {
-          Text(chatUnread > 99 ? "99+" : "\(chatUnread)")
-            .font(.system(size: 9, weight: .bold).monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(Capsule().fill(Color.red))
-            .offset(x: 2, y: -2)
-        }
-
-        // 动作工作台运行队列角标
-        if pane == .desk && activeTaskCount > 0 {
-          Text("\(activeTaskCount)")
-            .font(.system(size: 9, weight: .bold).monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(Capsule().fill(Color.accentColor))
-            .offset(x: -1, y: 2)
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .onHoverAlways { isOn in hovered = isOn ? pane : (hovered == pane ? nil : hovered) }
-    .instantTooltip(pane.title, placement: .trailing)
   }
 }
 

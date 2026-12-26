@@ -82,10 +82,20 @@ struct RunRequest: Identifiable {
   var pendingChatJump: ChatJumpRequest? = nil
   /// 会话页右边正在看的群（nil = 看的是左栏选中的会话）。12-14 站长定：AI 讨论并进会话页
   var showingAsks = false
+  /// 居中圆角设置浮窗显隐（所有设置入口统一弹浮窗，不再把主画布切走）
+  var showSettingsModal = false
+  /// 新建对话直聊页显隐（右侧悬浮圆角主画布渲染 NewChatCanvasView）
+  var showingNewChat = false
+  var newChatProject: String? = nil
+  var newChatPath: String? = nil
   var chatThread: String? = UserDefaults.standard.string(forKey: "sessionChatThread") {
-    didSet { showingAsks = false; UserDefaults.standard.set(chatThread, forKey: "sessionChatThread") }
+    didSet {
+      showingAsks = false
+      if chatThread != nil { showingNewChat = false }
+      UserDefaults.standard.set(chatThread, forKey: "sessionChatThread")
+    }
   }
-  var settingsTab: SettingsSection = .presets
+  var settingsTab: SettingsSection = .general
   var selectedTask: UUID?
 
   @ObservationIgnored var openMain: (() -> Void)?
@@ -290,12 +300,13 @@ struct RunRequest: Identifiable {
   // MARK: 窗口
 
   func showMain() {
+    let app: NSApplication? = NSApp
     if let open = openMain {
       open()
-    } else if let w = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) {
+    } else if let w = app?.windows.first(where: { $0.identifier?.rawValue == "main" }) {
       w.makeKeyAndOrderFront(nil)
     }
-    NSApp.activate()
+    app?.activate()
   }
 
   /// 切换某个项目在「全景 → 脑图」中的展开状态（不影响其他已展开项目）
@@ -349,14 +360,26 @@ struct RunRequest: Identifiable {
     openSettingsTab(.accounts)
   }
 
-  /// 切到主窗口内的指定设置分页（或账号页）
+  /// 所有设置入口统一弹出居中圆角设置浮窗，不再切走主画布
   func openSettingsTab(_ tab: SettingsSection) {
-    if tab == .accounts {
-      pane = .accounts
-    } else {
-      settingsTab = tab
-      pane = .settings
-    }
+    settingsTab = tab
+    showSettingsModal = true
+    showMain()
+  }
+
+  /// 关闭居中圆角设置浮窗
+  func closeSettingsModal() {
+    showSettingsModal = false
+  }
+
+  /// 切入主画布「新建对话」直聊页（支持预填工作区与目录）
+  func openNewChatCanvas(project: String? = nil, path: String? = nil) {
+    newChatProject = project
+    newChatPath = path
+    showingNewChat = true
+    showingAsks = false
+    chatThread = nil
+    pane = .collab
     showMain()
   }
 

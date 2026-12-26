@@ -151,6 +151,7 @@ struct MenuPanel: View {
         ForEach(pendingAsks) { ask in
           MenuAskRow(ask: ask) {
             desk.pane = .collab
+            desk.showingNewChat = false
             desk.chatThread = nil
             desk.showingAsks = true
             open()
@@ -177,6 +178,7 @@ struct MenuPanel: View {
         ForEach(visible) { row in
           MenuSessionRow(row: row, multiCollab: multiCollab) {
             desk.pane = .collab
+            desk.showingNewChat = false
             desk.chatThread = nil
             desk.showingAsks = false
             collab.selected = row.id
@@ -188,6 +190,7 @@ struct MenuPanel: View {
         if total > 8 {
           Button {
             desk.pane = .collab
+            desk.showingNewChat = false
             desk.chatThread = nil
             desk.showingAsks = false
             open()

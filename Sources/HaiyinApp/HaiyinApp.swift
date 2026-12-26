@@ -31,6 +31,7 @@ struct HaiyinApp: App {
     Window("海印", id: "main") {
       MainView()
         .environment(desk)
+        .environment(collab)
         .modifier(Themed())
         .frame(minWidth: 960, minHeight: 620)
     }
@@ -45,18 +46,33 @@ struct HaiyinApp: App {
         }
         .disabled(updater.isBusy)
       }
-      // ⌘, 不再弹独立设置窗，而是在主窗口里切到「设置」页（对齐 ChatGPT 桌面版）
+      // ⌘, 统一在主窗口内弹出居中圆角设置浮窗
       CommandGroup(replacing: .appSettings) {
-        Button("设置…") { desk.openSettingsTab(desk.settingsTab == .accounts ? .presets : desk.settingsTab) }
+        Button("设置…") { desk.openSettingsTab(.general) }
           .keyboardShortcut(",", modifiers: [.command])
       }
       CommandMenu("导航") {
-        // 顺序与快捷键对齐左侧栏：会话 → 全景 → 技能 → 工作区，再是账号与模型源
-        Button("会话") { desk.pane = .collab }.keyboardShortcut("1", modifiers: [.command])
-        Button("全景") { desk.pane = .assistant }.keyboardShortcut("2", modifiers: [.command])
-        Button("技能") { desk.pane = .desk; desk.workbenchTab = .actions }.keyboardShortcut("3", modifiers: [.command])
+        Button("新建对话") { desk.openNewChatCanvas() }
+          .keyboardShortcut("n", modifiers: [.command])
+        Divider()
+        Button("会话") {
+          desk.pane = .collab
+          desk.showingNewChat = false
+        }.keyboardShortcut("1", modifiers: [.command])
+        Button("全景") {
+          let target = AppShellLayoutPolicy.resolvedPane(
+            current: .assistant,
+            multiAgentCollab: ConfigStore.shared.config.multiAgentCollab
+          )
+          desk.pane = target
+          if target == .collab { desk.showingNewChat = false }
+        }.keyboardShortcut("2", modifiers: [.command])
+        Button("技能与卡片") {
+          desk.pane = .desk
+          desk.workbenchTab = .actions
+        }.keyboardShortcut("3", modifiers: [.command])
         Button("工作区") { desk.pane = .projects }.keyboardShortcut("4", modifiers: [.command])
-        Button("账号与模型源") { desk.pane = .accounts }.keyboardShortcut("5", modifiers: [.command])
+        Button("账号与模型源…") { desk.openSettingsTab(.accounts) }.keyboardShortcut("5", modifiers: [.command])
         Divider()
         Button("重新载入配置") { desk.reload() }.keyboardShortcut("r", modifiers: [.command, .shift])
         Button("打开配置文件夹") { Terminal.open(HaiyinPaths.configDir) }
