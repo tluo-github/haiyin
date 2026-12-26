@@ -1118,6 +1118,7 @@ enum CollabTab: String, CaseIterable, Identifiable {
       lastChatRowsSnapshot = chatSig
       chatRowsRevision += 1
     }
+    SessionNotifier.shared.observe(rows: next)
   }
 
   /// 统一更新 data：无实质变化时不触发 @Observable 通知
@@ -1578,6 +1579,32 @@ enum CollabTab: String, CaseIterable, Identifiable {
     }
     Haiyin.shared.showMain()
     return targetId
+  }
+
+  /// 按通知携带的 sessionId 匹配会话行：优先 row.id，回退 paneSessionId 与 session.id
+  nonisolated static func resolveNotificationRow(sessionId: String, in rows: [AgentRow]) -> AgentRow? {
+    rows.first(where: { $0.id == sessionId })
+      ?? rows.first(where: { $0.paneSessionId == sessionId })
+      ?? rows.first(where: { $0.session?.id == sessionId })
+  }
+
+  /// 点击会话桌面通知横幅：切到「会话」单会话视图、展开所属工作区、清空筛选并前置主窗口
+  @MainActor
+  func focusSessionFromNotification(sessionId: String) {
+    Haiyin.shared.pane = .collab
+    Haiyin.shared.chatThread = nil
+    Haiyin.shared.showingAsks = false
+    view = .live
+    sessionMemberCard = false
+
+    if let matched = Self.resolveNotificationRow(sessionId: sessionId, in: rows) {
+      expandWorkspaceForLaunchedSession(resolvedId: matched.id, expectedProject: matched.project)
+      sidebarFilterResetNonce &+= 1
+      selected = matched.id
+    } else {
+      sidebarFilterResetNonce &+= 1
+    }
+    Haiyin.shared.showMain()
   }
 
   /// 二次刷新后，若用户未手动切走且会话行 ID 已就绪或升级，同步更新 `selected` 并展开所属工作区。
