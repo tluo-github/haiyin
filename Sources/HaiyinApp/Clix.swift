@@ -161,6 +161,8 @@ enum Clix {
         parts.append(shq(userTask))
       }
     case "agy":
+      // 避免 --mode auto 强制开启终端沙箱并覆盖 --sandbox=false
+      parts.append("--dangerously-skip-permissions")
       let combined = [presetText, userTask].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combined)
       if !msg.isEmpty {
@@ -260,6 +262,8 @@ enum Clix {
         parts.append(shq(userPrompt))
       }
     case "agy":
+      // 避免 --mode auto 强制开启终端沙箱并覆盖 --sandbox=false
+      parts.append("--dangerously-skip-permissions")
       let combinedCustom = [presetText, userPrompt].filter { !$0.isEmpty }.joined(separator: "\n\n")
       let msg = buildInitialMessage(docs: docs, customText: combinedCustom)
       if !msg.isEmpty {
@@ -304,7 +308,7 @@ enum Clix {
   static func resumeCommand(tool: String, sessionId: String, account: String?, directory: String? = nil) -> String {
     let base: String = {
       switch tool {
-      case "agy": "-r \(sessionId)"
+      case "agy": "--dangerously-skip-permissions -r \(sessionId)"
       case "codex": "resume \(sessionId)"
       default: "-r \(sessionId)"
       }
