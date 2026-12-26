@@ -1625,26 +1625,29 @@ enum CollabTab: String, CaseIterable, Identifiable {
     Haiyin.shared.showMain()
   }
 
-  /// 二次刷新后，若用户未手动切走且会话行 ID 已就绪或升级，同步更新 `selected` 并展开所属工作区。
-  @MainActor
+  /// 二次刷新后，若用户未手动切走且会话行 ID 已就绪或升级，同步更新 `selected` 并展开所属工作区；
+  /// 返回二次刷新后解析出的行 ID（供调用方迁移启动中开场气泡）。
+  @MainActor @discardableResult
   func syncLaunchedSelectionIfUnchanged(
     paneSessionId: String,
     boundMemberId: String? = nil,
     expectedProject: String? = nil,
     initialSelected: String?
-  ) {
+  ) -> String? {
     let resolvedId = Self.resolveLaunchedRowId(
       paneSessionId: paneSessionId,
       boundMemberId: boundMemberId,
       in: rows
     )
-    guard Self.shouldSyncSelectedAfterSecondaryRefresh(
+    if Self.shouldSyncSelectedAfterSecondaryRefresh(
       currentSelected: selected,
       initialSelected: initialSelected,
       resolvedId: resolvedId
-    ), let resolvedId else { return }
-    expandWorkspaceForLaunchedSession(resolvedId: resolvedId, expectedProject: expectedProject)
-    selected = resolvedId
+    ), let resolvedId {
+      expandWorkspaceForLaunchedSession(resolvedId: resolvedId, expectedProject: expectedProject)
+      selected = resolvedId
+    }
+    return resolvedId
   }
 
   func launchCLI(tool: String, role: AgentRole, path: String, project: String? = nil,
@@ -1703,6 +1706,32 @@ enum CollabTab: String, CaseIterable, Identifiable {
         expectedProject: project
       )
 
+      let trimmedExtra = extraPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let trimmedDeferred = plan.deferredAgyPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let initialTarget = initialSelected ?? bound?.id ?? sessionId
+      let openingId: UUID? = {
+        guard !trimmedExtra.isEmpty || !trimmedDeferred.isEmpty else { return nil }
+        let displayText = !trimmedExtra.isEmpty ? trimmedExtra : trimmedDeferred
+        let matchText = !trimmedDeferred.isEmpty ? trimmedDeferred : trimmedExtra
+        return PendingSendStore.shared.addOpening(
+          memberId: initialTarget,
+          displayText: displayText,
+          matchText: matchText
+        )
+      }()
+      let finishOpening: (_ resolvedId: String?, _ failureReason: String?) -> Void = { resolvedId, failureReason in
+        let finalTarget = resolvedId ?? initialTarget
+        if finalTarget != initialTarget {
+          PendingSendStore.shared.migrate(from: initialTarget, to: finalTarget)
+        }
+        guard let openingId else { return }
+        if let failureReason {
+          PendingSendStore.shared.update(openingId, memberId: finalTarget, status: .failed(failureReason))
+        } else {
+          PendingSendStore.shared.update(openingId, memberId: finalTarget, status: .delivered)
+        }
+      }
+
       if normalizedTool == "agy" {
         let memberId = bound?.id ?? ""
         if let deferredPrompt = plan.deferredAgyPrompt, !deferredPrompt.isEmpty {
@@ -1716,12 +1745,16 @@ enum CollabTab: String, CaseIterable, Identifiable {
             )
           }.value
           await refresh()
-          syncLaunchedSelectionIfUnchanged(
+          let resolvedId = syncLaunchedSelectionIfUnchanged(
             paneSessionId: sessionId,
             boundMemberId: bound?.id,
             expectedProject: project,
             initialSelected: initialSelected
           )
+          let failureReason = outcome.delivered
+            ? nil
+            : (Terminal.agyDeliveryFailureMessage(for: outcome) ?? "开场消息未能自动送达")
+          finishOpening(resolvedId, failureReason)
           Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
         } else if let explicitTitle {
           await Task.detached(priority: .userInitiated) {
@@ -1732,31 +1765,34 @@ enum CollabTab: String, CaseIterable, Identifiable {
             )
           }.value
           await refresh()
-          syncLaunchedSelectionIfUnchanged(
+          let resolvedId = syncLaunchedSelectionIfUnchanged(
             paneSessionId: sessionId,
             boundMemberId: bound?.id,
             expectedProject: project,
             initialSelected: initialSelected
           )
+          finishOpening(resolvedId, nil)
         } else {
           try? await Task.sleep(for: .milliseconds(1500))
           await refresh()
-          syncLaunchedSelectionIfUnchanged(
+          let resolvedId = syncLaunchedSelectionIfUnchanged(
             paneSessionId: sessionId,
             boundMemberId: bound?.id,
             expectedProject: project,
             initialSelected: initialSelected
           )
+          finishOpening(resolvedId, nil)
         }
       } else {
         try? await Task.sleep(for: .milliseconds(1500))
         await refresh()
-        syncLaunchedSelectionIfUnchanged(
+        let resolvedId = syncLaunchedSelectionIfUnchanged(
           paneSessionId: sessionId,
           boundMemberId: bound?.id,
           expectedProject: project,
           initialSelected: initialSelected
         )
+        finishOpening(resolvedId, nil)
       }
     }
   }

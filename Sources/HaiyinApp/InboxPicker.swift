@@ -4,7 +4,14 @@ import SwiftUI
 
 extension Haiyin {
   enum AISession {
-    case card(String, String, deferredAgyPrompt: String? = nil)
+    case card(
+      String,
+      String,
+      deferredAgyPrompt: String? = nil,
+      openingDisplayText: String? = nil,
+      openingAttachments: [String] = [],
+      openingMatchText: String? = nil
+    )
     /// 收件续办：收件编号、技能（空串 = AI 自选）、工具、账号档案名、模型（T158：本地模型 `lmstudio:<id>` / API 模型 id，CLI 为 nil）、
     /// 接续已有成员 ID（nil = 开新会话）、预期会话 ID（可选）
     case inbox(UUID, String, String, String?, model: String? = nil, continueMember: String? = nil, continueConversationId: String? = nil,
@@ -13,14 +20,33 @@ extension Haiyin {
 
   func openAISession(_ session: AISession) {
     switch session {
-    case let .card(command, directory, deferredAgyPrompt):
+    case let .card(command, directory, deferredAgyPrompt, openingDisplayText, openingAttachments, openingMatchText):
       let prompt = deferredAgyPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let displayText = openingDisplayText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let effectiveDisplay = !displayText.isEmpty ? displayText : prompt
+      let effectiveMatch: String? = {
+        let trimmed = openingMatchText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { return trimmed }
+        return prompt.isEmpty ? nil : prompt
+      }()
+      let hasOpening = !effectiveDisplay.isEmpty || !openingAttachments.isEmpty || !prompt.isEmpty
+
       Task { @MainActor in
         guard let sessionId = try? await Terminal.openHostedPty(command, in: directory) else {
           return
         }
         await Collab.shared.refresh()
         let initialSelected = Collab.shared.focusLaunchedSession(paneSessionId: sessionId)
+        let initialTarget = initialSelected ?? sessionId
+        let openingId: UUID? = hasOpening
+          ? PendingSendStore.shared.addOpening(
+              memberId: initialTarget,
+              displayText: effectiveDisplay,
+              attachments: openingAttachments,
+              matchText: effectiveMatch
+            )
+          : nil
+
         if !prompt.isEmpty {
           let outcome = await Task.detached(priority: .userInitiated) {
             AgyStartupDelivery.deliverOpeningTask(
@@ -30,18 +56,37 @@ extension Haiyin {
             )
           }.value
           await Collab.shared.refresh()
-          Collab.shared.syncLaunchedSelectionIfUnchanged(
+          let resolvedId = Collab.shared.syncLaunchedSelectionIfUnchanged(
             paneSessionId: sessionId,
             initialSelected: initialSelected
           )
+          let finalTarget = resolvedId ?? initialTarget
+          if finalTarget != initialTarget {
+            PendingSendStore.shared.migrate(from: initialTarget, to: finalTarget)
+          }
+          if let openingId {
+            if outcome.delivered {
+              PendingSendStore.shared.update(openingId, memberId: finalTarget, status: .delivered)
+            } else {
+              let reason = Terminal.agyDeliveryFailureMessage(for: outcome) ?? "开场消息未能自动送达"
+              PendingSendStore.shared.update(openingId, memberId: finalTarget, status: .failed(reason))
+            }
+          }
           Terminal.presentAgyDeliveryFailureIfNeeded(outcome)
         } else {
           try? await Task.sleep(for: .milliseconds(1500))
           await Collab.shared.refresh()
-          Collab.shared.syncLaunchedSelectionIfUnchanged(
+          let resolvedId = Collab.shared.syncLaunchedSelectionIfUnchanged(
             paneSessionId: sessionId,
             initialSelected: initialSelected
           )
+          let finalTarget = resolvedId ?? initialTarget
+          if finalTarget != initialTarget {
+            PendingSendStore.shared.migrate(from: initialTarget, to: finalTarget)
+          }
+          if let openingId {
+            PendingSendStore.shared.update(openingId, memberId: finalTarget, status: .delivered)
+          }
         }
       }
     case let .inbox(id, skill, agent, account, model, continueMember, continueConversationId, completion):

@@ -251,4 +251,114 @@ final class PendingSendsTests: XCTestCase {
       queuedStore.remove(id, memberId: member)
     }
   }
+
+  // MARK: - T237：启动中开场气泡、模板 matchText 去重、状态转换与成员 ID 迁移
+
+  func testAddOpeningCreatesStartingBubble() {
+    let store = PendingSendStore()
+    let id = store.addOpening(
+      memberId: member,
+      displayText: "帮我核对这份表格",
+      attachments: ["/tmp/report.xlsx"],
+      matchText: "请读取技能模板并处理文件 /tmp/report.xlsx\n用户需求：帮我核对这份表格",
+      now: t0
+    )
+
+    let list = store.list(member)
+    XCTAssertEqual(list.count, 1)
+    XCTAssertEqual(list.first?.id, id)
+    XCTAssertEqual(list.first?.memberId, member)
+    XCTAssertEqual(list.first?.text, "帮我核对这份表格")
+    XCTAssertEqual(list.first?.attachments, ["/tmp/report.xlsx"])
+    XCTAssertEqual(list.first?.matchText, "请读取技能模板并处理文件 /tmp/report.xlsx\n用户需求：帮我核对这份表格")
+    XCTAssertEqual(list.first?.status, .starting)
+    // 启动中不走 60 秒送达超时
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: t0.addingTimeInterval(120)), [])
+    XCTAssertEqual(store.list(member).count, 1)
+  }
+
+  func testMatchTemplateOpeningByMatchTextWithoutDoubleConsuming() {
+    let store = PendingSendStore()
+    let templatePrefix = "请按技能「文档核对」处理以下文件并输出结构化审阅结论，先列出所有关键差异与遗漏项"
+    let firstId = store.addOpening(
+      memberId: member,
+      displayText: "帮我检查一下",
+      matchText: "\(templatePrefix)\n文件：/tmp/a.md",
+      now: t0
+    )
+
+    let unrelated = user(1, "无关历史消息", 1)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [unrelated], now: t0.addingTimeInterval(2)), [])
+
+    // 真实 JSONL 写入的是完整技能模板（不包含简短展示文案本身），仍能靠 matchText 精准匹配并替换 .starting 气泡
+    let realTemplateMsg = user(2, "\(templatePrefix)\n文件：/tmp/a.md\n补充要求：按条目输出", 3)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [unrelated, realTemplateMsg], now: t0.addingTimeInterval(4)), [firstId])
+    XCTAssertTrue(store.list(member).isEmpty)
+
+    // 同一模板消息已被消费，后续新加一条相同模板的开场气泡不应误消费前一条真实消息
+    let secondId = store.addOpening(
+      memberId: member,
+      displayText: "再检查一遍",
+      matchText: "\(templatePrefix)\n文件：/tmp/a.md",
+      now: t0.addingTimeInterval(5)
+    )
+    XCTAssertEqual(store.reconcile(memberId: member, items: [unrelated, realTemplateMsg], now: t0.addingTimeInterval(6)), [])
+    XCTAssertEqual(store.list(member).map(\.id), [secondId])
+
+    let secondRealMsg = user(3, "\(templatePrefix)\n文件：/tmp/a.md\n第二轮", 7)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [unrelated, realTemplateMsg, secondRealMsg], now: t0.addingTimeInterval(8)), [secondId])
+    XCTAssertTrue(store.list(member).isEmpty)
+  }
+
+  func testStartingTransitionsToDeliveredAndFailed() {
+    let store = PendingSendStore()
+
+    let okId = store.addOpening(memberId: member, displayText: "第一条开场任务", now: t0)
+    store.update(okId, memberId: member, status: .delivered, now: t0.addingTimeInterval(5))
+    XCTAssertEqual(store.list(member).first?.status, .delivered)
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: t0.addingTimeInterval(64)), [])
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: t0.addingTimeInterval(65)), [okId])
+    XCTAssertTrue(store.list(member).isEmpty)
+
+    let failId = store.addOpening(memberId: member, displayText: "第二条开场任务", now: t0.addingTimeInterval(70))
+    store.update(failId, memberId: member, status: .failed("等待 agy 启动就绪超时"), now: t0.addingTimeInterval(75))
+    XCTAssertEqual(store.list(member).first?.status, .failed("等待 agy 启动就绪超时"))
+    // 失败气泡不会因超时消失
+    XCTAssertEqual(store.reconcile(memberId: member, items: [], now: t0.addingTimeInterval(300)), [])
+    XCTAssertEqual(store.list(member).map(\.id), [failId])
+  }
+
+  func testMigrateMovesStartingOpeningToNewMemberId() {
+    let store = PendingSendStore()
+    let tempPaneId = "pane-temp-1"
+    let formalMemberId = "agy9"
+
+    let openingId = store.addOpening(
+      memberId: tempPaneId,
+      displayText: "梳理项目结构",
+      matchText: "请先阅读守则，再梳理项目结构",
+      now: t0
+    )
+
+    // 同 ID 或不存在的旧 ID 迁移应无操作
+    store.migrate(from: tempPaneId, to: tempPaneId)
+    store.migrate(from: "non-existent", to: formalMemberId)
+    XCTAssertEqual(store.list(tempPaneId).map(\.id), [openingId])
+    XCTAssertTrue(store.list(formalMemberId).isEmpty)
+
+    // 迁移至正式成员 ID 并同步更新 send.memberId
+    store.migrate(from: tempPaneId, to: formalMemberId)
+    XCTAssertTrue(store.list(tempPaneId).isEmpty)
+    XCTAssertEqual(store.list(formalMemberId).count, 1)
+    XCTAssertEqual(store.list(formalMemberId).first?.id, openingId)
+    XCTAssertEqual(store.list(formalMemberId).first?.memberId, formalMemberId)
+    XCTAssertEqual(store.list(formalMemberId).first?.status, .starting)
+
+    // 迁移后在新 ID 上状态更新与 reconcile 均生效
+    store.update(openingId, memberId: formalMemberId, status: .delivered, now: t0.addingTimeInterval(3))
+    XCTAssertEqual(store.list(formalMemberId).first?.status, .delivered)
+    let matched = user(1, "请先阅读守则，再梳理项目结构", 4)
+    XCTAssertEqual(store.reconcile(memberId: formalMemberId, items: [matched], now: t0.addingTimeInterval(5)), [openingId])
+    XCTAssertTrue(store.list(formalMemberId).isEmpty)
+  }
 }

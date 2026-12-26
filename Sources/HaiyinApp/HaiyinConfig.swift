@@ -392,7 +392,7 @@ enum MemberLabel {
       "group": "通用",
       "icon": "sparkles",
       "color": "indigo",
-      "summary": "拖入任意文件或文件夹，直接说一句要做什么，立刻在 iTerm 启动 AI 处理（不限文件类型）",
+      "summary": "拖入任意文件或文件夹，直接说一句要做什么，立即启动 AI 处理（不限文件类型）",
       "accept": ["*"],
       "filesOptional": true,
       "cwd": "~",

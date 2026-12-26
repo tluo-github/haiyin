@@ -419,8 +419,25 @@ struct RunRequest: Identifiable {
       let plan = Clix.promptLaunchPlan(tool: tool, account: account, prompt: fullPrompt, preset: preset, directory: cwd,
                                        model: model, lmContext: lmContext, lmStudioConfig: lmStudioConfig)
       Clix.prepareWorkspaceTrustBeforeLaunch(tool: tool, account: account, directory: cwd)
-      openAISession(.card(plan.command, cwd, deferredAgyPrompt: plan.deferredAgyPrompt))
-      let snippet = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmedFullPrompt = fullPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+      let openingDisplayText: String? = {
+        if !trimmedPrompt.isEmpty { return trimmedPrompt }
+        if !g.isEmpty || !trimmedFullPrompt.isEmpty {
+          let name = a.name.trimmingCharacters(in: .whitespacesAndNewlines)
+          return name.isEmpty ? (trimmedFullPrompt.isEmpty ? nil : trimmedFullPrompt) : name
+        }
+        return nil
+      }()
+      openAISession(.card(
+        plan.command,
+        cwd,
+        deferredAgyPrompt: plan.deferredAgyPrompt,
+        openingDisplayText: openingDisplayText,
+        openingAttachments: g,
+        openingMatchText: trimmedFullPrompt.isEmpty ? nil : trimmedFullPrompt
+      ))
+      let snippet = trimmedPrompt
         .replacingOccurrences(of: "\n", with: " ")
       let baseTitle = title(a, g)
       let taskTitle: String = {
