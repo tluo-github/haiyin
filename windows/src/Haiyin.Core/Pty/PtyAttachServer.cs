@@ -17,6 +17,8 @@ public sealed class PtyAttachServer : IDisposable
     private readonly string _pipeName;
     private readonly Func<string, ConPtySession?> _resolve;
     private readonly CancellationTokenSource _cts = new();
+    private readonly Lock _clientsLock = new();
+    private readonly Dictionary<string, int> _activeClients = new(StringComparer.Ordinal);
     private int _disposed;
 
     public PtyAttachServer(string pipeName, Func<string, ConPtySession?> resolve)
@@ -26,6 +28,22 @@ public sealed class PtyAttachServer : IDisposable
         _resolve = resolve ?? throw new ArgumentNullException(nameof(resolve));
         _ = Task.Run(() => AcceptAsync(_cts.Token));
     }
+
+    /// <summary>指定会话当前有多少个活跃的外部终端附着连接。</summary>
+    public int ActiveClientCount(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return 0;
+        }
+        lock (_clientsLock)
+        {
+            return _activeClients.GetValueOrDefault(sessionId);
+        }
+    }
+
+    /// <summary>指定会话当前是否已有外部终端附着。</summary>
+    public bool HasActiveClient(string sessionId) => ActiveClientCount(sessionId) > 0;
 
     private async Task AcceptAsync(CancellationToken cancellationToken)
     {
@@ -83,7 +101,16 @@ public sealed class PtyAttachServer : IDisposable
                 return;
             }
             await PtyAttachProtocol.WriteLineAsync(pipe, new PtyAttachReply(true), cts.Token).ConfigureAwait(false);
-            await StreamAsync(pipe, session, request, cts).ConfigureAwait(false);
+            var sessionId = request.SessionId!;
+            IncrementActive(sessionId);
+            try
+            {
+                await StreamAsync(pipe, session, request, cts).ConfigureAwait(false);
+            }
+            finally
+            {
+                DecrementActive(sessionId);
+            }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or JsonException or InvalidOperationException)
         {
@@ -158,6 +185,33 @@ public sealed class PtyAttachServer : IDisposable
         }
         await cts.CancelAsync().ConfigureAwait(false);
         await Task.WhenAll(pump, receive, exit).ConfigureAwait(false);
+    }
+
+    private void IncrementActive(string sessionId)
+    {
+        lock (_clientsLock)
+        {
+            _activeClients[sessionId] = _activeClients.GetValueOrDefault(sessionId) + 1;
+        }
+    }
+
+    private void DecrementActive(string sessionId)
+    {
+        lock (_clientsLock)
+        {
+            if (!_activeClients.TryGetValue(sessionId, out var count))
+            {
+                return;
+            }
+            if (count <= 1)
+            {
+                _activeClients.Remove(sessionId);
+            }
+            else
+            {
+                _activeClients[sessionId] = count - 1;
+            }
+        }
     }
 
     public void Dispose()

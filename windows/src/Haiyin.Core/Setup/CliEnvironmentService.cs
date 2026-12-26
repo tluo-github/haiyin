@@ -10,7 +10,7 @@ public sealed record CliToolInfo(SessionTool Tool, string? Path, string? Version
 }
 
 /// <summary><c>claude auth status</c> 的结果（只取是否登录与登录方式，不读也不存任何凭据）。</summary>
-public sealed record ClaudeAuthInfo(bool LoggedIn, string? AuthMethod);
+public sealed record ClaudeAuthInfo(bool LoggedIn, string? AuthMethod, string? Email = null, string? Plan = null);
 
 public sealed record CliEnvironmentReport(
     CliToolInfo Claude,
@@ -142,7 +142,7 @@ public sealed class CliEnvironmentService(string userProfile, Func<string, strin
             using var doc = JsonDocument.Parse(output![start..(end + 1)]);
             var root = doc.RootElement;
             var loggedIn = root.TryGetProperty("loggedIn", out var v) && v.ValueKind == JsonValueKind.True;
-            return new ClaudeAuthInfo(loggedIn, HookParser.Str(root, "authMethod"));
+            return new ClaudeAuthInfo(loggedIn, HookParser.Str(root, "authMethod"), HookParser.Str(root, "email"), HookParser.Str(root, "subscriptionType"));
         }
         catch (JsonException)
         {

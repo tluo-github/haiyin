@@ -6,7 +6,7 @@ namespace Haiyin.Core.Storage;
 public sealed class SessionStore(HaiyinDb db, TimeProvider? clock = null)
 {
     private const string Columns =
-        "id, title, tool, workspace_id, cwd, cli_session_id, transcript_path, status, wechat_chat_name, created_at, updated_at";
+        "id, title, tool, workspace_id, cwd, cli_session_id, transcript_path, status, wechat_chat_name, created_at, updated_at, role_id, account";
 
     private readonly HaiyinDb _db = db ?? throw new ArgumentNullException(nameof(db));
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -20,17 +20,18 @@ public sealed class SessionStore(HaiyinDb db, TimeProvider? clock = null)
         connection.Execute(
             $"""
             INSERT INTO sessions ({Columns})
-            VALUES ($id, $title, $tool, $ws, $cwd, $cli, $transcript, $status, $wechat, $now, $now)
+            VALUES ($id, $title, $tool, $ws, $cwd, $cli, $transcript, $status, $wechat, $now, $now, $role, $account)
             ON CONFLICT(id) DO UPDATE SET
               title = excluded.title, tool = excluded.tool, workspace_id = excluded.workspace_id,
               cwd = excluded.cwd, cli_session_id = excluded.cli_session_id,
               transcript_path = excluded.transcript_path, status = excluded.status,
-              wechat_chat_name = excluded.wechat_chat_name, updated_at = excluded.updated_at;
+              wechat_chat_name = excluded.wechat_chat_name, role_id = excluded.role_id,
+              account = excluded.account, updated_at = excluded.updated_at;
             """,
             ("$id", session.Id), ("$title", session.Title), ("$tool", session.Tool.ToWire()),
             ("$ws", session.WorkspaceId), ("$cwd", session.Cwd), ("$cli", session.CliSessionId),
             ("$transcript", session.TranscriptPath), ("$status", session.Status),
-            ("$wechat", session.WechatChatName), ("$now", SqliteExtensions.FormatTime(now)));
+            ("$wechat", session.WechatChatName), ("$role", session.RoleId), ("$account", session.Account), ("$now", SqliteExtensions.FormatTime(now)));
         return Get(session.Id) ?? throw new InvalidOperationException($"会话写入后读不到：{session.Id}");
     }
 
@@ -57,6 +58,13 @@ public sealed class SessionStore(HaiyinDb db, TimeProvider? clock = null)
     {
         using var connection = _db.OpenConnection();
         return connection.Execute("UPDATE sessions SET workspace_id = $ws WHERE id = $id;", ("$ws", workspaceId), ("$id", id)) > 0;
+    }
+
+    /// <summary>换 Claude 账号（null = 主账号）；不刷新 <c>updated_at</c>。会话不存在返回 false。</summary>
+    public bool UpdateAccount(string id, string? account)
+    {
+        using var connection = _db.OpenConnection();
+        return connection.Execute("UPDATE sessions SET account = $account WHERE id = $id;", ("$account", account), ("$id", id)) > 0;
     }
 
     public Session? Get(string id)
@@ -109,6 +117,8 @@ public sealed class SessionStore(HaiyinDb db, TimeProvider? clock = null)
                 WechatChatName = reader.GetStringOrNull(8),
                 CreatedAt = SqliteExtensions.ParseTime(reader.GetString(9)),
                 UpdatedAt = SqliteExtensions.ParseTime(reader.GetString(10)),
+                RoleId = reader.GetStringOrNull(11),
+                Account = reader.GetStringOrNull(12),
             });
         }
         return list;

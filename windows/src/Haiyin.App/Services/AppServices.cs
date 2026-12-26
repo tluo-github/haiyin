@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using Haiyin.Core;
+using Haiyin.Core.Accounts;
 using Haiyin.Core.Hosting;
 using Haiyin.Core.Models;
 using Haiyin.Core.Setup;
@@ -13,11 +15,6 @@ namespace Haiyin.App.Services;
 /// <summary>App 级共享服务：数据目录、数据库与各 Store、CLI 环境、托管会话。数据库打不开时 App 照常启动并提示原因。</summary>
 internal sealed class AppServices : IDisposable
 {
-    private static readonly TimeSpan TokenIndexInterval = TimeSpan.FromMinutes(1);
-
-    private readonly Timer? _tokenTimer;
-    private int _indexing;
-
     private AppServices(HaiyinPaths paths, HaiyinDb? db, string? startupError)
     {
         Paths = paths;
@@ -25,16 +22,18 @@ internal sealed class AppServices : IDisposable
         StartupError = startupError;
         UserProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         CliEnvironment = new CliEnvironmentService(UserProfile);
+        ClaudeAccounts = new ClaudeAccounts(paths, UserProfile);
+        AgyAccounts = new AgyAccounts(paths, UserProfile, new WindowsCredentialStore());
         if (db is not null)
         {
             Settings = new SettingsStore(db);
             Workspaces = new WorkspaceStore(db);
             Sessions = new SessionStore(db);
+            Roles = new RoleStore(db);
+            // 保留 daily_tokens 表结构兼容旧库导出/导入，不再启后台定时扫描 JSONL 降耗
             DailyTokens = new DailyTokenStore(db);
-            Hosting = new HostedSessionManager(paths, Sessions, Workspaces, CurrentHostingEnvironment);
+            Hosting = new HostedSessionManager(paths, Sessions, Workspaces, CurrentHostingEnvironment, agyAccounts: AgyAccounts);
             ConsolidateWeChatWorkspaces();
-            TokenIndexer = new TokenUsageIndexer(DailyTokens, UserProfile, offsets: new SessionFileOffsetStore(db));
-            _tokenTimer = new Timer(_ => IndexTokensInBackground(), null, TimeSpan.FromSeconds(5), TokenIndexInterval);
         }
     }
 
@@ -45,6 +44,134 @@ internal sealed class AppServices : IDisposable
     public WorkspaceStore? Workspaces { get; }
     public SessionStore? Sessions { get; }
     public DailyTokenStore? DailyTokens { get; }
+    public RoleStore? Roles { get; }
+    public ClaudeAccounts ClaudeAccounts { get; }
+    public AgyAccounts AgyAccounts { get; }
+
+    // ---------------- 账号与额度 ----------------
+
+    private readonly ConcurrentDictionary<string, AccountState> _accountStates = new(StringComparer.Ordinal);
+
+    /// <summary>最近一次全部刷新额度的时间（只留在内存里）。</summary>
+    public DateTimeOffset? AccountsUpdatedAt { get; private set; }
+
+    /// <summary>新会话默认用的 Claude 账号；null 为主账号（副账号被删也回到主账号）。</summary>
+    public string? DefaultClaudeAccount
+    {
+        get => Settings?.Get(SettingKeys.DefaultClaudeAccount) is { Length: > 0 } name && ClaudeAccounts.Exists(name) ? name : null;
+        set => Settings?.Set(SettingKeys.DefaultClaudeAccount, value ?? "");
+    }
+
+    /// <summary>新会话默认用的 agy 账号；null 为当前本机登录（账号被删也回到 null）。</summary>
+    public string? DefaultAgyAccount
+    {
+        get => Settings?.Get(SettingKeys.DefaultAgyAccount) is { Length: > 0 } name && AgyAccounts.Exists(name) ? name : null;
+        set => Settings?.Set(SettingKeys.DefaultAgyAccount, value ?? "");
+    }
+
+    public string? DefaultAccountFor(SessionTool tool) => tool == SessionTool.Claude ? DefaultClaudeAccount : DefaultAgyAccount;
+
+    public AccountState? AccountState(SessionTool tool, string? name) => _accountStates.GetValueOrDefault(tool.ToWire() + ":" + name);
+
+    public void SetAccountState(SessionTool tool, string? name, AccountState state) =>
+        _accountStates[tool.ToWire() + ":" + name] = state;
+
+    /// <summary>账号显示名：Claude 查到过邮箱带邮箱，agy 优先显示邮箱。</summary>
+    public string AccountLabel(SessionTool tool, string? name)
+    {
+        if (tool == SessionTool.Claude)
+        {
+            return ClaudeAccountLabel(name);
+        }
+        if (name is null)
+        {
+            if (AgyAccounts.CurrentProfileName() is { } current)
+            {
+                return AgyAccountLabel(current);
+            }
+            return "当前登录";
+        }
+        return AgyAccountLabel(name);
+    }
+
+    public string ClaudeAccountLabel(string? name) =>
+        (name is null ? "主账号" : name) + (AccountState(SessionTool.Claude, name)?.Email is { } email ? $"（{email}）" : "");
+
+    public string AgyAccountLabel(string name)
+    {
+        var profile = AgyAccounts.Get(name);
+        if (profile is null)
+        {
+            return name + "（已删除）";
+        }
+        var email = AccountState(SessionTool.Agy, name)?.Email ?? profile.Email;
+        return email is not null ? $"{email}（{name}）" : name;
+    }
+
+    public void ForgetAccount(SessionTool tool, string name) => _accountStates.TryRemove(tool.ToWire() + ":" + name, out _);
+
+    public async Task RefreshAccountAsync(SessionTool tool, string? name, CancellationToken ct = default)
+    {
+        var state = tool == SessionTool.Claude
+            ? CliEnvironment.FindClaude() is { } claude ? await AccountProbe.ClaudeAsync(claude, ClaudeAccounts, name, ct).ConfigureAwait(false) : null
+            : CliEnvironment.FindAgy() is { } agy ? await AccountProbe.AgyAsync(agy, ct).ConfigureAwait(false) : null;
+        if (state is not null)
+        {
+            _accountStates[tool.ToWire() + ":" + name] = state;
+        }
+    }
+
+    /// <summary>串行查全部 agy 账号的额度，每查完一个回调一次；查完清理已删账号的缓存。</summary>
+    public async Task RefreshAgyAccountsAsync(Action onEach, CancellationToken ct = default)
+    {
+        if (CliEnvironment.FindAgy() is not { } agy)
+        {
+            return;
+        }
+        var states = await AccountProbe.AgyAllAsync(agy, AgyAccounts, state =>
+        {
+            if (state.Name is not null)
+            {
+                _accountStates[SessionTool.Agy.ToWire() + ":" + state.Name] = state;
+            }
+            onEach();
+        }, ct).ConfigureAwait(false);
+        var valid = states.Where(s => s.Name is not null).Select(s => SessionTool.Agy.ToWire() + ":" + s.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _accountStates.Keys.Where(k => k.StartsWith(SessionTool.Agy.ToWire() + ":", StringComparison.Ordinal) && !valid.Contains(k)).ToList())
+        {
+            _accountStates.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>并行刷新全部 Claude 账号与串行刷新全部 agy 账号；每查完一个回调一次（后台线程）。</summary>
+    public async Task RefreshAccountsAsync(Action onEach, CancellationToken ct = default)
+    {
+        async Task OneClaude(string? name)
+        {
+            await RefreshAccountAsync(SessionTool.Claude, name, ct).ConfigureAwait(false);
+            onEach();
+        }
+        var tasks = ClaudeAccounts.List().Select(OneClaude).ToList();
+        tasks.Add(OneClaude(null));
+        tasks.Add(RefreshAgyAccountsAsync(onEach, ct));
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        AccountsUpdatedAt = DateTimeOffset.Now;
+    }
+
+    /// <summary>启动时后台检查 agy 的崩溃恢复标记：上次切号或查额度中断时自动恢复原账号。</summary>
+    public async Task RecoverPendingAgyAsync()
+    {
+        try
+        {
+            await AgyAccounts.RecoverPendingAsync().ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // 启动恢复失败不影响 App 正常运行
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            System.Diagnostics.Debug.WriteLine($"agy 崩溃恢复失败：{ex.GetType().Name}");
+        }
+    }
 
     /// <summary>桌面通知（W12）；App 启动时注册。</summary>
     public NotificationService Notifications { get; } = new();
@@ -75,9 +202,16 @@ internal sealed class AppServices : IDisposable
         get => Settings?.GetNotificationsEnabled() ?? true;
         set => Settings?.SetNotificationsEnabled(value);
     }
+
+    /// <summary>点击 .md 文档时是否优先交给指月打开（未装指月时自动回退海印内阅读）。</summary>
+    public bool PreferZhiyueForMarkdown
+    {
+        get => string.Equals(Settings?.Get(SettingKeys.MarkdownOpenMode), ZhiyueApp.OpenModeZhiyue, StringComparison.OrdinalIgnoreCase)
+            && ZhiyueApp.IsInstalled();
+        set => Settings?.Set(SettingKeys.MarkdownOpenMode, value ? ZhiyueApp.OpenModeZhiyue : ZhiyueApp.OpenModeInApp);
+    }
     public CliEnvironmentService CliEnvironment { get; }
     public HostedSessionManager? Hosting { get; }
-    public TokenUsageIndexer? TokenIndexer { get; }
 
     /// <summary>单会话概览（模型、上下文、Token 分项、步骤），按文件大小与修改时间缓存。</summary>
     public SessionStatsReader SessionStats { get; } = new();
@@ -138,7 +272,8 @@ internal sealed class AppServices : IDisposable
     }
 
     /// <summary>某个工具要在海印里对话还缺什么（null 表示可以开始；还没检测过也返回 null）。</summary>
-    public string? MissingFor(SessionTool tool)
+    /// <param name="claudeAccount">Claude 副账号有自己的登录，不看主账号登没登录。</param>
+    public string? MissingFor(SessionTool tool, string? claudeAccount = null)
     {
         var r = LastEnvironment;
         if (r is null)
@@ -150,7 +285,8 @@ internal sealed class AppServices : IDisposable
         {
             if (!r.Claude.Installed) missing.Add("安装 Claude Code");
             if (r.GitBashPath is null) missing.Add("安装 Git（含 Git Bash）");
-            if (r.Claude.Installed && r.ClaudeAuth?.LoggedIn != true) missing.Add("完成官方登录");
+            if (claudeAccount is null && r.Claude.Installed && r.ClaudeAuth?.LoggedIn != true) missing.Add("完成官方登录");
+            if (claudeAccount is not null && AccountState(SessionTool.Claude, claudeAccount) is { LoggedIn: false, Error: null }) missing.Add("到「账号与额度」登录这个副账号");
             if (!r.ClaudeHooks.Installed) missing.Add("接入状态 hooks");
         }
         else
@@ -197,33 +333,8 @@ internal sealed class AppServices : IDisposable
             return [];
         }
         IReadOnlyList<Workspace> workspaces = Workspaces.List(includeHidden: true);
-        return WorkspaceGroups.Build(workspaces, Sessions.List());
-    }
-
-    /// <summary>后台扫一遍会话文件更新每日 token（同一时间只跑一次，出错不影响界面）。</summary>
-    public void IndexTokensInBackground()
-    {
-        if (TokenIndexer is null || Interlocked.Exchange(ref _indexing, 1) != 0)
-        {
-            return;
-        }
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                TokenIndexer.IndexChanged();
-            }
-#pragma warning disable CA1031 // 后台索引失败只跳过
-            catch (Exception ex)
-#pragma warning restore CA1031
-            {
-                System.Diagnostics.Debug.WriteLine($"token 索引失败：{ex.GetType().Name}");
-            }
-            finally
-            {
-                Volatile.Write(ref _indexing, 0);
-            }
-        });
+        var brains = Roles?.List().Where(r => r.IsBrain).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        return WorkspaceGroups.Build(workspaces, Sessions.List(), brains);
     }
 
     private HostingEnvironment CurrentHostingEnvironment() =>
@@ -252,7 +363,6 @@ internal sealed class AppServices : IDisposable
 
     public void Dispose()
     {
-        _tokenTimer?.Dispose();
         Notifications.Dispose();
         Hosting?.Dispose();
         Db?.Dispose();

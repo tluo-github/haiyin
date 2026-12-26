@@ -1,3 +1,5 @@
+using Haiyin.Core.Setup;
+using Haiyin.Core.Storage;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -5,6 +7,7 @@ namespace Haiyin.App.Views;
 
 public sealed partial class WelcomePage : Page
 {
+    private static bool _autoShownThisRun;
     private readonly WallpaperLayer _wallpaper;
 
     public WelcomePage()
@@ -40,13 +43,40 @@ public sealed partial class WelcomePage : Page
 
     private void OnNewChatClick(object sender, RoutedEventArgs e) => App.MainWindow?.OpenNewChat();
 
-    private void OnSetupClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(ToolsPage));
+    private async void OnOnboardingClick(object sender, RoutedEventArgs e) => await ShowOnboardingAsync();
 
-    /// <summary>首次启动引导：Claude Code 和 agy 都还不能用时提示去「权限与工具」。</summary>
+    /// <summary>首次启动引导：Claude Code 和 agy 都还不能用时提示，且本次未点过「稍后再说」时自动弹出一次向导。</summary>
     private void UpdateSetupBanner()
     {
         var r = App.Services.LastEnvironment;
-        SetupBar.IsOpen = r is not null && !r.ClaudeReady && !r.AgyReady;
+        SetupBar.IsOpen = r is not null && !OnboardingProgress.IsReady(r);
+        var dismissed = App.Services.Settings?.GetBool(SettingKeys.OnboardingDismissed, fallback: false) ?? false;
+        if (!_autoShownThisRun && XamlRoot is not null && OnboardingProgress.ShouldShowOnLaunch(r, dismissed))
+        {
+            _autoShownThisRun = true;
+            _ = ShowOnboardingAsync();
+        }
+    }
+
+    private async Task ShowOnboardingAsync()
+    {
+        if (XamlRoot is null)
+        {
+            return;
+        }
+        var outcome = await OnboardingDialog.ShowAsync(XamlRoot, ActualTheme);
+        switch (outcome)
+        {
+            case OnboardingDialog.Outcome.OpenTools:
+                Frame.Navigate(typeof(ToolsPage));
+                break;
+            case OnboardingDialog.Outcome.StartChat:
+                App.MainWindow?.OpenNewChat();
+                break;
+            default:
+                App.Services.Settings?.SetBool(SettingKeys.OnboardingDismissed, true);
+                break;
+        }
     }
 
     private void OnSkillsClick(object sender, RoutedEventArgs e) =>

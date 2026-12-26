@@ -84,8 +84,8 @@ public static class TimelineBlocks
     public static ToolKind Classify(string? toolName) => (toolName ?? "").Trim() switch
     {
         "Read" or "NotebookRead" or "view_file" or "read_file" or "list_dir" or "LS" => ToolKind.Read,
-        "Write" or "write_to_file" or "create_file" => ToolKind.Write,
-        "Edit" or "MultiEdit" or "NotebookEdit" or "replace_file_content" or "multi_replace_file_content" => ToolKind.Edit,
+        "Write" or "write_to_file" or "write_file" or "create_file" => ToolKind.Write,
+        "Edit" or "MultiEdit" or "NotebookEdit" or "replace_file_content" or "multi_replace_file_content" or "edit_file" => ToolKind.Edit,
         "Bash" or "PowerShell" or "run_command" or "BashOutput" or "KillShell" => ToolKind.Command,
         "Grep" or "Glob" or "WebSearch" or "WebFetch" or "grep_search" or "find_by_name" or "search_web" or "read_url_content" => ToolKind.Search,
         _ => ToolKind.Other,

@@ -101,7 +101,8 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        if (HandOverToRunningInstance())
+        // 由安装程序拉起时先重开一次；要在占用单实例标记之前
+        if (RedirectionGuard.RelaunchIfNeeded(Haiyin.Core.HaiyinPaths.Default) || HandOverToRunningInstance())
         {
             Environment.Exit(0);
             return;
@@ -111,17 +112,26 @@ public partial class App : Application
         Services.Notifications.Register();
         var queueForNotifications = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         Services.Notifications.Invoked += (_, id) => queueForNotifications.TryEnqueue(() => MainWindow?.OpenFromNotification(id));
+        var startMinimized = Haiyin.Core.Setup.StartupRegistration.IsMinimizedLaunch(Environment.GetCommandLineArgs().Skip(1));
+        var launchSession = Haiyin.App.Services.NotificationService.SessionFromLaunch();
         _window = new MainWindow();
         _window.Closed += (_, _) => Services.Dispose();
-        _window.Activate();
+        if (startMinimized && launchSession is null && _window.StartHiddenInTray())
+        {
+            // 开机自启动静默收进右下角托盘：不弹首次气泡、不抢前台焦点
+        }
+        else
+        {
+            _window.Activate();
+        }
         ListenForShowRequests();
         // 被点击通知拉起：直接打开那个会话
-        if (Haiyin.App.Services.NotificationService.SessionFromLaunch() is { } launchSession)
+        if (launchSession is not null)
         {
             _window.OpenFromNotification(launchSession);
         }
         StartInboxServer();
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
@@ -136,7 +146,8 @@ public partial class App : Application
             {
                 System.Diagnostics.Debug.WriteLine($"haiyin.exe 部署或 agy hook 修正失败：{ex.GetType().Name}");
             }
-            return Services.RefreshEnvironmentAsync();
+            await Services.RecoverPendingAgyAsync().ConfigureAwait(false);
+            return await Services.RefreshEnvironmentAsync().ConfigureAwait(false);
         });
     }
 }

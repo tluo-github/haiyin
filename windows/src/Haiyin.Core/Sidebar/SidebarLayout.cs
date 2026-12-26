@@ -28,6 +28,8 @@ public sealed record SidebarGroupView(WorkspaceGroup Group, string Key, IReadOnl
 /// </summary>
 public static class SidebarLayout
 {
+    /// <summary>每个工作区默认展示的最近历史会话条数（小白打开就能直接看到最近会话，不必先点「加载更多」）。</summary>
+    public const int DefaultOfflineVisible = 5;
     public const int OfflinePageSize = 5;
 
     /// <summary>「未归属工作区」组的折叠 / 分页键。</summary>
@@ -96,7 +98,7 @@ public static class SidebarLayout
 
             var online = group.Sessions.Where(s => s.IsOnline).ToList();
             var offline = group.Sessions.Where(s => !s.IsOnline).ToList();
-            var shown = Math.Clamp(extraOffline.GetValueOrDefault(key), 0, offline.Count);
+            var shown = Math.Clamp(DefaultOfflineVisible + extraOffline.GetValueOrDefault(key), 0, offline.Count);
             var visible = online.Concat(offline.Take(shown)).ToList();
             var remaining = offline.Count - shown;
 

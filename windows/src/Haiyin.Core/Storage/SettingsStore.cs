@@ -17,6 +17,12 @@ public static class SettingKeys
     public const string RightPaneOpen = "ui.right_pane_open";
     /// <summary>左栏折叠的工作区（JSON 字符串数组，见 <c>SidebarLayout.ParseKeys</c>）。</summary>
     public const string SidebarCollapsedWorkspaces = "sidebar.collapsed_workspaces";
+    /// <summary>左栏未读会话 id（JSON 字符串数组，见 <c>UnreadTracker.ParseIds</c>）。</summary>
+    public const string UnreadSessions = "sidebar.unread_sessions";
+    /// <summary>是否已关闭首次打开引导向导（不再自动弹出）。</summary>
+    public const string OnboardingDismissed = "onboarding.dismissed";
+    /// <summary>Markdown 文件打开方式：in_app（海印内阅读，默认）或 zhiyue（优先用指月打开）。</summary>
+    public const string MarkdownOpenMode = "markdown.open_mode";
     /// <summary>对话区背景图（本地路径，不复制原图）。</summary>
     public const string WallpaperPath = "wallpaper.path";
     /// <summary>背景图浓度 0.15～1.0，默认 0.85。</summary>
@@ -27,6 +33,10 @@ public static class SettingKeys
     public const string TrayHintShown = "tray.hint_shown";
     /// <summary>新建对话的全局默认 AI 工具（claude / agy，没设为 Claude Code）。</summary>
     public const string DefaultTool = "chat.default_tool";
+    /// <summary>新会话默认用的 Claude 副账号名（空 = 主账号）。</summary>
+    public const string DefaultClaudeAccount = "accounts.claude_default";
+    /// <summary>新会话默认用的 agy 账号名（空 = 用当前本机登录）。</summary>
+    public const string DefaultAgyAccount = "accounts.agy_default";
     /// <summary>微信流根目录（默认「文档\微信流」）。</summary>
     public const string WeChatRoot = "wechat.root";
     /// <summary>旧版总持同步游标：功能已去掉，只用来在导出备份时清掉旧值。</summary>

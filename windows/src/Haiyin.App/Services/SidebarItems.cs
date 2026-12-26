@@ -8,7 +8,7 @@ namespace Haiyin.App.Services;
 /// <summary>左栏工作区分组的显示数据（x:Bind 用）。颜色全在 XAML 里走主题资源，这里只给可见性。</summary>
 public sealed class SidebarGroupItem
 {
-    internal SidebarGroupItem(SidebarGroupView view, string? selectedSessionId)
+    internal SidebarGroupItem(SidebarGroupView view, string? selectedSessionId, IReadOnlySet<string>? unreadIds = null)
     {
         var group = view.Group;
         Key = view.Key;
@@ -32,7 +32,7 @@ public sealed class SidebarGroupItem
         DefaultIconVisibility = ColorBrush is null ? Visibility.Visible : Visibility.Collapsed;
         ColorIconVisibility = ColorBrush is null ? Visibility.Collapsed : Visibility.Visible;
         Chevron = view.Collapsed ? "\uE76C" : "\uE70D";
-        Sessions = view.Visible.Select(s => new SidebarSessionItem(s, s.Id == selectedSessionId)).ToList();
+        Sessions = view.Visible.Select(s => new SidebarSessionItem(s, s.Id == selectedSessionId, unreadIds?.Contains(s.Id) == true)).ToList();
         RemainingOffline = view.RemainingOffline;
         LoadMoreText = string.Format(CultureInfo.CurrentCulture, "加载更多（剩余 {0} 条）", view.RemainingOffline);
         LoadMoreVisibility = view.RemainingOffline > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -66,10 +66,10 @@ public sealed class SidebarGroupItem
     internal static string Count(int n, string label) => string.Format(CultureInfo.CurrentCulture, "{0} {1}", n, label);
 }
 
-/// <summary>左栏一条会话：五态圆点、选中高亮、悬停说明。</summary>
+/// <summary>左栏一条会话：五态圆点、未读红点、选中高亮、悬停说明。</summary>
 public sealed class SidebarSessionItem
 {
-    internal SidebarSessionItem(Session session, bool selected)
+    internal SidebarSessionItem(Session session, bool selected, bool unread = false)
     {
         Session = session;
         Id = session.Id;
@@ -81,23 +81,25 @@ public sealed class SidebarSessionItem
             SessionStatus.Error => "出错了",
             SessionStatus.Done => "已回复",
             SessionStatus.Idle => "在线 · 空闲",
-            _ => "离线",
+            _ => "随时可继续",
         };
         ToolLabel = session.Tool == SessionTool.Claude ? "Claude" : "agy";
         IsOnline = session.IsOnline;
+        IsUnread = unread;
         var last = session.UpdatedAt == default ? "" : $"\n最近活动：{session.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
-        ToolTip = $"{Title}\n{ToolLabel} · {status}\n{session.Cwd}{last}";
+        ToolTip = $"{Title}{(unread ? "（未读）" : "")}\n{ToolLabel} · {status}\n{session.Cwd}{last}";
 
         WorkingDot = Show(session.Status == SessionStatus.Working);
         WaitingDot = Show(session.Status == SessionStatus.Waiting);
         ErrorDot = Show(session.Status == SessionStatus.Error);
         ReadyDot = Show(session.Status is SessionStatus.Done or SessionStatus.Idle);
+        UnreadDot = Show(unread);
         // 选中的行只用中性灰底，状态看右侧圆点
         WorkingRow = Show(session.Status == SessionStatus.Working && !selected);
         WaitingRow = Show(session.Status == SessionStatus.Waiting && !selected);
         ClaudeTile = Show(session.Tool == SessionTool.Claude);
         AgyTile = Show(session.Tool != SessionTool.Claude);
-        TitleWeight = session.IsOnline ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+        TitleWeight = session.IsOnline || unread ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
         SelectedVisibility = Show(selected);
     }
 
@@ -107,6 +109,7 @@ public sealed class SidebarSessionItem
     public string ToolLabel { get; }
     public string ToolTip { get; }
     public bool IsOnline { get; }
+    public bool IsUnread { get; }
     public Visibility WorkingRow { get; }
     public Visibility WaitingRow { get; }
     public Visibility ClaudeTile { get; }
@@ -116,6 +119,7 @@ public sealed class SidebarSessionItem
     public Visibility WaitingDot { get; }
     public Visibility ErrorDot { get; }
     public Visibility ReadyDot { get; }
+    public Visibility UnreadDot { get; }
     public Visibility SelectedVisibility { get; }
 
     private static Visibility Show(bool value) => value ? Visibility.Visible : Visibility.Collapsed;

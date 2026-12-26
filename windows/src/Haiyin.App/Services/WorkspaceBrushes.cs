@@ -16,10 +16,16 @@ internal static class WorkspaceBrushes
 
     public static SolidColorBrush? For(string? colorKey)
     {
-        if (WorkspaceLook.HexOf(colorKey) is not { } hex)
-        {
-            return null;
-        }
+        return WorkspaceLook.HexOf(colorKey) is { } hex ? FromHex(hex) : null;
+    }
+
+    public static SolidColorBrush White { get; } = new(Microsoft.UI.Colors.White);
+
+    /// <summary>角色头像颜色。</summary>
+    public static SolidColorBrush ForRole(string? colorKey) => FromHex(Haiyin.Core.Roles.RoleLook.ColorOf(colorKey).Hex);
+
+    private static SolidColorBrush FromHex(string hex)
+    {
         if (!Cache.TryGetValue(hex, out var brush))
         {
             var rgb = uint.Parse(hex.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture);

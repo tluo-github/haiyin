@@ -111,16 +111,16 @@ public class WorkspaceGroupsTests
     }
 
     [Fact]
-    public void DefaultShowsOnlyOnlineWithLoadMoreRemaining()
+    public void DefaultShowsOnlinePlusRecentOfflineWithLoadMoreRemaining()
     {
         var views = SidebarLayout.Arrange(Sample(), SidebarFilter.All, NoKeys, NoExtra);
 
         Assert.Equal(["a", "b", "c"], views.Select(v => v.Key));
-        Assert.Equal(["a-work", "a-wait"], views[0].Visible.Select(s => s.Id));
-        Assert.Equal(12, views[0].RemainingOffline);
-        Assert.Equal(["b-err"], views[1].Visible.Select(s => s.Id));
-        Assert.Empty(views[2].Visible);
-        Assert.Equal(1, views[2].RemainingOffline);
+        Assert.Equal(["a-work", "a-wait", "a-off00", "a-off01", "a-off02", "a-off03", "a-off04"], views[0].Visible.Select(s => s.Id));
+        Assert.Equal(7, views[0].RemainingOffline);
+        Assert.Equal(["b-err", "b-off"], views[1].Visible.Select(s => s.Id));
+        Assert.Equal(["c-off"], views[2].Visible.Select(s => s.Id));
+        Assert.Equal(0, views[2].RemainingOffline);
     }
 
     [Fact]
@@ -128,8 +128,9 @@ public class WorkspaceGroupsTests
     {
         var extra = new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = SidebarLayout.OfflinePageSize };
         var first = SidebarLayout.Arrange(Sample(), SidebarFilter.All, NoKeys, extra)[0];
-        Assert.Equal(["a-work", "a-wait", "a-off00", "a-off01", "a-off02", "a-off03", "a-off04"], first.Visible.Select(s => s.Id));
-        Assert.Equal(7, first.RemainingOffline);
+        Assert.Equal(["a-work", "a-wait", "a-off00", "a-off01", "a-off02", "a-off03", "a-off04", "a-off05", "a-off06", "a-off07", "a-off08", "a-off09"],
+            first.Visible.Select(s => s.Id));
+        Assert.Equal(2, first.RemainingOffline);
 
         extra["a"] = SidebarLayout.OfflinePageSize * 3; // 超过总数时封顶
         var all = SidebarLayout.Arrange(Sample(), SidebarFilter.All, NoKeys, extra)[0];
@@ -183,8 +184,8 @@ public class WorkspaceGroupsTests
     {
         var view = SidebarLayout.Arrange(Sample(), SidebarFilter.All, NoKeys, NoExtra, selectedSessionId: "a-off09")[0];
 
-        Assert.Equal(["a-work", "a-wait", "a-off09"], view.Visible.Select(s => s.Id));
-        Assert.Equal(11, view.RemainingOffline);
+        Assert.Equal(["a-work", "a-wait", "a-off00", "a-off01", "a-off02", "a-off03", "a-off04", "a-off09"], view.Visible.Select(s => s.Id));
+        Assert.Equal(6, view.RemainingOffline);
     }
 
     [Fact]

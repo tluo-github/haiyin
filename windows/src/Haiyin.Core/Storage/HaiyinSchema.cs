@@ -97,6 +97,25 @@ internal static class HaiyinSchema
               updated_at TEXT NOT NULL
             );
             """),
+        // v5：角色（W22，列与 Mac 端 roles 表同名）；会话记住用的角色与 Claude 账号（W23，空 = 主账号）。
+        new(5, """
+            CREATE TABLE roles (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              summary TEXT NOT NULL DEFAULT '',
+              project TEXT,
+              color TEXT NOT NULL DEFAULT 'cyan',
+              is_brain INTEGER NOT NULL DEFAULT 0,
+              rule_files_json TEXT NOT NULL DEFAULT '[]',
+              prompt TEXT NOT NULL DEFAULT '',
+              tools_json TEXT NOT NULL DEFAULT '["claude","agy"]',
+              enabled INTEGER NOT NULL DEFAULT 1,
+              sort_order INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL
+            );
+            ALTER TABLE sessions ADD COLUMN role_id TEXT;
+            ALTER TABLE sessions ADD COLUMN account TEXT;
+            """),
     ];
 
     public static int LatestVersion => Migrations[^1].Version;

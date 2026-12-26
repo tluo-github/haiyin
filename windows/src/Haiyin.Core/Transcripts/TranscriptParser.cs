@@ -46,6 +46,61 @@ public sealed partial class TranscriptParser(SessionTool tool)
     /// </summary>
     public IReadOnlyList<QueuedMessage> Queued => _queue.FindAll(q => q.Text.Length > 0);
 
+    /// <summary>
+    /// 将 agy 忙时在内存里记下的待处理消息与已落盘时间线对账：
+    /// 一旦对应文本作为新的 <c>USER_INPUT</c> 出现在时间线里（时间戳不早于发送前 5 秒，按先后一对一消费），
+    /// 就从排队列表中摘除，避免重复显示或残留幽灵气泡。
+    /// </summary>
+    public static IReadOnlyList<QueuedMessage> UnmatchedPending(
+        IReadOnlyList<QueuedMessage> pending,
+        IReadOnlyList<TranscriptItem> items)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        ArgumentNullException.ThrowIfNull(items);
+        if (pending.Count == 0)
+        {
+            return [];
+        }
+        var remaining = new List<QueuedMessage>(pending.Count);
+        var searchFrom = 0;
+        foreach (var q in pending)
+        {
+            var expected = q.Text.Trim();
+            if (expected.Length == 0)
+            {
+                continue;
+            }
+            var cutoff = q.Timestamp is { } sent ? sent - TimeSpan.FromSeconds(5) : (DateTimeOffset?)null;
+            var matched = -1;
+            for (var i = searchFrom; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (item.Kind != TranscriptItemKind.User)
+                {
+                    continue;
+                }
+                if (cutoff is { } min && item.Timestamp is { } at && at < min)
+                {
+                    continue;
+                }
+                if (string.Equals(item.Text.Trim(), expected, StringComparison.Ordinal))
+                {
+                    matched = i;
+                    break;
+                }
+            }
+            if (matched >= 0)
+            {
+                searchFrom = matched + 1;
+            }
+            else
+            {
+                remaining.Add(q);
+            }
+        }
+        return remaining;
+    }
+
     /// <summary>本轮（最近一条用户消息起）开始时间。</summary>
     public DateTimeOffset? TurnStartedAt { get; private set; }
 
@@ -238,9 +293,11 @@ public sealed partial class TranscriptParser(SessionTool tool)
     private void FeedAgy(JsonElement o)
     {
         var ts = Time(o, "created_at") ?? Time(o, "timestamp");
-        switch (HookParser.Str(o, "type"))
+        var type = HookParser.Str(o, "type");
+        switch (type)
         {
             case "USER_INPUT":
+                ResolveLeftoverAgyTools();
                 var request = HookParser.NonEmpty(AgyRequest(HookParser.Str(o, "content") ?? ""));
                 if (request is not null)
                 {
@@ -248,6 +305,8 @@ public sealed partial class TranscriptParser(SessionTool tool)
                 }
                 break;
             case "PLANNER_RESPONSE":
+                // 进入新一轮规划回复时，之前未收到显式 GENERIC 回执的工具调用均已结束
+                ResolveLeftoverAgyTools();
                 TrackOutput(o.TryGetProperty("step_index", out var step) ? $"step_{step.GetRawText()}" : null, o);
                 var reply = HookParser.Str(o, "content");
                 if (reply is not null)
@@ -265,14 +324,38 @@ public sealed partial class TranscriptParser(SessionTool tool)
                 }
                 break;
             case "GENERIC":
-                var status = HookParser.Str(o, "status")?.ToUpperInvariant();
-                if (status is "RUNNING" or "PENDING" || !_agyPendingTools.TryDequeue(out var index))
-                {
-                    break;
-                }
-                Resolve(index, status == "ERROR" ? ToolCallStatus.Failed : ToolCallStatus.Ok, status,
-                    HookParser.Str(o, "content") ?? (o.TryGetProperty("content", out var c) ? c.GetRawText() : null), status == "ERROR");
+                CompleteOneAgyTool(o);
                 break;
+            default:
+                // agy 部分工具记录不走 GENERIC，只要带完成/错误状态同样回填
+                if (type is not ("CHECKPOINT" or "EPHEMERAL_MESSAGE") && HookParser.Str(o, "status") is not null)
+                {
+                    CompleteOneAgyTool(o);
+                }
+                break;
+        }
+    }
+
+    private void CompleteOneAgyTool(JsonElement o)
+    {
+        var status = HookParser.Str(o, "status")?.ToUpperInvariant();
+        if (status is "RUNNING" or "PENDING" or null || !_agyPendingTools.TryDequeue(out var index))
+        {
+            return;
+        }
+        var isError = status is "ERROR" or "FAILED" or "CANCELLED";
+        Resolve(index, isError ? ToolCallStatus.Failed : ToolCallStatus.Ok, status,
+            HookParser.Str(o, "content") ?? (o.TryGetProperty("content", out var c) ? c.GetRawText() : null), isError);
+    }
+
+    private void ResolveLeftoverAgyTools()
+    {
+        while (_agyPendingTools.TryDequeue(out var index))
+        {
+            if (index >= 0 && index < _items.Count && _items[index].Kind == TranscriptItemKind.Tool && _items[index].ToolStatus == ToolCallStatus.Pending)
+            {
+                Resolve(index, ToolCallStatus.Ok, null, null, false);
+            }
         }
     }
 

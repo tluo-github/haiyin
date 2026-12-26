@@ -31,23 +31,31 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <ContentPresenter x:Name="RolePillHost" Grid.Column="1" VerticalAlignment="Center" />
                 <TextBlock x:Name="TitleText" FontSize="15" FontWeight="SemiBold" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" />
-                <ProgressRing x:Name="HeaderRing" Grid.Column="1" Width="14" Height="14" IsActive="False" Visibility="Collapsed"
+                <ProgressRing x:Name="HeaderRing" Grid.Column="2" Width="14" Height="14" IsActive="False" Visibility="Collapsed"
                               Foreground="{ThemeResource StateWorkingBrush}" VerticalAlignment="Center" />
             </Grid>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button x:Name="HeaderInterrupt" Content="打断" Style="{StaticResource ChipButtonStyle}" Click="OnInterruptClick" Visibility="Collapsed"
                         ToolTipService.ToolTip="打断 AI 正在做的事（Esc）" AutomationProperties.Name="打断当前任务" />
-                <Button Content="在终端打开" Style="{StaticResource ChipButtonStyle}" Click="OnOpenTerminalClick" AutomationProperties.Name="在终端打开"
-                        ToolTipService.ToolTip="在 Windows Terminal 里实时查看并操作这个会话（关掉终端不会结束会话）" />
                 <Button Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="更多操作" ToolTipService.ToolTip="更多操作">
                     <FontIcon Glyph="&#xE712;" FontSize="14" />
                     <Button.Flyout>
-                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                        <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="OnMoreMenuOpening">
+                            <MenuFlyoutSubItem x:Name="AccountMenu" Text="换账号" Visibility="Collapsed">
+                                <MenuFlyoutSubItem.Icon><FontIcon Glyph="&#xE779;" /></MenuFlyoutSubItem.Icon>
+                            </MenuFlyoutSubItem>
+                            <MenuFlyoutItem Text="在终端打开" Click="OnOpenTerminalClick"
+                                            ToolTipService.ToolTip="在 Windows Terminal 里查看并操作这个会话">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE756;" /></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
                             <MenuFlyoutItem x:Name="OutputButton" Text="后台终端输出" Click="OnShowOutputClick">
                                 <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE9D9;" /></MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
+                            <MenuFlyoutSeparator />
                             <MenuFlyoutItem x:Name="StopButton" Text="结束会话" Click="OnStopClick"
                                             ToolTipService.ToolTip="结束后台进程，之后发消息会自动恢复会话">
                                 <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7E8;" /></MenuFlyoutItem.Icon>
@@ -210,30 +218,26 @@
                 </StackPanel>
             </Border>
 
-            <!-- 卡片下方：左边状态，右边模型 -->
+            <!-- 卡片下方：有状态或模型名时显示，空态自动收起把空间留给正文 -->
             <Border x:Name="StatusPlate">
-            <Grid x:Name="StatusLine" ColumnSpacing="7" Padding="6,0,6,0" MinHeight="20">
+            <Grid x:Name="StatusLine" ColumnSpacing="7" Padding="6,0,6,0">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="8" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Ellipse x:Name="WorkingDot" Width="8" Height="8" Fill="{ThemeResource StateWorkingBrush}" />
-                <Ellipse x:Name="WaitingDot" Width="8" Height="8" Fill="{ThemeResource StateWaitingBrush}" />
-                <Ellipse x:Name="OnlineDot" Width="8" Height="8" Fill="{ThemeResource StateDoneBrush}" />
-                <Ellipse x:Name="ErrorDot" Width="8" Height="8" Fill="{ThemeResource StateErrorBrush}" />
-                <Ellipse x:Name="OfflineDot" Width="8" Height="8" Fill="{ThemeResource StateIdleBrush}" />
+                <Grid x:Name="StatusDotHost" Width="8" Height="8" VerticalAlignment="Center">
+                    <Ellipse x:Name="WorkingDot" Width="8" Height="8" Fill="{ThemeResource StateWorkingBrush}" />
+                    <Ellipse x:Name="WaitingDot" Width="8" Height="8" Fill="{ThemeResource StateWaitingBrush}" />
+                    <Ellipse x:Name="OnlineDot" Width="8" Height="8" Fill="{ThemeResource StateDoneBrush}" />
+                    <Ellipse x:Name="ErrorDot" Width="8" Height="8" Fill="{ThemeResource StateErrorBrush}" />
+                </Grid>
                 <TextBlock x:Name="StatusLineText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <Button x:Name="ResumeButton" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" Visibility="Collapsed" Click="OnResumeClick" Padding="6,1,6,2"
-                        VerticalAlignment="Center" ToolTipService.ToolTip="在后台恢复这个会话，不用先发消息">
-                    <TextBlock Text="后台恢复" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                </Button>
-                <TextBlock x:Name="StatusLineDetail" Grid.Column="3" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center"
+                <TextBlock x:Name="StatusLineDetail" Grid.Column="2" Style="{StaticResource TertiaryCaptionStyle}" VerticalAlignment="Center"
                            TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="ModelText" Grid.Column="4" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                <TextBlock x:Name="ModelText" Grid.Column="3" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </Grid>
             </Border>

@@ -64,6 +64,10 @@ public sealed record Session
     public string? TranscriptPath { get; init; }
     public string Status { get; init; } = SessionStatus.Offline;
     public string? WechatChatName { get; init; }
+    /// <summary>新建时选的角色；没选为 null（自由对话）。</summary>
+    public string? RoleId { get; init; }
+    /// <summary>用的 Claude 副账号名；null 为主账号。</summary>
+    public string? Account { get; init; }
     /// <summary>首次写入时由 Store 填写，之后不变。</summary>
     public DateTimeOffset CreatedAt { get; init; }
     /// <summary>由 Store 写入时自动刷新。</summary>

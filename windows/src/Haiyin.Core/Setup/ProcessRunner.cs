@@ -14,6 +14,7 @@ public static class ProcessRunner
         TimeSpan timeout,
         Action<string>? onLine = null,
         string? workingDirectory = null,
+        IReadOnlyDictionary<string, string?>? environment = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
@@ -32,6 +33,11 @@ public static class ProcessRunner
         foreach (var arg in arguments)
         {
             psi.ArgumentList.Add(arg);
+        }
+
+        foreach (var (key, value) in environment ?? new Dictionary<string, string?>())
+        {
+            psi.Environment[key] = value;
         }
 
         var output = new StringBuilder();

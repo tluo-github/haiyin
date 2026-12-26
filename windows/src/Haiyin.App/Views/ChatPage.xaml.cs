@@ -48,6 +48,7 @@ public sealed partial class ChatPage : Page
     private IReadOnlyList<TimelineBlock> _blocks = [];
     private int _windowStart = -1;
     private bool? _lastInteractive;
+    private bool? _lastWorking;
     private string? _lastPaneKey;
     private readonly WallpaperLayer _wallpaper;
     private bool _wallpaperOn;
@@ -238,10 +239,30 @@ public sealed partial class ChatPage : Page
     {
         // CLI 还在启动时，首条消息也先显示出来，免得看着像没发出去
         var opening = Hosting?.OpeningMessage(_sessionId);
-        var queued = opening is not null ? [(Text: opening, Note: "正在启动 AI · 就绪后马上送达")]
-            : IsRunning && s.Status == SessionStatus.Working
-                ? (_parser?.Queued ?? []).Select(q => (q.Text, Note: "排队中 · AI 做完手上这一步就会读到")).ToList()
-                : [];
+        List<(string Text, string Note)> queued;
+        if (opening is not null)
+        {
+            queued = [(opening, "正在启动 AI · 就绪后马上送达")];
+        }
+        else if (IsRunning && s.Status == SessionStatus.Working)
+        {
+            var items = s.Tool == SessionTool.Agy
+                ? TranscriptParser.UnmatchedPending(Hosting?.PendingInputs(_sessionId) ?? [], AllItems())
+                : (_parser?.Queued ?? []);
+            queued = items.Select(q => (q.Text, "排队中 · AI 做完手上这一步就会读到")).ToList();
+        }
+        else if (IsRunning && Hosting?.ActivePendingSend(_sessionId) is { } pending
+            && TranscriptParser.UnmatchedPending([new QueuedMessage(pending.Text, pending.SentAt)], AllItems()).Count > 0)
+        {
+            var note = pending.Status == DeliveryStatus.Unconfirmed
+                ? "暂未收到送达回执 · 可重发或点「在终端打开」查看"
+                : "正在确认送达…";
+            queued = [(pending.Text, note)];
+        }
+        else
+        {
+            queued = [];
+        }
         var key = string.Join('\u001f', queued.Select(q => q.Note + q.Text));
         EmptyText.Visibility = _views.Count == 0 && queued.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (key == _queuedKey)
@@ -329,7 +350,7 @@ public sealed partial class ChatPage : Page
         // 工作中时长一直在走，每分钟重画一次
         var working = IsRunning && s.Status == SessionStatus.Working;
         var minutes = working ? DateTimeOffset.Now.ToUnixTimeSeconds() / 60 : 0;
-        var key = $"{s.Status}|{IsRunning}|{s.Title}|{s.WorkspaceId}|{items.Count}|{_parser?.TurnOutputTokens}|{_stats?.GetHashCode()}|{minutes}";
+        var key = $"{s.Status}|{IsRunning}|{s.Title}|{s.WorkspaceId}|{s.Account}|{items.Count}|{_parser?.TurnOutputTokens}|{_stats?.GetHashCode()}|{minutes}";
         if (key == _lastPaneKey)
         {
             return;
@@ -349,27 +370,35 @@ public sealed partial class ChatPage : Page
         var name = string.IsNullOrWhiteSpace(s.Title) ? "新对话" : s.Title;
         var workspace = s.WorkspaceId is { } wsId ? App.Services.Workspaces?.Get(wsId)?.Name : null;
         TitleText.Text = workspace is null ? name : $"{workspace} · {name}";
+        ShowRolePill();
         var toolName = s.Tool == SessionTool.Claude ? "Claude Code" : "agy";
         ToolTipService.SetToolTip(TitleText, $"{name}\n{toolName} · {s.Cwd}");
         ClaudeTile.Visibility = s.Tool == SessionTool.Claude ? Visibility.Visible : Visibility.Collapsed;
         AgyTile.Visibility = s.Tool == SessionTool.Claude ? Visibility.Collapsed : Visibility.Visible;
         var running = IsRunning;
+        var opening = Hosting?.OpeningMessage(_sessionId) is not null;
         var (text, kind) = StatusText(s.Status, running);
-        WorkingDot.Visibility = kind == "working" ? Visibility.Visible : Visibility.Collapsed;
-        WaitingDot.Visibility = kind == "waiting" ? Visibility.Visible : Visibility.Collapsed;
-        OnlineDot.Visibility = kind == "online" ? Visibility.Visible : Visibility.Collapsed;
-        ErrorDot.Visibility = kind == "error" ? Visibility.Visible : Visibility.Collapsed;
-        OfflineDot.Visibility = kind == "offline" ? Visibility.Visible : Visibility.Collapsed;
-        StatusLineText.Text = Hosting?.OpeningMessage(_sessionId) is not null ? "正在启动" : running ? text : "未运行";
-        // 工作中 / 等确认的详情已经显示在输入框上方，这里不重复
+        StatusDotHost.Visibility = running || opening ? Visibility.Visible : Visibility.Collapsed;
+        WorkingDot.Visibility = kind == "working" || opening ? Visibility.Visible : Visibility.Collapsed;
+        WaitingDot.Visibility = !opening && kind == "waiting" ? Visibility.Visible : Visibility.Collapsed;
+        OnlineDot.Visibility = !opening && kind == "online" ? Visibility.Visible : Visibility.Collapsed;
+        ErrorDot.Visibility = !opening && kind == "error" ? Visibility.Visible : Visibility.Collapsed;
+        StatusLineText.Text = opening ? "正在启动" : running ? text : "";
+        StatusLineText.Visibility = StatusLineText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 工作中 / 等确认的详情已经显示在输入框上方，这里不重复；不露「未运行 / 后台恢复」，输入直接自动续聊
         StatusLineDetail.Text = kind switch
         {
             "working" or "waiting" => "",
             "error" when Hosting?.LatestHook(_sessionId)?.Detail is { } detail => "· " + (detail.Length <= 60 ? detail : detail[..60] + "…"),
-            _ => _stats?.LastAt is { } last ? $"· 最近活动 {last.ToLocalTime():MM-dd HH:mm}" : "",
+            _ when running || opening => _stats?.LastAt is { } last ? $"· 最近活动 {last.ToLocalTime():MM-dd HH:mm}" : "",
+            _ => _stats?.LastAt is { } last ? $"最近活动 {last.ToLocalTime():MM-dd HH:mm}" : "",
         };
-        ResumeButton.Visibility = !running && Hosting is not null ? Visibility.Visible : Visibility.Collapsed;
         ModelText.Text = _stats?.Model ?? "";
+        var hasStatus = StatusDotHost.Visibility == Visibility.Visible
+            || StatusLineText.Text.Length > 0
+            || StatusLineDetail.Text.Length > 0
+            || ModelText.Text.Length > 0;
+        StatusPlate.Visibility = hasStatus ? Visibility.Visible : Visibility.Collapsed;
 
         var working = running && s.Status == SessionStatus.Working;
         var interruptSent = working && DateTimeOffset.Now < _interruptNoticeUntil;
@@ -394,7 +423,7 @@ public sealed partial class ChatPage : Page
         SessionStatus.Error => ("出错了", "error"),
         SessionStatus.Done => ("已回复", "online"),
         _ => ("在线 · 空闲", "online"),
-    } : ("未运行 · 发消息会自动恢复", "offline");
+    } : ("就绪", "ready");
 
     // ---------------- 「正在做什么」条 ----------------
 
@@ -590,6 +619,13 @@ public sealed partial class ChatPage : Page
         var path = TranscriptLocator.Resolve(s, App.Services.UserProfile);
         if (path is null)
         {
+            if (_pager is not null)
+            {
+                _pager = null;
+                _parser = null;
+                _stats = null;
+                ClearTimeline();
+            }
             return;
         }
         var fresh = false;
@@ -626,13 +662,15 @@ public sealed partial class ChatPage : Page
         {
             _ = RefreshStatsAsync(path, s.Tool);
         }
-        // 空闲轮询：没有新行、也没有运行状态变化（询问卡片能否作答）就什么都不做
+        // 空闲轮询：没有新行、运行/工作状态也没变（询问卡片能否作答、最后工具胶囊要不要转圈）就什么都不做
         var interactive = IsRunning;
-        if (lines.Count == 0 && !fresh && interactive == _lastInteractive)
+        var working = interactive && s.Status == SessionStatus.Working;
+        if (lines.Count == 0 && !fresh && interactive == _lastInteractive && working == _lastWorking)
         {
             return;
         }
         _lastInteractive = interactive;
+        _lastWorking = working;
         if (lines.Count > 0 || fresh)
         {
             var previous = LastMessageBlock(_blocks);
@@ -647,6 +685,7 @@ public sealed partial class ChatPage : Page
             }
             _windowStart = -1;
             _lastInteractive = interactive;
+            _lastWorking = working;
         }
         SyncTimeline(lines.Count > 0);
     }
@@ -722,6 +761,10 @@ public sealed partial class ChatPage : Page
         _blocks = [];
         _windowStart = -1;
         _lastInteractive = null;
+        _lastWorking = null;
+        _shownSteps = null;
+        _lastPaneKey = null;
+        StepsStrip.Visibility = Visibility.Collapsed;
         _pin.JumpToBottom();
         UpdateNewMessageButton();
         LoadEarlierButton.Visibility = Visibility.Collapsed;
@@ -737,6 +780,7 @@ public sealed partial class ChatPage : Page
         var blocks = _blocks;
         var pending = PendingQuestion(blocks);
         var interactive = IsRunning;
+        var working = interactive && _session?.Status == SessionStatus.Working;
         var changed = false;
 
         // 尾部窗口：首次只渲染最近一页，起点锚定后新块只在尾部追加
@@ -752,7 +796,13 @@ public sealed partial class ChatPage : Page
         for (var i = 0; i < visibleCount; i++)
         {
             var block = blocks[start + i];
-            var wantInteractive = block.Kind == TimelineBlockKind.Question && ReferenceEquals(block.First, pending) && interactive;
+            var wantInteractive = block.Kind switch
+            {
+                TimelineBlockKind.Question => ReferenceEquals(block.First, pending) && interactive,
+                // 工具胶囊只有在「实时工作中 + 它是最后一块 + 还有 Pending 步骤」时才转圈；状态一变立刻重建停转
+                TimelineBlockKind.Tools => working && start + i == blocks.Count - 1 && block.Items.Any(t => t.ToolStatus == ToolCallStatus.Pending),
+                _ => false,
+            };
             if (i < _views.Count && _views[i].Block.SameAs(block) && _views[i].Interactive == wantInteractive)
             {
                 continue;
@@ -929,7 +979,7 @@ public sealed partial class ChatPage : Page
                 return new BlockView(block, Plate(card), null, interactive);
             }
             default:
-                return new BlockView(block, ToolCapsule(block), null, false);
+                return new BlockView(block, ToolCapsule(block, interactive), null, interactive);
         }
     }
 
@@ -962,7 +1012,7 @@ public sealed partial class ChatPage : Page
         void Render()
         {
             var expanded = !fold.Folded || _expandedMessages.Contains(key);
-            var text = MarkdownView.Render(expanded ? body : fold.Preview, onAccent: user);
+            var text = MarkdownView.Render(expanded ? body : fold.Preview, onAccent: user, baseDirectory: _session?.Cwd);
             if (inner.Children.Count == 0)
             {
                 inner.Children.Add(text);
@@ -1047,7 +1097,7 @@ public sealed partial class ChatPage : Page
                 Margin = new Thickness(4, 0, 4, 0),
             });
         }
-        footer.Children.Add(Ui.SubtleButton("\uE8C8", "复制", "复制这条消息", (_, _) => Ui.CopyText(item.Text)));
+        footer.Children.Add(Ui.CopyButton("复制", "复制这条消息", () => item.Text));
         // 有背景图时时间与复制垫底板；悬停显隐作用在底板上
         var footerHost = Plate(footer, new Thickness(2, 0, 2, 0));
         if (!ReferenceEquals(footerHost, footer))
@@ -1074,16 +1124,15 @@ public sealed partial class ChatPage : Page
     }
 
     /// <summary>连续工具调用折叠成一行，点开可看每一步的命令 / 文件路径。</summary>
-    private StackPanel ToolCapsule(TimelineBlock block)
+    private StackPanel ToolCapsule(TimelineBlock block, bool showSpinner)
     {
         var key = block.First.ToolCallId ?? $"{block.First.ToolName}-{block.First.Timestamp:O}";
-        var anyPending = block.Items.Any(t => t.ToolStatus == ToolCallStatus.Pending);
         // 中途失败又继续做下去的不标红（摘要里仍写「失败 N」），最后一步失败才标
         var endedFailed = block.Items[^1].ToolStatus == ToolCallStatus.Failed;
 
         var failed = block.Items.Count(t => t.ToolStatus == ToolCallStatus.Failed);
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        header.Children.Add(anyPending ? StatusGlyph(ToolCallStatus.Pending)
+        header.Children.Add(showSpinner ? StatusGlyph(ToolCallStatus.Pending)
             : endedFailed ? Ui.Icon("\uE7BA", "ErrorIconStyle", 13) : Ui.Icon("\uE90F", "KindOtherIconStyle", 13));
         header.Children.Add(new TextBlock { Text = TimelineBlocks.Summary(block.Items, withFailed: false), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
         if (failed > 0)
@@ -1098,7 +1147,7 @@ public sealed partial class ChatPage : Page
             {
                 list.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Margin = new Thickness(38, 0, 0, 0), Style = Ui.Style("PaneDividerStyle") });
             }
-            list.Children.Add(StepRow(step));
+            list.Children.Add(StepRow(step, allowPendingSpinner: showSpinner));
         }
 
         var chevron = new FontIcon { FontSize = 10, VerticalAlignment = VerticalAlignment.Center };
@@ -1133,7 +1182,7 @@ public sealed partial class ChatPage : Page
     }
 
     /// <summary>步骤一行：彩色图标、动词、命令或文件名（单行，悬停看全文）、右侧结果。</summary>
-    private static Grid StepRow(ToolRow step)
+    private static Grid StepRow(ToolRow step, bool allowPendingSpinner)
     {
         var (glyph, style) = step.Kind switch
         {
@@ -1184,7 +1233,7 @@ public sealed partial class ChatPage : Page
         Add(step.Status switch
         {
             ToolCallStatus.Failed => Ui.Icon("\uE711", "ErrorIconStyle", 12),
-            ToolCallStatus.Pending => StatusGlyph(ToolCallStatus.Pending),
+            ToolCallStatus.Pending when allowPendingSpinner => StatusGlyph(ToolCallStatus.Pending),
             _ => Ui.Icon("\uE73E", "DoneIconStyle", 12),
         }, 4);
         ToolTipService.SetToolTip(row, new ToolTip { Content = new TextBlock { Text = step.Tip, TextWrapping = TextWrapping.Wrap, MaxLines = 30 } });
@@ -1392,20 +1441,6 @@ public sealed partial class ChatPage : Page
     private bool HasOpenPopup() =>
         Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Any(p => p.Child is not ToolTip);
 
-    private void OnResumeClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            Hosting?.Resume(_sessionId);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException)
-        {
-            ShowNotice(InfoBarSeverity.Error, "没能恢复会话", ex.Message);
-        }
-        Tick();
-        InputBox.Focus(FocusState.Programmatic);
-    }
-
     /// <summary>发出打断，按钮短暂显示「已发送打断…」（状态离开「工作中」就提前复位）。</summary>
     private async Task InterruptAsync()
     {
@@ -1501,7 +1536,10 @@ public sealed partial class ChatPage : Page
             }
             else
             {
-                Hosting.Send(_sessionId, message);
+                // 离线会话恢复 agy 可能等切号锁 / 租约，放后台避免卡界面线程
+                var hosting = Hosting;
+                var id = _sessionId;
+                await Task.Run(() => hosting.Send(id, message));
             }
             InputBox.Text = "";
             _attachments.Clear();
@@ -1538,6 +1576,49 @@ public sealed partial class ChatPage : Page
 
     private void OnInterruptClick(object sender, RoutedEventArgs e) => _ = InterruptAsync();
 
+    private string? _rolePillKey;
+
+    /// <summary>标题旁的角色标签；角色删了就不显示。</summary>
+    private void ShowRolePill()
+    {
+        var role = App.Services.Roles?.Get(_session?.RoleId);
+        var key = role is null ? null : role.Name + role.Color;
+        if (key != _rolePillKey)
+        {
+            _rolePillKey = key;
+            RolePillHost.Content = role is null ? null : Ui.RolePill(role.Name, role.Color);
+        }
+    }
+
+    /// <summary>打开「⋯」时列出可选账号（Claude 或 agy；多于一个账号或会话绑了指定账号时才显示）。</summary>
+    private void OnMoreMenuOpening(object? sender, object e)
+    {
+        if (_session is not { } session)
+        {
+            AccountMenu.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var accounts = session.Tool == SessionTool.Claude
+            ? new string?[] { null }.Concat(App.Services.ClaudeAccounts.List()).ToList()
+            : App.Services.AgyAccounts.List().Select(p => (string?)p.Name).ToList();
+        var show = accounts.Count > 1 || session.Account is not null;
+        AccountMenu.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        AccountMenu.Items.Clear();
+        foreach (var account in accounts)
+        {
+            var item = new RadioMenuFlyoutItem { Text = App.Services.AccountLabel(session.Tool, account), IsChecked = _session?.Account == account, GroupName = "account" };
+            item.Click += async (_, _) =>
+            {
+                if (_session?.Account != account && await ConfirmStopIfBusyAsync())
+                {
+                    Hosting?.ChangeAccount(_sessionId, account);
+                    Tick();
+                }
+            };
+            AccountMenu.Items.Add(item);
+        }
+    }
+
     private async void OnStopClick(object sender, RoutedEventArgs e)
     {
         if (!await ConfirmStopIfBusyAsync())
@@ -1553,13 +1634,13 @@ public sealed partial class ChatPage : Page
     private Task<bool> ConfirmStopIfBusyAsync() => SessionActions.ConfirmStopIfBusyAsync(XamlRoot, ActualTheme, _session);
 
     /// <summary>在 Windows Terminal 里接上后台这个会话，直接看和操作；不结束会话。</summary>
-    private void OnOpenTerminalClick(object sender, RoutedEventArgs e)
+    private async void OnOpenTerminalClick(object sender, RoutedEventArgs e)
     {
-        if (_session is null)
+        if (_session is not { } session)
         {
             return;
         }
-        if (SessionActions.OpenInTerminal(_session) is { } error)
+        if (await SessionActions.OpenInTerminalAsync(session) is { } error)
         {
             ShowNotice(InfoBarSeverity.Error, error.Title, error.Message);
         }

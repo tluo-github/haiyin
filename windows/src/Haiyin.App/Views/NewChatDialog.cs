@@ -14,10 +14,25 @@ namespace Haiyin.App.Views;
 /// </summary>
 internal sealed class NewChatDialog
 {
+    private const string DefaultModelLabel = "默认（不指定）";
+    private static readonly string[] ClaudeModelPresets = [DefaultModelLabel, "claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"];
+    private static readonly string[] AgyModelPresets = [DefaultModelLabel, "gemini-4-neon-high", "gemini-4-helium-high", "gemini-4-carbon-high"];
+
     private readonly ContentDialog _dialog;
     private readonly TextBox _folder;
     private readonly RadioButtons _tools;
+    private readonly ComboBox _model;
     private readonly TextBox _message;
+    private readonly ComboBox _role;
+    private readonly ComboBox _account;
+    private readonly Grid _options;
+    private string _roleKey = "";
+    private SessionTool? _accountTool;
+    private SessionTool? _modelTool;
+    private string? _pickedClaudeAccount;
+    private string? _pickedAgyAccount;
+    private bool _refreshingAccounts;
+    private bool _starting;
     private readonly InfoBar _ready;
     private readonly InfoBar _error;
     private readonly ProgressRing _ring;
@@ -41,6 +56,19 @@ internal sealed class NewChatDialog
         _tools.Items.Add("Claude Code");
         _tools.Items.Add("agy");
         _tools.SelectedIndex = App.Services.DefaultTool == SessionTool.Agy ? 1 : 0;
+
+        _model = new ComboBox
+        {
+            Header = "模型（可选）",
+            IsEditable = true,
+            PlaceholderText = "跟随 CLI 默认",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
+        _role = new ComboBox { Header = "角色", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _account = new ComboBox { Header = "Claude 账号", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _pickedClaudeAccount = App.Services.DefaultClaudeAccount;
+        _pickedAgyAccount = App.Services.DefaultAgyAccount ?? App.Services.AgyAccounts.CurrentProfileName();
 
         _message = new TextBox
         {
@@ -116,6 +144,14 @@ internal sealed class NewChatDialog
             }
         }
         panel.Children.Add(_tools);
+        panel.Children.Add(_model);
+        _options = new Grid();
+        _options.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _options.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
+        _options.Children.Add(_role);
+        Grid.SetColumn(_account, 1);
+        _options.Children.Add(_account);
+        panel.Children.Add(_options);
         panel.Children.Add(_message);
         panel.Children.Add(_error);
         panel.Children.Add(_ring);
@@ -130,16 +166,42 @@ internal sealed class NewChatDialog
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
-        _dialog.PrimaryButtonClick += (_, args) =>
+        _dialog.PrimaryButtonClick += async (_, args) =>
         {
-            // 失败时留在弹窗里显示原因
-            if (!TryStart())
+            var deferral = args.GetDeferral();
+            try
             {
-                args.Cancel = true;
+                // 失败时留在弹窗里显示原因
+                if (!await TryStartAsync())
+                {
+                    args.Cancel = true;
+                }
+            }
+            finally
+            {
+                deferral.Complete();
             }
         };
-        _folder.TextChanged += (_, _) => UpdateReadiness();
-        _tools.SelectionChanged += (_, _) => UpdateReadiness();
+        _folder.TextChanged += (_, _) => { RefreshRoles(); UpdateReadiness(); };
+        _tools.SelectionChanged += (_, _) => { RefreshModels(); RefreshAccounts(); RefreshRoles(); UpdateReadiness(); };
+        _account.SelectionChanged += (_, _) =>
+        {
+            if (!_refreshingAccounts && _account.SelectedItem is ComboBoxItem item)
+            {
+                if (SelectedTool == SessionTool.Claude)
+                {
+                    _pickedClaudeAccount = item.Tag as string;
+                }
+                else
+                {
+                    _pickedAgyAccount = item.Tag as string;
+                }
+            }
+            UpdateReadiness();
+        };
+        RefreshModels();
+        RefreshAccounts();
+        RefreshRoles();
         _dialog.Opened += (_, _) =>
         {
             App.Services.EnvironmentChanged += OnEnvironmentChanged;
@@ -164,17 +226,128 @@ internal sealed class NewChatDialog
 
     private SessionTool SelectedTool => _tools.SelectedIndex == 1 ? SessionTool.Agy : SessionTool.Claude;
 
+    private string? SelectedAccount =>
+        _account.Visibility == Visibility.Visible
+            ? (_account.SelectedItem as ComboBoxItem)?.Tag as string
+            : App.Services.DefaultAccountFor(SelectedTool);
+
+    private Role? SelectedRole => (_role.SelectedItem as ComboBoxItem)?.Tag as Role;
+
+    /// <summary>用户手选或手填的模型名；留空或选「默认（不指定）」返回 null（不传 --model）。</summary>
+    private string? SelectedModel
+    {
+        get
+        {
+            var text = (_model.Text ?? "").Trim();
+            return text.Length == 0 || string.Equals(text, DefaultModelLabel, StringComparison.Ordinal) ? null : text;
+        }
+    }
+
+    /// <summary>切换工具时刷新常用模型候选列表，并复位回「默认（留空）」。</summary>
+    private void RefreshModels()
+    {
+        var tool = SelectedTool;
+        if (_modelTool == tool)
+        {
+            return;
+        }
+        _modelTool = tool;
+        _model.Items.Clear();
+        foreach (var preset in tool == SessionTool.Claude ? ClaudeModelPresets : AgyModelPresets)
+        {
+            _model.Items.Add(preset);
+        }
+        _model.SelectedIndex = -1;
+        _model.Text = "";
+    }
+
+    /// <summary>按当前工具刷新账号下拉（多于一个账号时才显示）。</summary>
+    private void RefreshAccounts()
+    {
+        var tool = SelectedTool;
+        if (_accountTool == tool)
+        {
+            return;
+        }
+        _accountTool = tool;
+        _refreshingAccounts = true;
+        try
+        {
+            _account.Items.Clear();
+            List<string?> accounts;
+            string? picked;
+            if (tool == SessionTool.Claude)
+            {
+                _account.Header = "Claude 账号";
+                accounts = [null, .. App.Services.ClaudeAccounts.List()];
+                picked = _pickedClaudeAccount;
+            }
+            else
+            {
+                _account.Header = "agy 账号";
+                accounts = App.Services.AgyAccounts.List().Select(p => (string?)p.Name).ToList();
+                picked = _pickedAgyAccount;
+            }
+            foreach (var name in accounts)
+            {
+                _account.Items.Add(new ComboBoxItem { Content = App.Services.AccountLabel(tool, name), Tag = name });
+            }
+            var show = accounts.Count > 1;
+            _account.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            _options.ColumnSpacing = show ? 12 : 0;
+            _options.ColumnDefinitions[1].Width = show ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            Grid.SetColumnSpan(_role, show ? 1 : 2);
+            if (accounts.Count > 0)
+            {
+                _account.SelectedIndex = Math.Max(0, accounts.IndexOf(picked));
+            }
+        }
+        finally
+        {
+            _refreshingAccounts = false;
+        }
+    }
+
+    /// <summary>可选角色随工具与目录变（项目专属的排前面）；已选的还在就保持选中。</summary>
+    private void RefreshRoles()
+    {
+        var roles = App.Services.Roles?.ListFor(SelectedTool, _folder.Text.Trim()) ?? [];
+        var key = string.Join('|', roles.Select(r => r.Id));
+        if (_role.Items.Count > 0 && key == _roleKey)
+        {
+            return;
+        }
+        _roleKey = key;
+        var selected = SelectedRole?.Id;
+        _role.Items.Clear();
+        _role.Items.Add(new ComboBoxItem { Content = "自由对话（不附带任何内容）" });
+        foreach (var role in roles)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            row.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 9, Height = 9, Fill = Services.WorkspaceBrushes.ForRole(role.Color), VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = role.Name });
+            var item = new ComboBoxItem { Content = row, Tag = role };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, role.Name);
+            if (role.Summary.Length > 0)
+            {
+                ToolTipService.SetToolTip(item, role.Summary);
+            }
+            _role.Items.Add(item);
+        }
+        _role.SelectedIndex = roles.ToList().FindIndex(r => r.Id == selected) + 1;
+    }
+
     private void OnEnvironmentChanged(object? sender, EventArgs e) => _dialog.DispatcherQueue.TryEnqueue(UpdateReadiness);
 
     private void UpdateReadiness()
     {
-        var missing = App.Services.MissingFor(SelectedTool);
+        var missing = App.Services.MissingFor(SelectedTool, SelectedAccount);
         _ready.IsOpen = missing is not null;
         _ready.Message = missing ?? "";
-        _dialog.IsPrimaryButtonEnabled = missing is null && Directory.Exists(_folder.Text.Trim()) && App.Services.Hosting is not null;
+        _dialog.IsPrimaryButtonEnabled = !_starting && missing is null && Directory.Exists(_folder.Text.Trim()) && App.Services.Hosting is not null;
     }
 
-    private void OnMessageKeyDown(object sender, KeyRoutedEventArgs e)
+    private async void OnMessageKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != Windows.System.VirtualKey.Enter)
         {
@@ -185,38 +358,48 @@ internal sealed class NewChatDialog
         if (ctrl && _dialog.IsPrimaryButtonEnabled)
         {
             e.Handled = true;
-            if (TryStart())
+            if (await TryStartAsync())
             {
                 _dialog.Hide();
             }
         }
     }
 
-    private bool TryStart()
+    private async Task<bool> TryStartAsync()
     {
         var hosting = App.Services.Hosting;
-        if (hosting is null || _sessionId is not null)
+        if (hosting is null || _sessionId is not null || _starting)
         {
             return _sessionId is not null;
         }
+        _starting = true;
         _error.IsOpen = false;
         _ring.IsActive = true;
+        _dialog.IsPrimaryButtonEnabled = false;
+        var tool = SelectedTool;
+        var cwd = _folder.Text.Trim();
+        var message = _message.Text.Trim();
+        var role = SelectedRole;
+        var account = SelectedAccount;
+        var model = SelectedModel;
         try
         {
-            var message = _message.Text.Trim();
-            _sessionId = hosting.StartNew(SelectedTool, _folder.Text.Trim(), message.Length == 0 ? null : message).Id;
+            var session = await Task.Run(() => hosting.StartNew(tool, cwd, message.Length == 0 ? null : message,
+                role: role, account: account, model: model));
+            _sessionId = session.Id;
             return true;
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception or ArgumentException or InvalidDataException)
         {
             _error.Message = ex.Message;
             _error.IsOpen = true;
-            UpdateReadiness();
             return false;
         }
         finally
         {
+            _starting = false;
             _ring.IsActive = false;
+            UpdateReadiness();
         }
     }
 

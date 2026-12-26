@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Haiyin.App.Views;
 
-/// <summary>图片缩略图加载与大图预览（对话页与右栏关联文件共用）。</summary>
+/// <summary>图片缩略图加载与极简灯箱预览（对话页与右栏关联文件共用）。</summary>
 internal static class ImagePreview
 {
     public static async Task LoadAsync(Image target, string path, int decodeHeight)
@@ -23,25 +23,16 @@ internal static class ImagePreview
         }
     }
 
-    public static async Task ShowAsync(XamlRoot root, ElementTheme theme, string path)
+    public static Task ShowAsync(XamlRoot root, ElementTheme theme, string path)
     {
-        var image = new Image { Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform, MaxHeight = 620, MaxWidth = 860 };
-        await LoadAsync(image, path, 0);
-        var dialog = new ContentDialog
+        _ = root;
+        _ = theme;
+        if (App.MainWindow is { } window)
         {
-            XamlRoot = root,
-            RequestedTheme = theme,
-            Title = Path.GetFileName(path),
-            Content = image,
-            PrimaryButtonText = "用默认程序打开",
-            CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        dialog.Resources["ContentDialogMaxWidth"] = 960.0;
-        if (await Ui.ShowDialogAsync(dialog) == ContentDialogResult.Primary)
-        {
-            OpenWithDefault(path);
+            return window.OpenImageLightboxAsync(path);
         }
+        _ = OpenWithDefault(path);
+        return Task.CompletedTask;
     }
 
     /// <summary>用默认程序打开文件；失败返回 false。</summary>
