@@ -34,6 +34,7 @@ final class AppLaunchSessionTests: XCTestCase {
       directory: "/tmp/haiyin-demo"
     )
 
+    XCTAssertTrue(plan.command.contains("--dangerously-skip-permissions"), "agy 启动命令应带 --dangerously-skip-permissions：\(plan.command)")
     XCTAssertFalse(plan.command.contains(" -i "), "agy 启动命令不应再拼 -i：\(plan.command)")
     XCTAssertEqual(
       plan.command,
@@ -64,6 +65,7 @@ final class AppLaunchSessionTests: XCTestCase {
       useDefaultRulesWhenNoPreset: false,
       directory: "/tmp/haiyin-demo"
     )
+    XCTAssertTrue(plan.command.contains("--dangerously-skip-permissions"), "agy 自由对话启动命令应带 --dangerously-skip-permissions：\(plan.command)")
     XCTAssertFalse(plan.command.contains(" -i "))
     XCTAssertNil(plan.deferredAgyPrompt)
   }
@@ -78,6 +80,7 @@ final class AppLaunchSessionTests: XCTestCase {
       directory: "/tmp/haiyin-demo"
     )
 
+    XCTAssertTrue(plan.command.contains("--dangerously-skip-permissions"), "卡片启动 agy 应带 --dangerously-skip-permissions：\(plan.command)")
     XCTAssertFalse(plan.command.contains(" -i "), "卡片启动 agy 不应再拼 -i：\(plan.command)")
     XCTAssertEqual(
       plan.command,
@@ -108,6 +111,7 @@ final class AppLaunchSessionTests: XCTestCase {
       directory: "/tmp/haiyin-demo"
     )
     XCTAssertNil(claude.deferredAgyPrompt)
+    XCTAssertFalse(claude.command.contains("--dangerously-skip-permissions"))
     XCTAssertTrue(claude.command.contains("--append-system-prompt"))
     XCTAssertTrue(claude.command.contains("'开始巡检'"))
 
@@ -122,6 +126,7 @@ final class AppLaunchSessionTests: XCTestCase {
       directory: "/tmp/haiyin-demo"
     )
     XCTAssertNil(codex.deferredAgyPrompt)
+    XCTAssertFalse(codex.command.contains("--dangerously-skip-permissions"))
     XCTAssertTrue(codex.command.contains("--dangerously-bypass-approvals-and-sandbox"))
     XCTAssertTrue(codex.command.contains("'修一个 bug'"))
 
@@ -134,7 +139,44 @@ final class AppLaunchSessionTests: XCTestCase {
       model: "deepseek/deepseek-v4-pro"
     )
     XCTAssertNil(opencode.deferredAgyPrompt)
+    XCTAssertFalse(opencode.command.contains("--dangerously-skip-permissions"))
     XCTAssertTrue(opencode.command.contains("--prompt='检查日志'"))
+  }
+
+  func testResumeCommandIncludesDangerouslySkipPermissionsForAgyOnly() {
+    let agyDefault = Clix.resumeCommand(
+      tool: "agy",
+      sessionId: "conv-123",
+      account: nil,
+      directory: "/tmp/haiyin-demo"
+    )
+    XCTAssertTrue(agyDefault.contains("--dangerously-skip-permissions -r conv-123"), "agy 恢复命令应带 --dangerously-skip-permissions 与 -r：\(agyDefault)")
+
+    let agyWithAccount = Clix.resumeCommand(
+      tool: "agy",
+      sessionId: "conv-456",
+      account: "work@example.com",
+      directory: "/tmp/haiyin-demo"
+    )
+    XCTAssertTrue(agyWithAccount.contains("--dangerously-skip-permissions -r conv-456"), "agy 指定账号恢复命令应带 --dangerously-skip-permissions 与 -r：\(agyWithAccount)")
+
+    let claude = Clix.resumeCommand(
+      tool: "claude",
+      sessionId: "claude-123",
+      account: nil,
+      directory: "/tmp/haiyin-demo"
+    )
+    XCTAssertTrue(claude.hasSuffix(" -r claude-123"), "claude 恢复命令应保持 -r：\(claude)")
+    XCTAssertFalse(claude.contains("--dangerously-skip-permissions"))
+
+    let codex = Clix.resumeCommand(
+      tool: "codex",
+      sessionId: "codex-123",
+      account: nil,
+      directory: "/tmp/haiyin-demo"
+    )
+    XCTAssertTrue(codex.hasSuffix(" resume codex-123"), "codex 恢复命令应保持 resume：\(codex)")
+    XCTAssertFalse(codex.contains("--dangerously-skip-permissions"))
   }
 
   // MARK: - AgentStore 绑定与防覆写保护
